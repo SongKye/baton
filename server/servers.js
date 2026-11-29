@@ -247,10 +247,17 @@ async function launch(s) {
   await fsp.mkdir(LOG_DIR, { recursive: true });
   exited.delete(s.id);
   const logPath = path.join(LOG_DIR, `${s.id}.log`);
-  const fd = fs.openSync(logPath, 'a');
-  const child = IS_WIN
-    ? spawn(s.cmd, { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, shell: true, detached: true, windowsHide: true, stdio: ['ignore', fd, fd] })
-    : spawn('/bin/sh', ['-c', s.cmd], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, stdio: ['ignore', fd, fd] });
+  let child;
+  if (IS_WIN) {
+    // On Windows, detached cmd.exe drops inherited libuv file handles for grandchild processes;
+    // let cmd.exe open and redirect the log file itself so child stdout/stderr are always captured.
+    const wrapped = /[()]/.test(s.cmd) ? `${s.cmd} >> "${logPath}" 2>&1` : `(${s.cmd}) >> "${logPath}" 2>&1`;
+    child = spawn(wrapped, { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, shell: true, detached: true, windowsHide: true, stdio: 'ignore' });
+  } else {
+    const fd = fs.openSync(logPath, 'a');
+    child = spawn('/bin/sh', ['-c', s.cmd], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, stdio: ['ignore', fd, fd] });
+    fs.closeSync(fd);
+  }
   child.on('error', (err) => {
     try { fs.appendFileSync(logPath, `${err?.message || err}\n`); } catch { /* ignore */ }
     exited.set(s.id, { code: 1, at: Date.now() });
@@ -258,7 +265,6 @@ async function launch(s) {
   });
   child.on('exit', (code) => { exited.set(s.id, { code: code ?? 1, at: Date.now() }); detached.delete(s.id); });
   child.unref();
-  fs.closeSync(fd);
   if (child.pid) detached.set(s.id, child.pid);
 }
 
