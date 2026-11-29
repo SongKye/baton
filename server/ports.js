@@ -69,13 +69,18 @@ async function listeners() {
 
 // ---------------------------------------------------------------- per-OS: process details
 let winProcCache = new Map();
+const WIN_SCRIPT_DIR_RE = /(?:"([A-Za-z]:\\[^"]+?\\)[^"\\]+\.(?:[cm]?js|ts|py)"|([A-Za-z]:\\[^\s"]+?\\)[^\s"\\]+\.(?:[cm]?js|ts|py))/i;
+function winScriptDir(cmd) {
+  const m = cmd && cmd.match(WIN_SCRIPT_DIR_RE);
+  const dir = m && (m[1] || m[2]);
+  return dir ? dir.replace(/\\$/, '') : null;
+}
 function parseWinProcs(list) {
   const map = new Map();
   for (const r of [].concat(list || [])) {
     const created = String(r.CreationDate || '').match(/\d{10,}/);
     const cmd = r.CommandLine || null;
-    const scriptPath = cmd && (cmd.match(/"?([A-Za-z]:\\[^"]+?\\)[^"\\]+\.(?:m?js|ts|py)"?/) || [])[1];
-    map.set(Number(r.ProcessId), { pid: Number(r.ProcessId), ppid: Number(r.ParentProcessId), cmd, cwd: scriptPath ? scriptPath.replace(/\\$/, '') : null, startedAt: created ? Number(created[0]) : null, mine: Boolean(cmd) });
+    map.set(Number(r.ProcessId), { pid: Number(r.ProcessId), ppid: Number(r.ParentProcessId), cmd, cwd: winScriptDir(cmd), startedAt: created ? Number(created[0]) : null, mine: Boolean(cmd) });
   }
   return map;
 }
@@ -90,8 +95,7 @@ async function winProcs(pids) {
     const created = String(r.CreationDate || '').match(/\d{10,}/);
     const cmd = r.CommandLine || null;
     // best-effort cwd: the folder of a script path in the command line
-    const scriptPath = cmd && (cmd.match(/"?([A-Za-z]:\\[^"]+?\\)[^"\\]+\.(?:m?js|ts|py)"?/) || [])[1];
-    map.set(Number(r.ProcessId), { pid: Number(r.ProcessId), ppid: Number(r.ParentProcessId), cmd, cwd: scriptPath ? scriptPath.replace(/\\$/, '') : null, startedAt: created ? Number(created[0]) : null, mine: Boolean(cmd) });
+    map.set(Number(r.ProcessId), { pid: Number(r.ProcessId), ppid: Number(r.ParentProcessId), cmd, cwd: winScriptDir(cmd), startedAt: created ? Number(created[0]) : null, mine: Boolean(cmd) });
   }
   return map;
 }

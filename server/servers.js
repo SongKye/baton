@@ -35,6 +35,7 @@ const exited = new Map(); // id -> { code, at } (fast crash detection)
 
 const all = () => getKV(KEY, []) || [];
 const save = (list) => setKV(KEY, list);
+const sameDir = (a, b) => Boolean(a && b) && (IS_WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
 
 // ---------------------------------------------------------------- systemd (Linux)
 let systemdOk = null;
@@ -135,7 +136,7 @@ export async function observe(ports) {
   let changed = false;
   for (const p of ports) {
     if (!p.mine || isBaton(p) || !p.port) continue;
-    const s = list.find((x) => x.port === p.port && (!p.dir || x.cwd === p.dir));
+    const s = list.find((x) => x.port === p.port && (!p.dir || sameDir(x.cwd, p.dir)));
     if (!s) continue;
     if (p.page?.title && s.title !== p.page.title) { s.title = p.page.title; changed = true; }
     if (Date.now() - (s.seen || 0) > 60_000) { s.seen = Date.now(); changed = true; }
@@ -160,7 +161,7 @@ export async function listServers({ project } = {}) {
     const root = projectRoot(s.cwd) || s.cwd;
     if (project && root !== project) continue;
     const live = ports.find((p) => p.port === s.port);
-    const ours = live && (!live.dir || live.dir === s.cwd || (live.project && live.project === root));
+    const ours = live && (!live.dir || sameDir(live.dir, s.cwd) || (live.project && sameDir(live.project, root)));
     if (ours) claimedPorts.add(s.port);
     out.push({
       id: s.id, saved: true, port: s.port, cmd: s.cmd, label: prettyCmd(s.cmd), cwd: shortHome(s.cwd), rawCwd: s.cwd, project: root,
@@ -245,11 +246,16 @@ async function launch(s) {
   // No systemd: a detached process in its own group, output to data/server-logs/<id>.log
   await fsp.mkdir(LOG_DIR, { recursive: true });
   exited.delete(s.id);
-  const fd = fs.openSync(path.join(LOG_DIR, `${s.id}.log`), 'a');
+  const logPath = path.join(LOG_DIR, `${s.id}.log`);
+  const fd = fs.openSync(logPath, 'a');
   const child = IS_WIN
-    ? spawn(process.env.comspec || 'cmd.exe', ['/d', '/s', '/c', `"${s.cmd}"`], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, windowsHide: true, windowsVerbatimArguments: true, stdio: ['ignore', fd, fd] })
+    ? spawn(s.cmd, { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, shell: true, detached: true, windowsHide: true, stdio: ['ignore', fd, fd] })
     : spawn('/bin/sh', ['-c', s.cmd], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, stdio: ['ignore', fd, fd] });
-  child.on('error', () => { exited.set(s.id, { code: 1, at: Date.now() }); detached.delete(s.id); });
+  child.on('error', (err) => {
+    try { fs.appendFileSync(logPath, `${err?.message || err}\n`); } catch { /* ignore */ }
+    exited.set(s.id, { code: 1, at: Date.now() });
+    detached.delete(s.id);
+  });
   child.on('exit', (code) => { exited.set(s.id, { code: code ?? 1, at: Date.now() }); detached.delete(s.id); });
   child.unref();
   fs.closeSync(fd);
@@ -264,7 +270,7 @@ export async function startServer(id, { enableOnBoot = true } = {}) {
   const { ports } = await listPortsCached(0);
   const live = ports.find((p) => p.port === s.port);
   if (live) {
-    if (live.dir === s.cwd || live.project === (projectRoot(s.cwd) || s.cwd)) return { ok: true, already: true, port: live.port };
+    if (sameDir(live.dir, s.cwd) || sameDir(live.project, projectRoot(s.cwd) || s.cwd)) return { ok: true, already: true, port: live.port };
     const err = new Error(tr(':{port} 포트를 다른 프로그램({name})이 쓰고 있어요', { port: s.port, name: live.name || '?' }));
     err.code = 'PORT_BUSY';
     err.port = s.port;
@@ -292,10 +298,18 @@ async function kill(s) {
   let stopped = false;
   if (await unitActive(s.id)) { await sh('systemctl', ['--user', 'stop', unitName(s.id)], 15000); stopped = true; }
   const pid = detached.get(s.id);
-  if (pid) { try { process.kill(IS_WIN ? pid : -pid, 'SIGTERM'); stopped = true; } catch { /* gone */ } detached.delete(s.id); }
+  if (pid) {
+    if (IS_WIN) {
+      await sh('taskkill', ['/PID', String(pid), '/T', '/F'], 5000);
+      stopped = true;
+    } else {
+      try { process.kill(-pid, 'SIGTERM'); stopped = true; } catch { /* gone */ }
+    }
+    detached.delete(s.id);
+  }
   // Started by an agent or a terminal: stop the process that listens on the port.
   const { ports } = await listPortsCached(0);
-  const live = ports.find((p) => p.port === s.port && (p.dir === s.cwd || p.project === (projectRoot(s.cwd) || s.cwd)));
+  const live = ports.find((p) => p.port === s.port && (sameDir(p.dir, s.cwd) || sameDir(p.project, projectRoot(s.cwd) || s.cwd)));
   if (live?.pid && !isBaton(live)) { try { await stopPort(live.pid); stopped = true; } catch { /* not ours */ } }
   invalidatePorts();
   return stopped;
@@ -410,8 +424,8 @@ export async function launchProposal({ sessionCwd, projectRoot: projRoot, cwd, c
   invalidatePorts();
   const { ports } = await listPortsCached(0);
   // Reuse if the same folder+port (or same saved entry) is already running.
-  const liveSame = ports.find((p) => p.port === pNum && (!p.dir || p.dir === resolvedCwd || (p.project && p.project === project)));
-  const existing = all().find((x) => x.cwd === resolvedCwd && (x.port === pNum || x.cmd.trim() === cleanCmd));
+  const liveSame = ports.find((p) => p.port === pNum && (!p.dir || sameDir(p.dir, resolvedCwd) || (p.project && sameDir(p.project, project))));
+  const existing = all().find((x) => sameDir(x.cwd, resolvedCwd) && (x.port === pNum || x.cmd.trim() === cleanCmd));
   if (liveSame) {
     const s = existing || addServer({ cwd: resolvedCwd, cmd: cleanCmd, port: pNum, enabled: Boolean(enableOnBoot) });
     if (s.port !== liveSame.port) patch(s.id, (x) => { x.port = liveSame.port; });
@@ -427,7 +441,7 @@ export async function launchProposal({ sessionCwd, projectRoot: projRoot, cwd, c
   }
   // If an existing entry for the same folder+cmd is already running on a fallback port, reuse it!
   if (existing) {
-    const liveFallback = ports.find((p) => p.port === existing.port && (!p.dir || p.dir === resolvedCwd || (p.project && p.project === project)));
+    const liveFallback = ports.find((p) => p.port === existing.port && (!p.dir || sameDir(p.dir, resolvedCwd) || (p.project && sameDir(p.project, project))));
     if (liveFallback) return { ok: true, id: existing.id, port: liveFallback.port, already: true };
   }
   const s = addServer({ cwd: resolvedCwd, cmd: cleanCmd, port: pNum, enabled: existing ? Boolean(existing.enabled || enableOnBoot) : Boolean(enableOnBoot) });
@@ -443,13 +457,12 @@ export async function serverStatus(id) {
   invalidatePorts();
   const { ports, host } = await listPortsCached(0);
 
-  let live = ports.find((p) => p.port === s.port && (!p.dir || p.dir === s.cwd || (p.project && p.project === root)));
+  let live = ports.find((p) => p.port === s.port && (!p.dir || sameDir(p.dir, s.cwd) || (p.project && sameDir(p.project, root))));
   // Detect actual port if framework moved to a fallback port (e.g. Vite 5173 -> 5174).
   if (!live) {
     const uName = `${unitName(s.id)}.service`;
-    const sameDir = (d) => d && (IS_WIN ? d.toLowerCase() === s.cwd.toLowerCase() : d === s.cwd);
     live = ports.find((p) => p.unit === uName && p.page && p.page.kind !== 'tcp')
-      || ports.find((p) => p.mine && !isBaton(p) && sameDir(p.dir) && p.page && p.page.kind !== 'tcp'
+      || ports.find((p) => p.mine && !isBaton(p) && sameDir(p.dir, s.cwd) && p.page && p.page.kind !== 'tcp'
         && s.startingAt && (!p.startedAt || p.startedAt >= s.startingAt - 4000));
     if (live && live.port !== s.port) {
       patch(s.id, (x) => { x.port = live.port; x.startingAt = null; x.lastError = null; });
@@ -495,7 +508,7 @@ export async function serverStatus(id) {
     if (pid) { try { process.kill(pid, 0); pidAlive = true; } catch { pidAlive = false; } }
     const crashed = uState
       ? (uState.failed || (!uState.alive && elapsedMs > 2500))
-      : Boolean((ex && ex.at >= s.startingAt) || (!pidAlive && elapsedMs > 2500));
+      : Boolean((ex && ex.at >= s.startingAt - 5000) || (!pidAlive && elapsedMs > 2500));
     const timedOut = elapsedMs > START_TIMEOUT_MS;
     if (crashed || timedOut) {
       const errMsg = timedOut
