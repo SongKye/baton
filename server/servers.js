@@ -247,7 +247,7 @@ async function launch(s) {
   exited.delete(s.id);
   const fd = fs.openSync(path.join(LOG_DIR, `${s.id}.log`), 'a');
   const child = IS_WIN
-    ? spawn(process.env.comspec || 'cmd.exe', ['/d', '/s', '/c', s.cmd], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, windowsHide: true, stdio: ['ignore', fd, fd] })
+    ? spawn(process.env.comspec || 'cmd.exe', ['/d', '/s', '/c', `"${s.cmd}"`], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, windowsHide: true, windowsVerbatimArguments: true, stdio: ['ignore', fd, fd] })
     : spawn('/bin/sh', ['-c', s.cmd], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, stdio: ['ignore', fd, fd] });
   child.on('error', () => { exited.set(s.id, { code: 1, at: Date.now() }); detached.delete(s.id); });
   child.on('exit', (code) => { exited.set(s.id, { code: code ?? 1, at: Date.now() }); detached.delete(s.id); });

@@ -95,11 +95,13 @@ try {
   }
 
   // 4. End-to-end launchProposal: fast crash detection with logs
+  const crashScript = path.join(await fs.realpath(proj), 'crash-srv.cjs');
+  await fs.writeFile(crashScript, "console.error('CRASH_MARKER_134'); process.exit(1);\n");
   const crashRes = await launchProposal({
     sessionCwd: proj,
     projectRoot: proj,
     cwd: '.',
-    cmd: `"${process.execPath}" -e "console.error('CRASH_MARKER_134'); process.exit(1)"`,
+    cmd: `"${process.execPath}" "${crashScript}"`,
     port: 49211,
     enableOnBoot: false,
   });
