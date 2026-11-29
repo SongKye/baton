@@ -2934,14 +2934,16 @@ async function memoryChip(root, session) {
 function memoryItemSheet(projectId, initial = {}, onSaved = null) {
   const isEdit = Boolean(initial?.id);
   const pinned = initial?.pinned !== undefined ? Boolean(initial.pinned) : !isEdit;
+  const isArchived = Boolean(initial?.archived);
   sheet({
     title: isEdit ? t('공유 메모리 수정') : t('공유 메모리에 추가'),
     body: `
       <div class="mem-form">
+        ${isArchived ? `<div class="small muted">${t('보관된 기억이에요. 되살리면 다시 모든 AI에게 전달돼요.')}</div>` : ''}
         <textarea id="mtxt" rows="4" maxlength="400" placeholder="${t('예) 로그인은 세션 쿠키 대신 JWT를 사용한다')}">${esc(initial?.text || '')}</textarea>
         <label class="mem-pin-row"><input type="checkbox" id="mpin" ${pinned ? 'checked' : ''}><span>📌 <b>${t('항상 고정')}</b> · ${t('최우선으로 전달하고 자동 정리에서 보호해요')}</span></label>
       </div>`,
-    footer: `${isEdit ? `<button class="btn danger-fill" id="mdel">${t('지우기')}</button>` : ''}<button class="btn ghost" id="mcancel">${t('취소')}</button><button class="btn primary" id="msave">${t('저장')}</button>`,
+    footer: `${isEdit ? `<button class="btn danger-fill" id="mdel">${t('지우기')}</button>` : ''}${isEdit && !isArchived ? `<button class="btn ghost" id="march">${t('보관하기')}</button>` : ''}<button class="btn ghost" id="mcancel">${t('취소')}</button><button class="btn primary" id="msave">${isArchived ? t('되살리기') : t('저장')}</button>`,
     onMount(el, close) {
       $('#mcancel', el).onclick = () => close();
       $('#msave', el).onclick = async () => {
@@ -2951,11 +2953,19 @@ function memoryItemSheet(projectId, initial = {}, onSaved = null) {
         try {
           if (isEdit) await api(`/api/projects/${encodeURIComponent(projectId)}/memory/${initial.id}`, { method: 'PATCH', body: { text, pinned: isPinned } });
           else await api(`/api/projects/${encodeURIComponent(projectId)}/memory`, { method: 'POST', body: { text, pinned: isPinned, sourceKey: initial?.sourceKey || 'user' } });
-          toast(t('공유 메모리에 저장했어요'));
+          toast(isArchived ? t('되살렸어요') : t('공유 메모리에 저장했어요'));
           close(true);
           onSaved?.();
         } catch (e) { toast(e.message, true); }
       };
+      $('#march', el) && ($('#march', el).onclick = async () => {
+        try {
+          await api(`/api/projects/${encodeURIComponent(projectId)}/memory/${initial.id}`, { method: 'PATCH', body: { archived: true } });
+          toast(t('보관했어요'));
+          close(true);
+          onSaved?.();
+        } catch (e) { toast(e.message, true); }
+      });
       $('#mdel', el) && ($('#mdel', el).onclick = async () => {
         try {
           await api(`/api/projects/${encodeURIComponent(projectId)}/memory/${initial.id}`, { method: 'DELETE' });
@@ -3000,9 +3010,12 @@ async function renderMemoryPanel(container, projectId, { onChanged = null, inShe
     if (!query) onData?.(d, { refresh: draw });
     const pinnedCount = d.items.filter((x) => x.pinned).length;
     const autoCount = d.items.length - pinnedCount;
+    const archived = d.archived || [];
     if (filter === 'pinned' && !pinnedCount && !query) filter = 'all';
+    if (filter === 'archived' && !archived.length && !query) filter = 'all';
     const filtered = filter === 'pinned' ? d.items.filter((x) => x.pinned)
       : filter === 'auto' ? d.items.filter((x) => !x.pinned)
+      : filter === 'archived' ? archived
       : d.items;
     const shown = filtered.slice(0, limit);
     const head = inSheet ? '' : `<div class="section-h"><h2>${t('공유 메모리')} 🧠</h2><span class="count">${d.items.length}</span>
@@ -3014,7 +3027,7 @@ async function renderMemoryPanel(container, projectId, { onChanged = null, inShe
       body = `<div class="card mem-card"><div class="muted small" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>${t('이 프로젝트에서는 공유 메모리가 꺼져 있어요.')}</span>${inSheet ? `<button class="btn sm" id="pmem-on">${t('다시 켜기')}</button>` : ''}</div></div>`;
     } else {
       const showSearch = d.items.length >= 5 || Boolean(query);
-      const showFilter = pinnedCount > 0 || filter !== 'all';
+      const showFilter = pinnedCount > 0 || archived.length > 0 || filter !== 'all';
       const emptyMsg = query || filter !== 'all'
         ? `<div class="muted small mem-empty">${t('조건에 맞는 기억이 없어요.')}</div>`
         : '';
@@ -3030,7 +3043,9 @@ async function renderMemoryPanel(container, projectId, { onChanged = null, inShe
           <button type="button" class="mem-f${filter === 'all' ? ' on' : ''}" data-mf="all">${t('전체')} <span>${d.items.length}</span></button>
           <button type="button" class="mem-f${filter === 'pinned' ? ' on' : ''}" data-mf="pinned">📌 ${t('고정')} <span>${pinnedCount}</span></button>
           <button type="button" class="mem-f${filter === 'auto' ? ' on' : ''}" data-mf="auto">${t('자동')} <span>${autoCount}</span></button>
+          ${archived.length || filter === 'archived' ? `<button type="button" class="mem-f${filter === 'archived' ? ' on' : ''}" data-mf="archived">${t('보관')} <span>${archived.length}</span></button>` : ''}
         </div>` : ''}
+        ${filter === 'archived' && shown.length ? `<div class="small muted mem-empty">${t('보관된 기억은 평소엔 AI에게 전달되지 않고, 요청과 관련 있을 때만 찾아서 전달돼요.')}</div>` : ''}
         <div class="mem-list">${shown.length ? renderMemoryItems(shown) : (emptyMsg || renderMemoryItems([]))}</div>
         ${filtered.length > shown.length ? `<button type="button" class="btn sm ghost block mem-more" id="pmem-more">${t('더 보기 ({n}개 남음)', { n: filtered.length - shown.length })}</button>` : ''}
         ${d.stats?.lastDreamAt ? `<div class="small muted mem-foot">${t('마지막 자동 정리: {ago}', { ago: ago(d.stats.lastDreamAt) })}</div>` : ''}
@@ -3087,7 +3102,7 @@ async function renderMemoryPanel(container, projectId, { onChanged = null, inShe
       } catch (e) { toast(e.message, true); }
       if (dreamBtn.isConnected) { dreamBtn.disabled = false; dreamBtn.textContent = `✨ ${t('정리')}`; }
     };
-    const byId = new Map(d.items.map((x) => [String(x.id), x]));
+    const byId = new Map([...d.items, ...(d.archived || [])].map((x) => [String(x.id), x]));
     $$('[data-mid]', container).forEach((b) => (b.onclick = () => {
       const it = byId.get(b.dataset.mid);
       if (it) memoryItemSheet(projectId, it, async () => { await draw(); onChanged?.(); });

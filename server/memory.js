@@ -8,6 +8,12 @@
 //   L2 (periodic Auto-Dream consolidation): merge duplicates, prune completed state, resolve
 //       contradictions and relative dates while keeping user-pinned items untouched.
 //
+// Tiers (#140): rule = pinned items (user-approved, protected). active = everything Baton injects by
+//   default. archived = still true but no longer needed day-to-day: never injected by default, only
+//   found by Smart Recall on a strong match, hidden from .baton/memory.md. Archiving never bumps
+//   `seq`, so running sessions are not told the item was revoked. After every extraction, the code
+//   (not the AI) keeps active knowledge <= ACTIVE_HARD_CAP and state <= STATE_CAP by archiving.
+//
 // 3-Layer progressive disclosure on read:
 //   Layer 1: tight <=4,000-char trailing <baton-memory> block (full on turn 1, delta-only after
 //            so prompt caches stay intact, plus <1ms Korean+English BM25 smart recall).
@@ -16,6 +22,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { db, getKV, setKV, getSettings, getProjectMeta } from './store.js';
 import { projectRoot, gitInfo } from './projects.js';
 import { findSession, readMessages, forceRefresh } from './indexer.js';
@@ -74,6 +81,24 @@ CREATE TABLE IF NOT EXISTS project_memory_state (
 `);
 
 const q = (sql) => db.prepare(sql);
+
+// tier: 'active' | 'archived' (rule tier = pinned). Added in #140; existing rows default to active.
+{
+  const cols = new Set(q('PRAGMA table_info(project_memory)').all().map((c) => c.name));
+  if (!cols.has('tier')) db.exec("ALTER TABLE project_memory ADD COLUMN tier TEXT NOT NULL DEFAULT 'active'");
+  if (!cols.has('archived_at')) db.exec('ALTER TABLE project_memory ADD COLUMN archived_at INTEGER');
+}
+
+// Older standalone runs of scripts/memory-check.mjs wrote fixture projects into the real baton.db.
+// Drop those rows once their throwaway folders are gone.
+for (const { project } of q(`SELECT project FROM project_memory WHERE project LIKE '%baton-mem-test-%'
+  UNION SELECT project FROM project_activity WHERE project LIKE '%baton-mem-test-%'
+  UNION SELECT project FROM project_memory_state WHERE project LIKE '%baton-mem-test-%'`).all()) {
+  if (fs.existsSync(project)) continue;
+  for (const t of ['project_memory', 'project_activity', 'project_memory_state']) q(`DELETE FROM ${t} WHERE project = ?`).run(project);
+}
+
+const ACTIVE = "removed = 0 AND tier = 'active'";
 const VALID_KINDS = new Set(['decision', 'feedback', 'state', 'gotcha', 'reference']);
 const KIND_ALIASES = { convention: 'feedback', preference: 'feedback', rule: 'feedback', caution: 'gotcha', warning: 'gotcha', bug: 'gotcha', todo: 'state', progress: 'state', status: 'state', ref: 'reference', link: 'reference' };
 const MAX_INLINE_CHARS = 4000;
@@ -81,13 +106,30 @@ const MAX_INLINE_CHARS = 4000;
 const ITEM_TARGET_CHARS = 300;
 const MAX_ITEM_CHARS = 400;
 const MAX_ACTIVITIES_PER_PROJECT = 60;
+// Active knowledge = unpinned, active decision/feedback/gotcha/reference items.
+const ACTIVE_TARGET = 25; // Dream aims here and runs early (past the 6h cooldown) once it is exceeded
+const ACTIVE_HARD_CAP = 30; // beyond this the code archives the lowest-value items itself
+const STATE_CAP = 5;
+const STATE_STALE_MS = 14 * 86_400_000; // state not touched for 14 days is archived unless its issue is open
+const ARCHIVE_RECALL_MS = 180 * 86_400_000; // archived items older than this are no longer recalled
+const MAX_ADDS_PER_EXTRACTION = 2;
+// Inline budget shares (all inside MAX_INLINE_CHARS)
+const PINNED_BUDGET = 1200;
+const FEEDBACK_BUDGET = 1400;
+const RECALL_BUDGET = 1100;
+// Overflow ranking: recency first (7-day half-life); kind is a mild tie-breaker that mostly protects
+// the user's own feedback (worth about 4 extra days). Dream, not this, should decide what is stale.
+const KIND_WEIGHT = { feedback: 1.5, decision: 1, gotcha: 1, reference: 0.9 };
+const HALF_LIFE_MS = 7 * 86_400_000;
 const PORT_TIMEOUT_MS = 250;
 
 const cfg = {
   debounceMs: 10_000,
   dreamExtractions: 12,
-  dreamActiveLimit: 35,
+  dreamActiveLimit: ACTIVE_TARGET,
   dreamCooldownMs: 6 * 3600_000,
+  dreamMinIntervalMs: 30 * 60_000, // over the active limit, Dream may run again after this
+  issueStateFn: null, // test hook: async (project, number) => 'open' | 'closed' | null
   oneShotFn: null, // test hook override
   projectRootFn: null, // test hook override when HOME itself lives in os.tmpdir()
 };
@@ -254,7 +296,10 @@ export function recallRelevant(project, prompt, { excludeMemIds = new Set(), exc
   const queryTokens = tokenizeSearch(prompt);
   if (!queryTokens.length) return { memories: [], activities: [] };
 
-  const allMems = q('SELECT * FROM project_memory WHERE project = ? AND removed = 0').all(project);
+  const now = Date.now();
+  // Archived items stay searchable for a while, but need a clearly stronger match than active ones.
+  const allMems = q('SELECT * FROM project_memory WHERE project = ? AND removed = 0').all(project)
+    .filter((m) => m.tier !== 'archived' || now - (m.archived_at || m.updated) < ARCHIVE_RECALL_MS);
   const allActs = q('SELECT * FROM project_activity WHERE project = ? ORDER BY id DESC LIMIT ?').all(project, MAX_ACTIVITIES_PER_PROJECT);
   const totalDocs = allMems.length + allActs.length;
   if (!totalDocs) return { memories: [], activities: [] };
@@ -270,12 +315,11 @@ export function recallRelevant(project, prompt, { excludeMemIds = new Set(), exc
   for (const m of allMems) countDf(`${m.text} ${m.tags || ''}`);
   for (const a of allActs) countDf(`${a.line} ${a.detail || ''} ${a.files || ''}`);
 
-  const now = Date.now();
   const scoredMems = [];
   for (const m of allMems) {
     if (excludeMemIds.has(m.id)) continue;
     let sc = scoreDocument(m.text, m.tags, queryTokens, dfMap, totalDocs);
-    if (sc < minScore) continue;
+    if (sc < minScore + (m.tier === 'archived' ? 1 : 0)) continue;
     const ageDays = Math.max(0, (now - m.updated) / 86_400_000);
     sc *= 1 + 0.15 / (1 + ageDays / 14);
     scoredMems.push({ row: m, score: sc });
@@ -330,7 +374,8 @@ export async function mirrorMemoryFiles(project) {
     const batonDir = await ensureBatonDir(project);
     const memDir = path.join(batonDir, 'memory');
     await fsp.mkdir(memDir, { recursive: true });
-    const rows = q('SELECT * FROM project_memory WHERE project = ? AND removed = 0 ORDER BY pinned DESC, updated DESC').all(project);
+    const rows = q(`SELECT * FROM project_memory WHERE project = ? AND ${ACTIVE} ORDER BY pinned DESC, updated DESC`).all(project);
+    const archivedCount = q("SELECT COUNT(*) AS n FROM project_memory WHERE project = ? AND removed = 0 AND tier = 'archived'").get(project).n;
     const acts = q('SELECT * FROM project_activity WHERE project = ? ORDER BY id DESC LIMIT 12').all(project);
 
     const fmtRow = (r) => {
@@ -344,7 +389,7 @@ export async function mirrorMemoryFiles(project) {
       `# Baton Shared Project Memory`,
       '',
       `> Automatically maintained by Baton across AI CLIs for \`${shortHome(project)}\`.`,
-      `> Updated: ${new Date().toISOString()} · Active items: ${rows.length}`,
+      `> Updated: ${new Date().toISOString()} · Active items: ${rows.length}${archivedCount ? ` · Archived: ${archivedCount} (not listed; Baton recalls them when a request matches)` : ''}`,
       '',
     ];
     const pinned = rows.filter((r) => r.pinned);
@@ -544,20 +589,21 @@ export function parseMemoryJson(raw) {
           tags: x.tags !== undefined ? clip(oneLine(redactSecrets(Array.isArray(x.tags) ? x.tags.join(' ') : String(x.tags || ''))), 120) : undefined,
         }))
     : [];
-  const remove = Array.isArray(j.remove)
-    ? j.remove.map((x) => (typeof x === 'object' && x ? Number(x.id) : Number(x))).filter((id) => Number.isInteger(id) && id > 0)
-    : [];
-  return { add, update, remove };
+  const ids = (arr) => (Array.isArray(arr)
+    ? arr.map((x) => (typeof x === 'object' && x ? Number(x.id) : Number(x))).filter((id) => Number.isInteger(id) && id > 0)
+    : []);
+  return { add, update, remove: ids(j.remove), archive: ids(j.archive) };
 }
 
-export function applyMemoryOps(project, ops, { sourceKey = null, branch = null, protectPinned = false, reason = 'superseded' } = {}) {
+export function applyMemoryOps(project, ops, { sourceKey = null, branch = null, protectPinned = false, reason = 'superseded', maxAdds = Infinity } = {}) {
   if (!ops) return 0;
   let changed = 0;
   const now = Date.now();
   db.exec('BEGIN');
   try {
+    // The AI only ever sees active items, so update/remove/archive never touch archived ones.
     for (const u of ops.update || []) {
-      const cur = q('SELECT * FROM project_memory WHERE id = ? AND project = ? AND removed = 0').get(u.id, project);
+      const cur = q(`SELECT * FROM project_memory WHERE id = ? AND project = ? AND ${ACTIVE}`).get(u.id, project);
       if (!cur) continue;
       if (protectPinned && cur.pinned) continue;
       const nextKind = u.kind || cur.kind;
@@ -569,7 +615,7 @@ export function applyMemoryOps(project, ops, { sourceKey = null, branch = null, 
       changed++;
     }
     for (const id of ops.remove || []) {
-      const cur = q('SELECT * FROM project_memory WHERE id = ? AND project = ? AND removed = 0').get(id, project);
+      const cur = q(`SELECT * FROM project_memory WHERE id = ? AND project = ? AND ${ACTIVE}`).get(id, project);
       if (!cur) continue;
       if (protectPinned && cur.pinned) continue;
       const seq = nextSeq(project);
@@ -577,10 +623,27 @@ export function applyMemoryOps(project, ops, { sourceKey = null, branch = null, 
         .run(reason, sourceKey, now, seq, cur.id);
       changed++;
     }
+    for (const id of ops.archive || []) {
+      const cur = q(`SELECT * FROM project_memory WHERE id = ? AND project = ? AND ${ACTIVE}`).get(id, project);
+      if (!cur || cur.pinned) continue;
+      // No seq bump: the item is still true, so running sessions must not see it as revoked.
+      q("UPDATE project_memory SET tier = 'archived', archived_at = ? WHERE id = ?").run(now, cur.id);
+      changed++;
+    }
+    let added = 0;
     for (const a of ops.add || []) {
-      // Avoid exact-duplicate additions
-      const dup = q('SELECT id FROM project_memory WHERE project = ? AND removed = 0 AND lower(text) = lower(?)').get(project, a.text);
-      if (dup) continue;
+      if (added >= maxAdds) break;
+      // Avoid exact-duplicate additions; re-adding an archived item brings it back instead.
+      const dup = q('SELECT id, tier FROM project_memory WHERE project = ? AND removed = 0 AND lower(text) = lower(?)').get(project, a.text);
+      if (dup) {
+        if (dup.tier === 'archived') {
+          q("UPDATE project_memory SET tier = 'active', archived_at = NULL, updated = ?, seq = ? WHERE id = ?").run(now, nextSeq(project), dup.id);
+          added++;
+          changed++;
+        }
+        continue;
+      }
+      added++;
       const seq = nextSeq(project);
       q('INSERT INTO project_memory (project, kind, text, tags, source_key, branch, pinned, created, updated, seq, removed) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0)')
         .run(project, a.kind, a.text, a.tags || null, sourceKey, branch, now, now, seq);
@@ -594,7 +657,7 @@ export function applyMemoryOps(project, ops, { sourceKey = null, branch = null, 
   return changed;
 }
 
-function buildExtractPrompt({ existing, turns, language, activeCount }) {
+function buildExtractPrompt({ existing, turns, language }) {
   const today = new Date().toISOString().slice(0, 10);
   const existingText = existing.length
     ? existing.map((m) => `- #${m.id}${m.pinned ? ' [PINNED - DO NOT MODIFY OR REMOVE]' : ''} [${m.kind}] ${m.text}${m.tags ? ` (tags: ${m.tags})` : ''}`).join('\n')
@@ -607,8 +670,9 @@ function buildExtractPrompt({ existing, turns, language, activeCount }) {
     `Assistant: ${clip(t.reply, 2000)}`,
   ].filter(Boolean).join('\n')).join('\n\n');
 
-  const compactRule = activeCount > 45
-    ? '\n- Memory already has many items: merge overlapping entries and remove outdated `state` items.'
+  const knowledge = existing.filter((m) => !m.pinned && m.kind !== 'state').length;
+  const compactRule = knowledge >= ACTIVE_TARGET
+    ? `\n- Memory is at its size limit (${knowledge} active items, target ${ACTIVE_TARGET}). Do not add a new item unless it is clearly more important than existing ones: fold the new fact into an existing same-topic item with \`update\`, or \`remove\` an outdated one to make room.`
     : '';
 
   return `You maintain shared project memory for multiple AI coding CLIs working on the same repository via Baton.
@@ -625,7 +689,9 @@ Today is ${today}. Write all memory texts in ${language}.
 - NEVER store generic facts easily read from the codebase (e.g. "uses React", file lists).
 - NEVER store work history that git/GitHub already records: "PR #N opened/merged/reviewed", "commit X landed", "released vX", "posted review comments", "branch deleted", "tests/CI passed". If the event came with a durable reason or lesson (why an approach was rejected, what broke and why), store ONLY that reason/lesson as a decision or gotcha, without the event narrative.
 - \`state\` is only for unfinished work or open blockers. When that work is done or merged, \`remove\` the state item; do not rewrite it into "X is done".
-- Prefer \`update\` of an existing item on the same topic over \`add\`-ing a near-duplicate.
+- Proposals, issue drafts, and options still waiting for the user's decision are NOT decisions. Store at most one short \`state\` line for them (e.g. "#N: waiting for the user to choose X or Y"); store a \`decision\` only once the user has confirmed it.
+- One topic = one item. Do not split the same topic into several kinds (a decision plus a gotcha plus a state about the same feature); put the essentials in one item.
+- Add at most ${MAX_ADDS_PER_EXTRACTION} new items per call (extra ones are dropped). Prefer \`update\` of an existing item on the same topic over \`add\`-ing a near-duplicate.
 - NEVER store secrets, API keys, passwords, tokens, or credentials.
 - NEVER modify or remove items marked [PINNED].
 - If a new decision contradicts or updates an existing item, use \`update\` (or \`remove\` if cancelled/completed).
@@ -643,6 +709,7 @@ ${turnsText}`;
 }
 
 function buildDreamPrompt({ pinned, editable, git, activities, language }) {
+  const knowledge = editable.filter((m) => m.kind !== 'state').length;
   const today = new Date().toISOString().slice(0, 10);
   const pinnedText = pinned.length
     ? pinned.map((m) => `- #${m.id} [PINNED/${m.kind}] ${m.text}`).join('\n')
@@ -658,16 +725,22 @@ function buildDreamPrompt({ pinned, editable, git, activities, language }) {
   return `You are running a periodic memory consolidation ("Dream") pass for a coding project's shared AI memory.
 Today is ${today}. Write all text values in ${language}.
 
+## Size target
+There are ${knowledge} non-state editable entries; bring them down to at most ${ACTIVE_TARGET}, plus at most ${STATE_CAP} \`state\` entries. Two ways to shrink:
+- \`archive\`: the entry is still true but no longer needed day-to-day (details of a finished feature, a one-off bug's root cause that is already fixed, notes about other projects). Archived entries are kept and found again by keyword search, so archive freely.
+- \`remove\`: the entry is wrong, contradicted, completed \`state\`, pure work history, or merged into another entry.
+
 ## Goals
-1. Merge duplicate or overlapping entries into a single sharper entry (keep one id via \`update\`, \`remove\` the redundant ids). A merged text must stay within ${ITEM_TARGET_CHARS} characters (longer text is cut off): rewrite it tighter instead of concatenating, and leave entries separate if they cannot fit.
+1. Merge duplicate or overlapping entries into a single sharper entry (keep one id via \`update\`, \`remove\` the redundant ids). Entries about the same feature or issue number belong together. A merged text must stay within ${ITEM_TARGET_CHARS} characters (longer text is cut off): rewrite it tighter instead of concatenating, and leave entries separate if they cannot fit.
 2. Remove outdated \`state\` entries that appear completed or superseded in git commits / recent activity.
 3. Remove entries that only record work history git/GitHub already shows (PR opened/merged/reviewed, commits landed, releases, review comments posted, CI passed). If such an entry also holds a non-obvious reason or lesson, \`update\` it to keep only that reason/lesson as a decision or gotcha.
-4. Resolve contradictions (keep the newer truth; if an editable entry contradicts a [PINNED] entry, remove or align the editable entry).
-5. Normalize relative dates ("yesterday", "earlier") into absolute dates, strip trivial code-obvious facts, and drop dead file references.
-6. NEVER include any [PINNED] id in \`update\` or \`remove\`. NEVER invent facts. Target <= 25 crisp, high-signal entries.
+4. Resolve contradictions (keep the newer truth; a \`feedback\` entry is the user's own instruction, so align older decisions with it; if an editable entry contradicts a [PINNED] entry, remove or align the editable entry).
+5. Entries cut off mid-sentence (ending in "…") must be rewritten as complete sentences within the limit, or archived.
+6. Normalize relative dates ("yesterday", "earlier") into absolute dates, strip trivial code-obvious facts, and drop dead file references.
+7. NEVER include any [PINNED] id in \`update\`, \`remove\` or \`archive\`. NEVER invent facts.
 
 Output ONLY one valid JSON object:
-{"update":[{"id":1,"kind":"decision|feedback|gotcha|state|reference","text":"...","tags":"..."}],"remove":[2,3],"add":[]}
+{"update":[{"id":1,"kind":"decision|feedback|gotcha|state|reference","text":"...","tags":"..."}],"remove":[2,3],"archive":[4,5],"add":[]}
 
 ## Pinned memory (READ-ONLY, protected)
 ${pinnedText}
@@ -713,48 +786,130 @@ async function flushSession(key) {
       return;
     }
 
-    const existing = q('SELECT * FROM project_memory WHERE project = ? AND removed = 0 ORDER BY pinned DESC, updated DESC LIMIT 80').all(project);
+    const existing = q(`SELECT * FROM project_memory WHERE project = ? AND ${ACTIVE} ORDER BY pinned DESC, updated DESC LIMIT 80`).all(project);
     const language = lang() === 'ko' ? 'Korean' : 'English';
-    const prompt = buildExtractPrompt({ existing, turns, language, activeCount: existing.length });
+    const prompt = buildExtractPrompt({ existing, turns, language });
 
     try {
       const out = await callMemoryAi(prompt, 'memory extract');
       const ops = parseMemoryJson(out);
       if (ops) {
-        applyMemoryOps(project, ops, { sourceKey: key, branch, protectPinned: true, reason: 'superseded' });
+        applyMemoryOps(project, ops, { sourceKey: key, branch, protectPinned: true, reason: 'superseded', maxAdds: MAX_ADDS_PER_EXTRACTION });
       }
       q('UPDATE project_memory_state SET extractions_since_dream = extractions_since_dream + 1, extracted_turn_seq = MAX(extracted_turn_seq, ?) WHERE project = ?')
         .run(maxActivitySeq, project);
       await mirrorMemoryFiles(project);
-
-      // Check L2 Auto-Dream trigger
-      const st = ensureState(project);
-      const activeCount = q('SELECT COUNT(*) AS n FROM project_memory WHERE project = ? AND removed = 0').get(project).n;
-      const dueByCount = st.extractions_since_dream >= cfg.dreamExtractions || activeCount > cfg.dreamActiveLimit;
-      const cooledDown = !st.last_dream_at || (Date.now() - st.last_dream_at) >= cfg.dreamCooldownMs;
-      if (dueByCount && cooledDown && activeCount >= 6) {
-        await runDreamInner(project);
-      }
     } catch (e) {
       if (e.code !== 'RATE_LIMITED') console.warn('[memory] extract failed:', e.message);
+      return;
     }
+    await afterExtraction(project);
   });
 }
 
+const countKnowledge = (project) => q(`SELECT COUNT(*) AS n FROM project_memory WHERE project = ? AND ${ACTIVE} AND pinned = 0 AND kind != 'state'`).get(project).n;
+
+/** After any extraction (debounced turns or a manual session save): run Dream when due, then hold the limits. */
+async function afterExtraction(project) {
+  const st = ensureState(project);
+  const knowledge = countKnowledge(project);
+  const activeTotal = q(`SELECT COUNT(*) AS n FROM project_memory WHERE project = ? AND ${ACTIVE}`).get(project).n;
+  const sinceDream = st.last_dream_at ? Date.now() - st.last_dream_at : Infinity;
+  // Routine pass: every N extractions, at most every 6h. Over the active limit it may run again after 30 min.
+  const dueRoutine = st.extractions_since_dream >= cfg.dreamExtractions && sinceDream >= cfg.dreamCooldownMs;
+  const dueBySize = knowledge > cfg.dreamActiveLimit && sinceDream >= cfg.dreamMinIntervalMs;
+  if ((dueRoutine || dueBySize) && activeTotal >= 6) {
+    try {
+      await runDreamInner(project);
+      return;
+    } catch (e) {
+      if (e.code !== 'RATE_LIMITED') console.warn('[memory] dream failed:', e.message);
+    }
+  }
+  await enforceMemoryLimits(project);
+}
+
+const issueStateCache = new Map(); // "<project>#<n>" -> { state, at }
+async function issueState(project, n) {
+  if (cfg.issueStateFn) return cfg.issueStateFn(project, n);
+  const ck = `${project}#${n}`;
+  const hit = issueStateCache.get(ck);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.state;
+  // Optional: without gh (or offline / signed out) the state is unknown and only the age rule applies.
+  const state = await new Promise((resolve) => {
+    execFile('gh', ['api', `repos/{owner}/{repo}/issues/${n}`, '--jq', '.state'], { cwd: project, timeout: 3000, windowsHide: true }, (err, out) => {
+      const v = String(out || '').trim();
+      resolve(!err && (v === 'open' || v === 'closed') ? v : null);
+    });
+  });
+  issueStateCache.set(ck, { state, at: Date.now() });
+  return state;
+}
+const issueRefs = (m) => [...new Set([...`${m.text} ${m.tags || ''}`.matchAll(/(?:#|\bissue-)(\d{1,6})\b/gi)].map((x) => Number(x[1])))];
+
+/**
+ * Hold the size limits in code instead of trusting the AI to: archive stale or excess state, then the
+ * lowest-value active knowledge past ACTIVE_HARD_CAP. Pinned items are never touched. Returns how many were archived.
+ */
+export async function enforceMemoryLimits(project, { mirror = true } = {}) {
+  const now = Date.now();
+  const rows = q(`SELECT * FROM project_memory WHERE project = ? AND ${ACTIVE} AND pinned = 0`).all(project);
+  const toArchive = new Set();
+
+  // State: a linked open issue keeps it, a closed one retires it, otherwise 14 days without updates does.
+  const states = rows.filter((m) => m.kind === 'state');
+  const keepOpen = new Set();
+  for (const m of states) {
+    const refs = issueRefs(m).slice(0, 3);
+    const known = [];
+    for (const n of refs) known.push(await issueState(project, n).catch(() => null));
+    if (known.includes('open')) keepOpen.add(m.id);
+    else if (known.length && known.every((v) => v === 'closed')) toArchive.add(m.id);
+    else if (now - m.updated > STATE_STALE_MS) toArchive.add(m.id);
+  }
+  const liveStates = states.filter((m) => !toArchive.has(m.id)).sort((a, b) => b.updated - a.updated);
+  for (const m of liveStates.slice(STATE_CAP)) toArchive.add(m.id);
+
+  // Knowledge: score = kind weight x recency; archive from the bottom until under the hard cap.
+  const knowledge = rows.filter((m) => m.kind !== 'state');
+  if (knowledge.length > ACTIVE_HARD_CAP) {
+    const score = (m) => (KIND_WEIGHT[m.kind] || 1) * 0.5 ** (Math.max(0, now - m.updated) / HALF_LIFE_MS);
+    const ranked = knowledge.sort((a, b) => score(a) - score(b) || a.updated - b.updated);
+    for (const m of ranked.slice(0, knowledge.length - ACTIVE_HARD_CAP)) toArchive.add(m.id);
+  }
+
+  if (!toArchive.size) return 0;
+  const stmt = q("UPDATE project_memory SET tier = 'archived', archived_at = ? WHERE id = ? AND tier = 'active'");
+  db.exec('BEGIN');
+  try {
+    for (const id of toArchive) stmt.run(now, id);
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw e;
+  }
+  if (mirror) await mirrorMemoryFiles(project);
+  return toArchive.size;
+}
+
 async function runDreamInner(project) {
-  const all = q('SELECT * FROM project_memory WHERE project = ? AND removed = 0 ORDER BY pinned DESC, updated DESC').all(project);
+  const all = q(`SELECT * FROM project_memory WHERE project = ? AND ${ACTIVE} ORDER BY pinned DESC, updated DESC`).all(project);
   const pinned = all.filter((m) => m.pinned);
   const editable = all.filter((m) => !m.pinned);
   if (editable.length < 2) {
     q('UPDATE project_memory_state SET extractions_since_dream = 0, last_dream_at = ? WHERE project = ?').run(Date.now(), project);
-    return { ok: true, changed: 0, skipped: true };
+    const archived = await enforceMemoryLimits(project);
+    return { ok: true, changed: archived, skipped: true };
   }
   const git = await gitInfo(project).catch(() => null);
   const activities = q('SELECT * FROM project_activity WHERE project = ? ORDER BY id DESC LIMIT 15').all(project);
   const language = lang() === 'ko' ? 'Korean' : 'English';
+  // Mark the attempt before calling the AI so a failing pass cannot retrigger on every extraction.
+  q('UPDATE project_memory_state SET last_dream_at = ? WHERE project = ?').run(Date.now(), project);
   const out = await callMemoryAi(buildDreamPrompt({ pinned, editable, git, activities, language }), 'memory dream');
   const ops = parseMemoryJson(out);
-  const changed = ops ? applyMemoryOps(project, ops, { sourceKey: 'dream', protectPinned: true, reason: 'consolidated' }) : 0;
+  let changed = ops ? applyMemoryOps(project, ops, { sourceKey: 'dream', protectPinned: true, reason: 'consolidated' }) : 0;
+  changed += await enforceMemoryLimits(project, { mirror: false });
   q('UPDATE project_memory_state SET extractions_since_dream = 0, last_dream_at = ? WHERE project = ?').run(Date.now(), project);
   await mirrorMemoryFiles(project);
   return { ok: true, changed };
@@ -817,20 +972,21 @@ export async function saveSessionToMemory(tool, sessionId) {
     if (!formattedTurns.length) return { ok: true, project, added: 0, updated: 0, removed: 0, changed: 0 };
 
     await writeSessionReference(project, tool, sessionId);
-    const existing = q('SELECT * FROM project_memory WHERE project = ? AND removed = 0 ORDER BY pinned DESC, updated DESC LIMIT 80').all(project);
+    const existing = q(`SELECT * FROM project_memory WHERE project = ? AND ${ACTIVE} ORDER BY pinned DESC, updated DESC LIMIT 80`).all(project);
     const language = lang() === 'ko' ? 'Korean' : 'English';
-    const prompt = buildExtractPrompt({ existing, turns: formattedTurns, language, activeCount: existing.length });
+    const prompt = buildExtractPrompt({ existing, turns: formattedTurns, language });
     const out = await callMemoryAi(prompt, 'memory save session');
     const ops = parseMemoryJson(out) || { add: [], update: [], remove: [] };
-    const changed = applyMemoryOps(project, ops, { sourceKey: key, branch, protectPinned: true, reason: 'superseded' });
+    const changed = applyMemoryOps(project, ops, { sourceKey: key, branch, protectPinned: true, reason: 'superseded', maxAdds: MAX_ADDS_PER_EXTRACTION });
     const st = ensureState(project);
     q('UPDATE project_memory_state SET extractions_since_dream = extractions_since_dream + 1, extracted_turn_seq = MAX(extracted_turn_seq, ?) WHERE project = ?')
       .run(st.pending_turn_seq || st.seq, project);
     await mirrorMemoryFiles(project);
+    await afterExtraction(project);
     return {
       ok: true,
       project,
-      added: ops.add.length,
+      added: Math.min(ops.add.length, MAX_ADDS_PER_EXTRACTION),
       updated: ops.update.length,
       removed: ops.remove.length,
       changed,
@@ -997,14 +1153,16 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
 
   let budget = MAX_INLINE_CHARS - HEADER.length - FOOTER.length - 16;
 
-  const pushSection = (title, lines) => {
+  // `cap` limits how much of the remaining budget one section may take.
+  const pushSection = (title, lines, cap = Infinity) => {
     if (!lines.length || budget < 60) return 0;
+    const room = Math.min(budget, cap);
     const head = `## ${title}`;
     const kept = [];
     let used = head.length + 2;
     for (const ln of lines) {
       const c = clip(ln, MAX_ITEM_CHARS + 80);
-      if (used + c.length + 1 > budget) break;
+      if (used + c.length + 1 > room) break;
       kept.push(c);
       used += c.length + 1;
     }
@@ -1022,41 +1180,43 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
   const newRecalledIds = new Set(seen?.recalledIds || []);
 
   if (isFull) {
-    const allActive = q('SELECT * FROM project_memory WHERE project = ? AND removed = 0 ORDER BY pinned DESC, updated DESC').all(project);
+    const allActive = q(`SELECT * FROM project_memory WHERE project = ? AND ${ACTIVE} ORDER BY pinned DESC, updated DESC`).all(project);
     const pinned = allActive.filter((m) => m.pinned);
-    const core = allActive.filter((m) => !m.pinned && m.kind !== 'state');
+    const feedback = allActive.filter((m) => !m.pinned && m.kind === 'feedback');
     const states = allActive.filter((m) => !m.pinned && m.kind === 'state');
-
-    // 1. Pinned rules (always first)
-    if (pinned.length) {
-      const n = pushSection('Pinned rules (follow strictly)', pinned.map(fmtMemLine));
-      for (const m of pinned.slice(0, n)) { includedMemIds.add(m.id); trackSource(m.source_key); }
+    const take = (list, n) => {
+      for (const m of list.slice(0, n)) { includedMemIds.add(m.id); trackSource(m.source_key); }
       itemCount += n;
-    }
+    };
 
-    // 2. Core decisions / feedback / gotchas / references (leave room for state, recall, activity, servers)
-    // Always leave room for at least one full-length core line (+ section heading).
+    // Order (#140): the user's own rules first, then what matches this request, then the newest of the rest.
+    // Recency alone used to push older user preferences out of the budget entirely.
+    // 1. Pinned rules
+    if (pinned.length) take(pinned, pushSection('Pinned rules (follow strictly)', pinned.map(fmtMemLine), PINNED_BUDGET));
+
+    // 2. Unpinned user feedback (preferences & conventions)
+    if (feedback.length) take(feedback, pushSection('User preferences & conventions', feedback.map(fmtMemLine), FEEDBACK_BUDGET));
+
+    // 3. Smart Recall: items matching this request (including archived ones on a strong match) and older activity
+    const recalled = recallRelevant(project, prompt, { excludeMemIds: includedMemIds, excludeActIds: includedActIds, limit: 4 });
+    const recallLines = [
+      ...recalled.memories.map((m) => { includedMemIds.add(m.id); newRecalledIds.add(m.id); trackSource(m.source_key); return fmtMemLine(m); }),
+      ...recalled.activities.map((a) => { includedActIds.add(a.id); toolsFrom.add(a.tool); return `- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}] ${a.line}`; }),
+    ];
+    if (recallLines.length) recalledCount += pushSection('Relevant past context (matched to your request)', recallLines, RECALL_BUDGET);
+
+    // 4. Newest decisions / gotchas / references (leave room for state, activity, servers)
+    const core = allActive.filter((m) => !m.pinned && m.kind !== 'state' && m.kind !== 'feedback' && !includedMemIds.has(m.id));
     const coreReserve = Math.max(MAX_ITEM_CHARS + 120, Math.floor(budget * 0.52));
-    if (core.length && budget > 120) {
-      const savedBudget = budget;
-      budget = Math.min(budget, coreReserve);
-      const n = pushSection('Decisions, conventions & gotchas', core.map(fmtMemLine));
-      const spent = Math.min(savedBudget, coreReserve) - budget;
-      budget = savedBudget - spent;
-      for (const m of core.slice(0, n)) { includedMemIds.add(m.id); trackSource(m.source_key); }
-      itemCount += n;
-    }
+    if (core.length && budget > 120) take(core, pushSection('Decisions & gotchas', core.map(fmtMemLine), coreReserve));
 
-    // 3. Active state
-    if (states.length) {
-      const n = pushSection('Current state', states.slice(0, 6).map(fmtMemLine));
-      for (const m of states.slice(0, n)) { includedMemIds.add(m.id); trackSource(m.source_key); }
-      itemCount += n;
-    }
+    // 5. Active state
+    const liveStates = states.filter((m) => !includedMemIds.has(m.id)).slice(0, STATE_CAP);
+    if (liveStates.length) take(liveStates, pushSection('Current state', liveStates.map(fmtMemLine)));
 
-    // 4. Recent activity in other sessions (with richer detail if still pending L1 extraction!)
+    // 6. Recent activity in other sessions (with richer detail if still pending L1 extraction!)
     const acts = q('SELECT * FROM project_activity WHERE project = ? ORDER BY id DESC LIMIT 10').all(project)
-      .filter((a) => a.key !== selfKey && a.key !== excludeSessionKey)
+      .filter((a) => a.key !== selfKey && a.key !== excludeSessionKey && !includedActIds.has(a.id))
       .slice(0, 5);
     if (acts.length) {
       const actLines = [];
@@ -1077,21 +1237,13 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
       actCount += pushSection('Recent activity in other sessions', actLines);
     }
 
-    // 5. Smart Recall for items pushed out of the top slice or older matching activities
-    const recalled = recallRelevant(project, prompt, { excludeMemIds: includedMemIds, excludeActIds: includedActIds, limit: 4 });
-    const recallLines = [
-      ...recalled.memories.map((m) => { includedMemIds.add(m.id); newRecalledIds.add(m.id); trackSource(m.source_key); return fmtMemLine(m); }),
-      ...recalled.activities.map((a) => { includedActIds.add(a.id); toolsFrom.add(a.tool); return `- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}] ${a.line}`; }),
-    ];
-    if (recallLines.length) recalledCount += pushSection('Relevant past context (matched to your request)', recallLines);
-
-    // 6. Live dev servers
+    // 7. Live dev servers
     if (servers.length) {
       const srvLines = servers.map((s) => `- ${s.url}${s.phoneUrl ? ` (phone: ${s.phoneUrl})` : ''} — ${s.who}`);
       if (pushSection('Dev servers already running — reuse these, do NOT start another on a new port', srvLines) > 0) hasServerInfo = true;
     }
 
-    // 7. Bridge Claude Code's native auto-memory to non-Claude CLIs within remaining budget (clean line breaks, no orphan headings)
+    // 8. Bridge Claude Code's native auto-memory to non-Claude CLIs within remaining budget (clean line breaks, no orphan headings)
     if (tool !== 'claude' && includeClaudeMemory && budget > 220) {
       const cm = claudeMemory([cwd, project]);
       if (cm.length) {
@@ -1112,7 +1264,8 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
     // Delta mode: only changes created by OTHER sessions (or user/dream) since seen.seq
     const changedMems = q('SELECT * FROM project_memory WHERE project = ? AND seq > ? ORDER BY seq ASC').all(project, seen.seq)
       .filter((m) => m.source_key !== selfKey && m.source_key !== excludeSessionKey);
-    const activeDeltas = changedMems.filter((m) => !m.removed);
+    // Archiving keeps seq, but an item archived after a later update could still show up here: skip it.
+    const activeDeltas = changedMems.filter((m) => !m.removed && m.tier !== 'archived');
     const removedDeltas = changedMems.filter((m) => m.removed);
 
     if (activeDeltas.length) {
@@ -1186,23 +1339,34 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
 }
 
 // ---------- CRUD & UI API helpers ----------
+const itemDto = (r) => ({
+  id: r.id, kind: r.kind, text: r.text, tags: r.tags || '', sourceKey: r.source_key,
+  sourceTool: sourceTool(r.source_key), branch: r.branch || null, pinned: Boolean(r.pinned),
+  archived: r.tier === 'archived', archivedAt: r.archived_at || null,
+  created: r.created, updated: r.updated, seq: r.seq,
+});
+
 export function listMemory(project, { query = '' } = {}) {
   const st = ensureState(project);
   const meta = getProjectMeta(project);
-  let items = q('SELECT * FROM project_memory WHERE project = ? AND removed = 0 ORDER BY pinned DESC, updated DESC').all(project);
+  const all = q('SELECT * FROM project_memory WHERE project = ? AND removed = 0 ORDER BY pinned DESC, updated DESC').all(project);
+  let items = all.filter((m) => m.tier !== 'archived');
+  let archived = all.filter((m) => m.tier === 'archived').sort((a, b) => (b.archived_at || 0) - (a.archived_at || 0));
   if (query && query.trim()) {
     const tokens = tokenizeSearch(query);
     if (tokens.length) {
       const df = new Map();
-      for (const m of items) {
+      for (const m of all) {
         const low = `${m.text} ${m.tags || ''}`.toLowerCase();
         for (const t of tokens) if (low.includes(t)) df.set(t, (df.get(t) || 0) + 1);
       }
-      items = items
-        .map((m) => ({ m, sc: scoreDocument(m.text, m.tags, tokens, df, items.length) }))
+      const rank = (list) => list
+        .map((m) => ({ m, sc: scoreDocument(m.text, m.tags, tokens, df, all.length) }))
         .filter((x) => x.sc > 0)
         .sort((a, b) => b.sc - a.sc)
         .map((x) => x.m);
+      items = rank(items);
+      archived = rank(archived);
     }
   }
   const activities = q('SELECT id, key, tool, branch, ts, line FROM project_activity WHERE project = ? ORDER BY id DESC LIMIT 10').all(project);
@@ -1211,14 +1375,12 @@ export function listMemory(project, { query = '' } = {}) {
     enabled: isMemoryEnabled(project),
     memoryOff: Boolean(meta?.memory_off),
     globalEnabled: getSettings().sharedMemory !== false,
-    items: items.map((r) => ({
-      id: r.id, kind: r.kind, text: r.text, tags: r.tags || '', sourceKey: r.source_key,
-      sourceTool: sourceTool(r.source_key), branch: r.branch || null,
-      pinned: Boolean(r.pinned), created: r.created, updated: r.updated, seq: r.seq,
-    })),
+    items: items.map(itemDto),
+    archived: archived.map(itemDto),
     activities,
     stats: {
       seq: st.seq,
+      archived: archived.length,
       extractionsSinceDream: st.extractions_since_dream || 0,
       lastDreamAt: st.last_dream_at || null,
     },
@@ -1236,16 +1398,21 @@ export async function addMemoryItem(project, { kind = 'decision', text, tags = n
     .run(project, k, clean, cleanTags, sourceKey, branch, pinned ? 1 : 0, now, now, seq);
   const row = q('SELECT * FROM project_memory WHERE id = ?').get(info.lastInsertRowid);
   await mirrorMemoryFiles(project);
-  return {
-    id: row.id, kind: row.kind, text: row.text, tags: row.tags || '', sourceKey: row.source_key,
-    sourceTool: sourceTool(row.source_key), branch: row.branch || null, pinned: Boolean(row.pinned),
-    created: row.created, updated: row.updated, seq: row.seq,
-  };
+  return itemDto(row);
 }
 
+/**
+ * Edit an item. `archived: true` archives it quietly (no seq bump, so no "revoked" delta). Any other
+ * edit of an archived item, or `archived: false`, brings it back to active and announces it as updated.
+ */
 export async function updateMemoryItem(project, id, patch = {}) {
   const cur = q('SELECT * FROM project_memory WHERE id = ? AND project = ? AND removed = 0').get(Number(id), project);
   if (!cur) return null;
+  if (patch.archived === true) {
+    if (cur.tier !== 'archived') q("UPDATE project_memory SET tier = 'archived', archived_at = ?, pinned = 0 WHERE id = ?").run(Date.now(), cur.id);
+    await mirrorMemoryFiles(project);
+    return itemDto(q('SELECT * FROM project_memory WHERE id = ?').get(cur.id));
+  }
   const nextKind = patch.kind !== undefined ? normalizeKind(patch.kind) : cur.kind;
   const nextText = patch.text !== undefined ? clipItemText(redactSecrets(patch.text)) : cur.text;
   if (!nextText) throw new Error('empty memory text');
@@ -1253,15 +1420,11 @@ export async function updateMemoryItem(project, id, patch = {}) {
   const nextPinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : cur.pinned;
   const seq = nextSeq(project);
   const now = Date.now();
-  q('UPDATE project_memory SET kind = ?, text = ?, tags = ?, pinned = ?, updated = ?, seq = ? WHERE id = ?')
+  q("UPDATE project_memory SET kind = ?, text = ?, tags = ?, pinned = ?, tier = 'active', archived_at = NULL, updated = ?, seq = ? WHERE id = ?")
     .run(nextKind, nextText, nextTags, nextPinned, now, seq, cur.id);
   const row = q('SELECT * FROM project_memory WHERE id = ?').get(cur.id);
   await mirrorMemoryFiles(project);
-  return {
-    id: row.id, kind: row.kind, text: row.text, tags: row.tags || '', sourceKey: row.source_key,
-    sourceTool: sourceTool(row.source_key), branch: row.branch || null, pinned: Boolean(row.pinned),
-    created: row.created, updated: row.updated, seq: row.seq,
-  };
+  return itemDto(row);
 }
 
 export async function deleteMemoryItem(project, id) {
