@@ -521,7 +521,7 @@ export async function serverStatus(id) {
         ? tr('60초 동안 서버가 열리지 않았어요')
         : (lastLogLine || tr('서버가 시작 도중 종료됐어요'));
       patch(s.id, (x) => { x.startingAt = null; x.lastError = errMsg; });
-      return { state: 'failed', id: s.id, port: s.port, cwd: shortHome(s.cwd), cmd: s.cmd, enabled: Boolean(s.enabled), lastLogLine, logsTail, error: errMsg };
+      return { state: 'failed', id: s.id, port: s.port, cwd: shortHome(s.cwd), cmd: s.cmd, enabled: Boolean(s.enabled), exitCode: ex?.code ?? null, lastLogLine, logsTail, error: errMsg };
     }
     return { state: 'starting', id: s.id, port: s.port, cwd: shortHome(s.cwd), cmd: s.cmd, enabled: Boolean(s.enabled), lastLogLine, elapsedMs };
   }
