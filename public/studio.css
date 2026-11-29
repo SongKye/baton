@@ -371,8 +371,10 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   .project-bento .section { margin: 0; order: 0 !important; }
   .project-bento[data-mtab] [data-m]:not([data-m=""]) { display: block; }
   .project-bento[data-mtab][data-stab="memory"] [data-s]:not([data-s="memory"]),
+  .project-bento[data-mtab][data-stab="git"] [data-s]:not([data-s="git"]),
   .project-bento[data-mtab][data-stab="env"] [data-s]:not([data-s="env"]) { display: none; }
   .project-side #pmem .mem-list { max-height: 460px; overflow-y: auto; padding-right: 2px; }
+  .project-side #pgit .gfile-list { max-height: 260px; overflow-y: auto; }
 }
 
 @media (min-width: 1180px) {

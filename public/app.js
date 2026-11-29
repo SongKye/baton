@@ -1095,6 +1095,143 @@ async function viewProjects(_, params) {
   draw();
 }
 
+// ---------------------------------------------------------------- GIT PANEL & DIFF VIEWER
+function renderUnifiedDiff(diffText, { binary = false, truncated = false } = {}) {
+  if (binary) return `<div class="empty">${t('바이너리 파일은 diff를 표시할 수 없어요')}</div>`;
+  if (!diffText || !diffText.trim()) return `<div class="empty">${t('표시할 변경 내용이 없어요')}</div>`;
+  const lines = diffText.split('\n');
+  const html = [];
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      html.push(`<div class="dl file">${esc(m ? m[2] : line)}</div>`);
+    } else if (line.startsWith('@@')) {
+      html.push(`<div class="dl hunk">${esc(line)}</div>`);
+    } else if (line.startsWith('+++ ') || line.startsWith('--- ') || line.startsWith('index ') || line.startsWith('new file mode') || line.startsWith('deleted file mode') || line.startsWith('rename ') || line.startsWith('similarity ')) {
+      html.push(`<div class="dl meta">${esc(line)}</div>`);
+    } else if (line.startsWith('+')) {
+      html.push(`<div class="dl add">${esc(line)}</div>`);
+    } else if (line.startsWith('-')) {
+      html.push(`<div class="dl del">${esc(line)}</div>`);
+    } else {
+      html.push(`<div class="dl ctx">${esc(line || ' ')}</div>`);
+    }
+  }
+  return `${truncated ? `<div class="banner small" style="margin-bottom:10px">${t('내용이 길어 앞부분만 표시해요')}</div>` : ''}<div class="diffview"><code>${html.join('')}</code></div>`;
+}
+
+function splitFilePath(filePath) {
+  const idx = filePath.lastIndexOf('/');
+  if (idx < 0) return { dir: '', base: filePath };
+  return { dir: filePath.slice(0, idx + 1), base: filePath.slice(idx + 1) };
+}
+
+function openGitDiffSheet(projectId, filePath = null) {
+  const title = filePath ? splitFilePath(filePath).base : t('전체 변경 내용');
+  sheet({
+    title,
+    body: `${filePath ? `<div class="small muted" style="margin:-4px 0 10px;word-break:break-all">${esc(filePath)}</div>` : ''}<div data-gdiff-body><div class="skeleton" style="height:180px"></div></div>`,
+    onMount: async (sh) => {
+      const box = $('[data-gdiff-body]', sh);
+      try {
+        const qs = filePath ? `?file=${encodeURIComponent(filePath)}` : '';
+        const res = await api(`/api/projects/${encodeURIComponent(projectId)}/git/diff${qs}`);
+        const badge = res.untracked ? `<div class="small muted" style="margin-bottom:8px">${t('아직 Git에 추가되지 않은 새 파일이에요')}</div>` : '';
+        box.innerHTML = badge + renderUnifiedDiff(res.diff, res);
+      } catch (e) {
+        box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+      }
+    },
+  });
+}
+
+function openGitCommitSheet(projectId, commit) {
+  sheet({
+    title: `${commit.hash} · ${commit.subject || ''}`,
+    body: `<div data-gcommit-body><div class="skeleton" style="height:200px"></div></div>`,
+    onMount: async (sh) => {
+      const box = $('[data-gcommit-body]', sh);
+      let activeFile = null;
+      const loadCommit = async (file = null) => {
+        activeFile = file;
+        const qs = file ? `?file=${encodeURIComponent(file)}` : '';
+        try {
+          const res = await api(`/api/projects/${encodeURIComponent(projectId)}/git/commit/${encodeURIComponent(commit.hash)}${qs}`);
+          const metaLine = [res.author, res.ts ? ago(res.ts) : ''].filter(Boolean).join(' · ');
+          const filesHtml = res.files?.length ? `<div class="gcommit-files">
+            <button type="button" class="chip${!activeFile ? ' on' : ''}" data-gc-file="">${t('전체')} <span class="n">${res.files.length}</span></button>
+            ${res.files.map((f) => {
+              const { base } = splitFilePath(f.path);
+              const stat = f.binary ? 'bin' : `${f.additions ? `+${f.additions}` : ''}${f.deletions ? ` -${f.deletions}` : ''}`.trim();
+              return `<button type="button" class="chip${activeFile === f.path ? ' on' : ''}" data-gc-file="${esc(f.path)}" title="${esc(f.path)}">${esc(base)}${stat ? ` <span class="n">${esc(stat)}</span>` : ''}</button>`;
+            }).join('')}
+          </div>` : '';
+          box.innerHTML = `${metaLine ? `<div class="small muted" style="margin:-4px 0 8px">${esc(metaLine)}</div>` : ''}
+            ${res.body ? `<pre class="gcommit-msg">${esc(res.body)}</pre>` : ''}
+            ${filesHtml}
+            ${renderUnifiedDiff(res.diff, res)}`;
+          $$('[data-gc-file]', box).forEach((b) => {
+            b.onclick = () => loadCommit(b.dataset.gcFile || null);
+          });
+        } catch (e) {
+          box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+        }
+      };
+      loadCommit(null);
+    },
+  });
+}
+
+function gitPanelHtml(git, { attr = '', repo = null } = {}) {
+  if (!git) return '';
+  const syncParts = [];
+  if (git.ahead) syncParts.push(`↑${git.ahead}`);
+  if (git.behind) syncParts.push(`↓${git.behind}`);
+  const syncText = syncParts.length ? ` · ${syncParts.join(' ')}` : '';
+  const files = git.files || [];
+  const filesBlock = files.length
+    ? `<div class="card gcard">
+        <div class="gcard-h"><span>${t('변경된 파일')} <span class="muted">${git.dirty}</span></span><button type="button" class="btn sm ghost" data-git-diff-all>${t('전체 diff')}</button></div>
+        <div class="gfile-list">${files.map((f) => {
+          const { dir, base } = splitFilePath(f.path);
+          const stat = f.binary
+            ? `<span class="gnum muted">bin</span>`
+            : (f.additions || f.deletions)
+              ? `<span class="gnum">${f.additions ? `<span class="gadd">+${f.additions}</span>` : ''}${f.deletions ? `<span class="gdel">-${f.deletions}</span>` : ''}</span>`
+              : '';
+          return `<button type="button" class="gfile" data-git-file="${esc(f.path)}">
+            <span class="gstat gstat-${esc(f.status)}">${esc(f.code)}</span>
+            <span class="gpath" title="${esc(f.path)}">${dir ? `<span class="gdir">${esc(dir)}</span>` : ''}<b class="gbase">${esc(base)}</b></span>
+            ${stat}
+          </button>`;
+        }).join('')}</div>
+      </div>`
+    : `<div class="card compact-empty"><span>✓ ${t('변경된 파일이 없어요')}</span></div>`;
+  const commitsBlock = `<div class="card gcard" style="margin-top:10px">
+      <div class="gcard-h"><span>${t('최근 커밋')}</span></div>
+      ${git.commits?.length
+        ? `<div class="gcommit-list">${git.commits.slice(0, 10).map((c) => `<button type="button" class="commit commit-btn" data-git-commit="${esc(c.hash)}" data-git-subj="${esc(c.subject)}"><span class="h">${esc(c.hash)}</span><span class="s">${esc(c.subject)}</span><span class="d">${ago(c.ts)}</span></button>`).join('')}</div>`
+        : `<div class="muted small" style="padding:10px 14px">${t('커밋이 아직 없어요')}</div>`}
+    </div>`;
+  return `<div class="section" id="pgit"${attr ? ` ${attr}` : ''}>
+    <div class="section-h"><h2>Git</h2><span class="count">🌿 ${esc(git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
+    ${filesBlock}
+    ${commitsBlock}
+  </div>`;
+}
+
+function bindGitPanel(el, projectId, onRefresh) {
+  if (!el) return;
+  $('[data-git-refresh]', el)?.addEventListener('click', () => onRefresh?.());
+  $('[data-git-diff-all]', el)?.addEventListener('click', () => openGitDiffSheet(projectId, null));
+  $$('[data-git-file]', el).forEach((b) => {
+    b.onclick = () => openGitDiffSheet(projectId, b.dataset.gitFile);
+  });
+  $$('[data-git-commit]', el).forEach((b) => {
+    b.onclick = () => openGitCommitSheet(projectId, { hash: b.dataset.gitCommit, subject: b.dataset.gitSubj || '' });
+  });
+}
+
 async function viewProject([id]) {
   const v = shell({ title: '…', fab: false });
   const head = $('.topbar');
@@ -1107,9 +1244,9 @@ async function viewProject([id]) {
   let stab = G.restore.pstab || 'memory';
   const sel = new Set();
   G.cleanup = () => document.body.classList.remove('selecting');
-  const load = async () => {
+  const load = async ({ fresh = false } = {}) => {
     if (noteEditing) { reloadAfterNote = true; return; } // don't wipe a memo that's being typed
-    const d = await api(`/api/projects/${encodeURIComponent(id)}`);
+    const d = await api(`/api/projects/${encodeURIComponent(id)}${fresh ? '?fresh=1' : ''}`);
     const p = d.project;
     $('.topbar h1').textContent = p.name;
     // load() re-runs after every edit — update the header in place instead of appending again.
@@ -1124,17 +1261,37 @@ async function viewProject([id]) {
     const pagerHtml = () => (pages > 1 ? `<button class="btn sm ghost" data-pg="-1" ${page ? '' : 'disabled'}>‹ ${t('이전')}</button><span class="pg-n">${page + 1} / ${pages}</span><button class="btn sm ghost" data-pg="1" ${page < pages - 1 ? '' : 'disabled'}>${t('다음')} ›</button>` : '');
     const latest = human[0] || d.sessions[0];
     const git = d.git;
-    const repo = (d.services || []).find((x) => REPO_KINDS.has(x.kind));
-    const runningSrv = (d.servers || []).filter((x) => x.running).length;
-    const metaChips = [
-      git ? `<button type="button" class="pchip" data-jump="git">🌿 ${esc(git.branch || 'HEAD')}${git.dirty ? ` <em>· ${t('미커밋 {n}개', { n: git.dirty })}</em>` : ''}</button>` : '',
-      d.servers?.length ? `<button type="button" class="pchip${runningSrv ? ' is-live' : ''}" data-jump="srv"><i class="pchip-dot"></i>${t('개발 서버')} ${runningSrv}/${d.servers.length}</button>` : '',
-      repo ? `<a class="pchip" href="${esc(repo.url)}" target="_blank" rel="noopener">${esc(repo.name)} ↗</a>` : '',
-    ].filter(Boolean).join('');
-    const srvHtml = d.servers?.length ? `<div class="section" id="psrv" data-m="work"><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${runningSrv}/${d.servers.length}</span><a class="more" href="#/ports">${t('전체 ›')}</a></div>
-      <div class="card list">${d.servers.map((x) => serverRow(x, { showProject: false })).join('')}</div></div>` : '';
-    const gitHtml = git ? `<div class="section" id="pgit" data-m="env"><div class="section-h"><h2>Git</h2>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${esc(repo.name)} ↗</a>` : ''}<span class="count">${esc(git.branch || '')}${git.dirty ? ` · ${t('미커밋 {n}개', { n: git.dirty })}` : ''}</span></div>
-      <div class="card" style="padding:6px 14px">${git.commits.slice(0, 6).map((c) => `<div class="commit"><span class="h">${esc(c.hash)}</span><span class="s">${esc(c.subject)}</span><span class="d">${ago(c.ts)}</span></div>`).join('') || `<div class="muted small" style="padding:8px 0">${t('커밋이 아직 없어요')}</div>`}</div></div>` : '';
+    if (!git && mtab === 'git') mtab = 'work';
+    if (!git && stab === 'git') stab = 'memory';
+    const services = d.services || [];
+    const repo = services.find((x) => REPO_KINDS.has(x.kind));
+    const liveSite = services.find((x) => x.site) || services.find((x) => x.custom);
+    const servers = d.servers || [];
+    const runningServers = servers.filter((x) => x.running);
+    const runningSrv = runningServers.length;
+    let liveChip = '';
+    if (runningSrv === 1) {
+      const s0 = runningServers[0];
+      const href = s0.web ? (ON_THIS_PC ? `http://localhost:${s0.port}` : s0.phoneUrl) : null;
+      liveChip = href
+        ? `<a class="pchip is-live" href="${esc(href)}" target="_blank" rel="noopener"><i class="pchip-dot"></i>:${s0.port} ${t('열기')} ↗</a>`
+        : `<button type="button" class="pchip is-live" data-jump="srv"><i class="pchip-dot"></i>:${s0.port} ${t('실행 중')}</button>`;
+    } else if (runningSrv > 1) {
+      liveChip = `<button type="button" class="pchip is-live" data-jump="srv"><i class="pchip-dot"></i>${t('실행 중')} ${runningSrv}</button>`;
+    }
+    const gitChip = git
+      ? `<button type="button" class="pchip" data-jump="git">🌿 ${esc(git.branch || 'HEAD')}${git.dirty ? ` <em>· ${t('변경 {n}', { n: git.dirty })}</em>` : ''}${git.ahead ? ` <em>· ↑${git.ahead}</em>` : ''}</button>`
+      : '';
+    const siteChip = liveSite
+      ? `<a class="pchip" href="${esc(liveSite.site || liveSite.url)}" target="_blank" rel="noopener">🌐 ${esc(liveSite.custom ? liveSite.name : t('운영 사이트'))} ↗</a>`
+      : '';
+    const repoChip = repo
+      ? `<a class="pchip" href="${esc(repo.url)}" target="_blank" rel="noopener">${brandIcon(repo.kind)}${esc(repo.name)} ↗</a>`
+      : '';
+    const metaChips = [liveChip, siteChip, gitChip, repoChip].filter(Boolean).join('');
+    const srvHtml = servers.length ? `<div class="section" id="psrv" data-m="work"><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${runningSrv}/${servers.length}</span><button type="button" class="more" data-srv-add>+ ${t('띄우기')}</button><a class="more" href="#/ports">${t('전체 ›')}</a></div>
+      <div class="card list">${servers.map((x) => serverRow(x, { showProject: false })).join('')}</div></div>` : '';
+    const gitHtml = gitPanelHtml(git, { attr: 'data-m="git" data-s="git"', repo });
     v.innerHTML = `
       ${p.archived ? `<div class="section" style="margin-top:8px"><div class="banner">${t('목록에서 숨겨둔 프로젝트예요')} <button class="btn sm" id="punarchive">${t('다시 보이기')}</button></div></div>` : ''}
       ${p.muted ? `<div class="section"${p.archived ? '' : ' style="margin-top:8px"'}><div class="banner">🔕 ${t('이 프로젝트는 알림이 꺼져 있어요')} <button class="btn sm" id="punmute">${t('다시 켜기')}</button></div></div>` : ''}
@@ -1149,6 +1306,7 @@ async function viewProject([id]) {
       <div class="seg proj-mtabs" role="tablist">
         <button type="button" class="${mtab === 'work' ? 'on' : ''}" data-mtab="work" role="tab" aria-selected="${mtab === 'work'}">${t('작업')}</button>
         <button type="button" class="${mtab === 'memory' ? 'on' : ''}" data-mtab="memory" role="tab" aria-selected="${mtab === 'memory'}">${t('메모리')}<span class="tab-n" data-mem-count></span></button>
+        ${git ? `<button type="button" class="${mtab === 'git' ? 'on' : ''}" data-mtab="git" role="tab" aria-selected="${mtab === 'git'}">Git${git.dirty ? `<span class="tab-n"> ${git.dirty}</span>` : ''}</button>` : ''}
         <button type="button" class="${mtab === 'env' ? 'on' : ''}" data-mtab="env" role="tab" aria-selected="${mtab === 'env'}">${t('환경')}</button>
       </div>
       <div class="project-bento" data-mtab="${mtab}" data-stab="${stab}">
@@ -1159,7 +1317,6 @@ async function viewProject([id]) {
             <div class="pager" id="ppager">${pagerHtml()}</div>
           </div>
           ${srvHtml}
-          ${gitHtml}
         </div>
         <div class="project-side">
           <div class="section" id="pnote" data-m="work"><div class="section-h"><h2>${t('메모')}</h2><button class="more" id="pnotefold" hidden></button></div>
@@ -1168,10 +1325,12 @@ async function viewProject([id]) {
           <div class="section pmem-preview" id="pmem-preview" data-m="work"></div>
           <div class="seg proj-stabs" role="tablist">
             <button type="button" class="${stab === 'memory' ? 'on' : ''}" data-stab="memory" role="tab" aria-selected="${stab === 'memory'}">${t('메모리')}<span class="tab-n" data-mem-count></span></button>
+            ${git ? `<button type="button" class="${stab === 'git' ? 'on' : ''}" data-stab="git" role="tab" aria-selected="${stab === 'git'}">Git${git.dirty ? `<span class="tab-n"> ${git.dirty}</span>` : ''}</button>` : ''}
             <button type="button" class="${stab === 'env' ? 'on' : ''}" data-stab="env" role="tab" aria-selected="${stab === 'env'}">${t('환경')}</button>
           </div>
           <div class="section" id="pmem" data-m="memory" data-s="memory"></div>
-          ${servicesHtml(d.services, 'data-m="env" data-s="env"')}
+          ${gitHtml}
+          ${servicesHtml(services, 'data-m="env" data-s="env"')}
           <div class="section" id="pskills" data-m="env" data-s="env"></div>
           <div class="section" id="pmcp" data-m="env" data-s="env"></div>
         </div>
@@ -1203,7 +1362,8 @@ async function viewProject([id]) {
     $$('[data-jump]', v).forEach((b) => (b.onclick = () => {
       const target = b.dataset.jump;
       if (target === 'git') {
-        if (!matchMedia('(min-width: 1100px)').matches) setMtab('env');
+        setMtab('git');
+        setStab('git');
         $('#pgit')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } else if (target === 'srv') {
         if (!matchMedia('(min-width: 1100px)').matches) setMtab('work');
@@ -1224,7 +1384,11 @@ async function viewProject([id]) {
         $('#pmem')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       },
     });
-    if ($('#psrv')) bindServers($('#psrv'), () => load());
+    if ($('#pgit')) bindGitPanel($('#pgit'), p.id, () => load({ fresh: true }));
+    if ($('#psrv')) {
+      bindServers($('#psrv'), () => load());
+      $('[data-srv-add]', $('#psrv'))?.addEventListener('click', () => openAddServerSheet({ cwd: p.path, runningPorts: runningServers.map((x) => x.port) }, () => load()));
+    }
     bindServices($('#psvc'), p.id, () => load());
     // memo: tap it to edit right there
     const editNote = (ev) => {
@@ -1340,12 +1504,14 @@ async function viewProject([id]) {
         { value: 'pin', icon: glyph('pin'), label: p.pinned ? t('고정 해제') : t('상단 고정') },
         { value: 'rename', icon: glyph('edit'), label: t('이름 바꾸기') },
         { value: 'note', icon: glyph('doc'), label: p.note ? t('메모 고치기') : t('메모 남기기'), desc: t('다음에 돌아왔을 때 볼 메모 (메모를 눌러도 고칠 수 있어요)') },
+        { value: 'server', icon: glyph('server'), label: t('개발 서버 띄우기'), desc: t('AI에게 실행 요청을 작성하거나 직접 등록해요') },
         { value: 'mute', icon: glyph(p.muted ? 'bell' : 'bellOff'), label: p.muted ? t('이 프로젝트 알림 다시 켜기') : t('이 프로젝트 알림 끄기'), desc: p.muted ? t('세션 응답이 끝날 때마다 다시 알려줘요') : t('이 프로젝트의 모든 세션은 끝나도 알리지 않아요 (알림함에는 남아요)') },
         { value: 'archive', icon: ICON.box, label: p.archived ? t('목록에 다시 보이기') : t('목록에서 숨기기 (보관)'), desc: p.archived ? t('프로젝트 목록과 홈에 다시 표시해요') : t('프로젝트 목록 「보관」에서 언제든 다시 꺼낼 수 있어요') },
       ]);
       if (act === 'pin') await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { pinned: !p.pinned } });
       else if (act === 'rename') { const n = await promptSheet(t('프로젝트 이름'), p.name); if (n !== undefined) await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { name: n } }); }
       else if (act === 'note') { if (!matchMedia('(min-width: 1100px)').matches) setMtab('work'); $('#pnote').scrollIntoView({ behavior: 'smooth', block: 'center' }); return editNote(); }
+      else if (act === 'server') { openAddServerSheet({ cwd: p.path, runningPorts: runningServers.map((x) => x.port) }, () => load()); return; }
       else if (act === 'mute') { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { muted: !p.muted } }); toast(p.muted ? t('알림을 다시 켰어요') : t('이 프로젝트 알림을 껐어요')); }
       else if (act === 'archive') { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { archived: !p.archived } }); toast(p.archived ? t('목록에 다시 보이게 했어요') : t('목록에서 숨겼어요 (프로젝트 목록 「보관」에서 다시 꺼낼 수 있어요)')); }
       else return;
@@ -1364,6 +1530,7 @@ function mountProjectDrawer(root, projectId, opts = {}) {
   const tabs = [
     ['sessions', t('세션')],
     ['memory', t('메모리')],
+    ['git', 'Git'],
     ['env', t('환경')],
   ];
   const validTabs = new Set(tabs.map(([k]) => k));
@@ -1376,16 +1543,25 @@ function mountProjectDrawer(root, projectId, opts = {}) {
       <a class="pane-btn" href="#/p/${encodeURIComponent(projectId)}" title="${t('프로젝트 전체 화면으로 열기')}" aria-label="${t('프로젝트 전체 화면으로 열기')}">${WS_ICON.maximize}</a>
       <button type="button" class="pane-btn" data-ctx-close title="${t('패널 닫기')}" aria-label="${t('패널 닫기')}">${WS_ICON.close}</button>
     </div>
-    <div class="ctx-tabs">${tabs.map(([k, l]) => `<button type="button" class="ctx-tab${k === activeTab ? ' on' : ''}" data-ctx-tab="${k}">${l}</button>`).join('')}</div>
+    <div class="ctx-tabs">${tabs.map(([k, l]) => `<button type="button" class="ctx-tab${k === activeTab ? ' on' : ''}" data-ctx-tab="${k}"${k === 'git' ? ' hidden' : ''}>${l}</button>`).join('')}</div>
     <div class="ctx-body" data-ctx-body><div class="skeleton" style="height:140px"></div></div>`;
 
   const bodyEl = root.querySelector('[data-ctx-body]');
+  const syncTabs = () => {
+    const gitBtn = root.querySelector('[data-ctx-tab="git"]');
+    if (gitBtn) {
+      gitBtn.hidden = !data?.git;
+      gitBtn.innerHTML = data?.git?.dirty ? `Git <span class="tab-n">${data.git.dirty}</span>` : 'Git';
+    }
+    if (!data?.git && activeTab === 'git') activeTab = 'sessions';
+    root.querySelectorAll('[data-ctx-tab]').forEach((x) => x.classList.toggle('on', x.dataset.ctxTab === activeTab));
+  };
   root.querySelector('[data-ctx-close]').onclick = () => opts.onClose?.();
   root.querySelectorAll('[data-ctx-tab]').forEach((b) => {
     b.onclick = () => {
       activeTab = b.dataset.ctxTab;
       opts.onTabChange?.(activeTab);
-      root.querySelectorAll('[data-ctx-tab]').forEach((x) => x.classList.toggle('on', x.dataset.ctxTab === activeTab));
+      syncTabs();
       renderTab();
     };
   });
@@ -1434,28 +1610,32 @@ function mountProjectDrawer(root, projectId, opts = {}) {
         };
       }
       renderMemoryPanel(bodyEl.querySelector('[data-dmem]'), p.id);
-    } else if (activeTab === 'env') {
-      const git = data.git;
+    } else if (activeTab === 'git') {
       const repo = (data.services || []).find((x) => REPO_KINDS.has(x.kind));
-      const srvHtml = data.servers?.length ? `<div class="section" data-dsrv><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${data.servers.filter((x) => x.running).length}/${data.servers.length}</span></div>
+      bodyEl.innerHTML = gitPanelHtml(data.git, { repo });
+      bindGitPanel(bodyEl.querySelector('#pgit'), p.id, () => load({ fresh: true }));
+    } else if (activeTab === 'env') {
+      const srvHtml = data.servers?.length ? `<div class="section" data-dsrv><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${data.servers.filter((x) => x.running).length}/${data.servers.length}</span><button type="button" class="more" data-srv-add>+ ${t('띄우기')}</button></div>
         <div class="card list">${data.servers.map((x) => serverRow(x, { showProject: false })).join('')}</div></div>` : '';
-      const gitHtml = git ? `<div class="section"><div class="section-h"><h2>Git</h2>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${esc(repo.name)} ↗</a>` : ''}<span class="count">${esc(git.branch || '')}${git.dirty ? ` · ${t('미커밋 {n}개', { n: git.dirty })}` : ''}</span></div>
-        <div class="card" style="padding:6px 12px">${git.commits.slice(0, 6).map((c) => `<div class="commit"><span class="h">${esc(c.hash)}</span><span class="s">${esc(c.subject)}</span><span class="d">${ago(c.ts)}</span></div>`).join('') || `<div class="muted small" style="padding:8px 0">${t('커밋이 아직 없어요')}</div>`}</div></div>` : '';
-      bodyEl.innerHTML = `${srvHtml}${gitHtml}${servicesHtml(data.services)}<div class="section" data-dskills></div><div class="section" data-dmcp></div>`;
-      if (bodyEl.querySelector('[data-dsrv]')) bindServers(bodyEl.querySelector('[data-dsrv]'), () => load());
+      bodyEl.innerHTML = `${srvHtml}${servicesHtml(data.services)}<div class="section" data-dskills></div><div class="section" data-dmcp></div>`;
+      if (bodyEl.querySelector('[data-dsrv]')) {
+        bindServers(bodyEl.querySelector('[data-dsrv]'), () => load());
+        bodyEl.querySelector('[data-srv-add]')?.addEventListener('click', () => openAddServerSheet({ cwd: p.path, runningPorts: (data.servers || []).filter((x) => x.running).map((x) => x.port) }, () => load()));
+      }
       bindServices(bodyEl.querySelector('#psvc'), p.id, () => load());
       loadProjectSkills(bodyEl.querySelector('[data-dskills]'), p);
       loadProjectMcp(bodyEl.querySelector('[data-dmcp]'), p.path, p.id);
     }
   };
 
-  const load = async () => {
+  const load = async ({ fresh = false } = {}) => {
     try {
-      const d = await api(`/api/projects/${encodeURIComponent(projectId)}`);
+      const d = await api(`/api/projects/${encodeURIComponent(projectId)}${fresh ? '?fresh=1' : ''}`);
       if (destroyed) return;
       data = d;
       root.querySelector('[data-ctx-name]').textContent = d.project.name;
       root.querySelector('[data-ctx-path]').textContent = shortPath(d.project.path);
+      syncTabs();
       renderTab();
     } catch (e) {
       if (!destroyed && bodyEl) bodyEl.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
@@ -2969,7 +3149,12 @@ function mountNewChatPane(root, opts = {}) {
     $('[data-ws-close]', wsCtl) && ($('[data-ws-close]', wsCtl).onclick = () => opts.onClosePane?.());
   };
 
-  const keepDraft = () => { const ta = $('[data-ref="input"]', root); if (ta?.value) sessionStorage.setItem('draft:new', ta.value); };
+  const draftKey = opts.prompt ? 'draft:new:req' : 'draft:new';
+  if (opts.prompt) {
+    store.set(draftKey, '');
+    sessionStorage.setItem(draftKey, opts.prompt);
+  }
+  const keepDraft = () => { const ta = $('[data-ref="input"]', root); if (ta) sessionStorage.setItem(draftKey, ta.value); };
   const pickDir = async () => {
     const selected = await folderPicker(cwd);
     if (!selected || destroyed) return;
@@ -3021,7 +3206,7 @@ function mountNewChatPane(root, opts = {}) {
     $('[data-ref="msgs"]', root).innerHTML = `<div class="empty" style="padding-top:12vh"><b>${t('무엇을 만들어볼까요? 🏃')}</b>${t('보낸 뒤에는 이 화면에서 바로 대화가 이어져요')}</div>`;
     $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
     $('[data-ref="ndir"]', root).onclick = pickDir;
-    comp = wireComposer(root, tool, send, 'draft:new', () => ({ cwd }));
+    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd }));
   };
   render2();
   if (opts.attach) showLive({ id: opts.attach }, opts.label || t('이어서 진행해줘'));
@@ -3031,11 +3216,18 @@ function mountNewChatPane(root, opts = {}) {
     focusInput: () => comp?.focus?.(),
     insertPrompt: (text) => comp?.insert?.(text),
     updateWorkspaceMeta(next) { meta = { ...meta, ...next }; renderWsControls(); },
-    destroy() { destroyed = true; live?.close(); G.skipHash = null; },
+    destroy() { destroyed = true; live?.close(); if (opts.prompt) store.set(draftKey, ''); G.skipHash = null; },
   };
 }
 
 async function viewNew(_, params) {
+  const prefillId = params.get('prefill');
+  let prompt;
+  if (prefillId) {
+    const k = `baton.prefill.${prefillId}`;
+    prompt = sessionStorage.getItem(k) || undefined;
+    sessionStorage.removeItem(k);
+  }
   const spec = {
     kind: 'new',
     tool: params.get('tool') || undefined,
@@ -3043,6 +3235,7 @@ async function viewNew(_, params) {
     from: params.get('from') || undefined,
     attach: params.get('attach') || undefined,
     label: params.get('label') || undefined,
+    prompt,
   };
   if (WS?.canSplit?.()) {
     WS.openFromRoute(spec);
@@ -3437,21 +3630,115 @@ function serverRow(s, { showProject = true } = {}) {
   const st = serverState(s);
   const open = s.running && s.web ? [
     ON_THIS_PC ? `<a class="btn sm${s.phoneUrl ? '' : ' primary'}" href="http://localhost:${s.port}" target="_blank" rel="noopener">${t('열기')} ↗</a>` : '',
-    s.phoneUrl ? `<a class="btn sm primary" href="${esc(s.phoneUrl)}" target="_blank" rel="noopener">${t('폰에서 열기 ↗')}</a>` : s.local ? `<button class="btn sm" data-share="${s.port}">${t('폰에서 열 수 있게')}</button>` : '',
+    s.phoneUrl ? `<a class="btn sm primary" href="${esc(s.phoneUrl)}" target="_blank" rel="noopener">${t('폰에서 열기 ↗')}</a>` : s.local ? `<button class="btn sm${ON_THIS_PC ? '' : ' primary'}" data-share="${s.port}">${t('폰에서 열 수 있게')}</button>` : '',
   ].join('') : '';
-  const toggle = s.running || s.starting
-    ? `<button class="btn sm ghost" data-srv-stop="${s.id}">⏸ ${t('끄기')}</button>`
-    : `<button class="btn sm${s.enabled ? ' primary' : ''}" data-srv-start="${s.id}">▶ ${t('켜기')}</button>`;
+  const saved = s.saved !== false;
+  const actions = saved
+    ? `${s.running || s.starting
+        ? `<button class="btn sm ghost" data-srv-stop="${s.id}">⏸ ${t('끄기')}</button>`
+        : `<button class="btn sm${s.enabled ? ' primary' : ''}" data-srv-start="${s.id}">▶ ${t('켜기')}</button>`}<button class="btn sm ghost" data-srv-logs="${s.id}">${t('로그')}</button><button class="btn sm ghost danger" data-srv-rm="${s.id}" data-port="${s.port}" data-running="${s.running ? '1' : ''}">${t('삭제')}</button>`
+    : `${s.cmd && s.rawCwd ? `<button type="button" class="btn sm" data-srv-pin="${s.port}" data-srv-cwd="${esc(s.rawCwd)}" data-srv-cmd="${esc(s.cmd)}">📌 ${t('고정')}</button>` : ''}${s.pid ? `<button type="button" class="btn sm ghost danger" data-srv-kill="${s.pid}" data-port="${s.port}">⏸ ${t('끄기')}</button>` : ''}`;
   return `<div class="srv ${st.cls}">
     <span class="srv-dot ${st.cls}" aria-hidden="true"></span>
     <div class="body">
-      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
+      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag">${t('예전 자동 등록')}</span>` : ''}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
       <div class="m"><span class="st ${st.cls}">${esc(st.text)}</span> · ${esc(s.cwd)}</div>
       <div class="m"><code>${esc(s.label || s.cmd)}</code></div>
       ${s.agent ? `<div class="m"><a href="#/s/${s.agent.tool}/${encodeURIComponent(s.agent.id)}"><span class="tool-badge ${s.agent.tool}">${TOOL[s.agent.tool]?.name || s.agent.tool}</span> ${t('「{title}」 세션이 띄움', { title: esc(s.agent.title || '') })}</a></div>` : ''}
-      <div class="pact">${open}${toggle}<button class="btn sm ghost" data-srv-logs="${s.id}">${t('로그')}</button><button class="btn sm ghost danger" data-srv-rm="${s.id}" data-port="${s.port}">${t('삭제')}</button></div>
+      <div class="pact">${open}${actions}</div>
     </div>
   </div>`;
+}
+function buildDevServerPrompt(runningPorts = []) {
+  const lines = [
+    t('이 프로젝트에 브라우저로 열 수 있는 개발 서버가 있는지 먼저 확인해줘.'),
+    t('- 배치 스크립트·CLI·라이브러리처럼 원래 웹 서버가 없는 프로젝트라면 새 서버나 파일을 만들지 말고, 프로젝트 구조와 실행 방법만 간단히 알려줘.'),
+    t('- 브라우저로 볼 수 있는 앱이 여러 개라면 임의로 고르지 말고 어느 쪽을 띄울지 먼저 물어봐줘.'),
+    t('- 설정 파일 수정이나 패키지 설치가 필요하면 실행 전에 먼저 물어봐줘.'),
+    t('- 개발 서버가 명확하다면 기존 localhost 바인딩 그대로 백그라운드에서 실행하고(0.0.0.0으로 바꾸지 말 것), 사용 중인 포트 번호만 알려줘. 폰 공유는 Baton에서 처리할게.'),
+  ];
+  if (runningPorts.length) {
+    lines.push(t('참고: 이 프로젝트에서 이미 실행 중인 포트가 있어요 ({ports}). 같은 앱이라면 새로 띄우지 말고 그대로 써줘.', { ports: runningPorts.map((p) => `:${p}`).join(', ') }));
+  }
+  return lines.join('\n');
+}
+function openPrefilledNewSession(cwd, prompt) {
+  const key = Math.random().toString(36).slice(2, 10);
+  sessionStorage.setItem(`baton.prefill.${key}`, prompt);
+  location.hash = `#/new?cwd=${encodeURIComponent(cwd || '~')}&prefill=${key}`;
+}
+function openAddServerSheet(opts = '', onDone) {
+  const cfg = typeof opts === 'string' ? { cwd: opts } : (opts || {});
+  const defaultCwd = cfg.cwd || '';
+  const runningPorts = cfg.runningPorts || [];
+  const needProjectPick = !defaultCwd;
+  sheet({
+    title: t('개발 서버 띄우기'),
+    body: `<p class="small muted">${t('실행 명령을 몰라도 괜찮아요. AI가 프로젝트 구조를 확인해서 띄워주고, 뜨는 순간 폰에서 바로 열 수 있어요.')}</p>
+      ${needProjectPick ? `<label class="fld"><span>${t('프로젝트')}</span><select data-sproj><option value="">${t('불러오는 중…')}</option></select></label>` : ''}
+      <div class="srv-ai-box">
+        <button type="button" class="btn primary block" data-sai>🤖 ${t('AI에게 실행 요청 작성')}</button>
+        <p class="small muted" style="margin:6px 0 0;text-align:center">${t('다음 화면에서 요청 내용을 확인하고 보낼 수 있어요')}</p>
+      </div>
+      <details class="srv-adv">
+        <summary>${t('직접 명령 입력 (고급)')}</summary>
+        <div class="srv-adv-body">
+          <p class="small muted" style="margin:0 0 8px">${t('고정해둘 개발 서버의 폴더, 포트, 실행 명령을 입력해요. Docker 등 어떤 실행 방식이든 등록할 수 있어요.')}</p>
+          <label class="fld"><span>${t('폴더')}</span><input type="text" data-scwd value="${esc(defaultCwd)}" placeholder="~/workspace/my-app" autocomplete="off"></label>
+          <label class="fld"><span>${t('포트')}</span><input type="number" data-sport placeholder="3000" min="1" max="65535" inputmode="numeric"></label>
+          <label class="fld"><span>${t('실행 명령')}</span><input type="text" data-scmd placeholder="npm run dev / docker compose up" autocomplete="off"></label>
+          <label class="chk" style="margin-top:8px"><input type="checkbox" data-sstart checked> <span>${t('등록하면서 바로 켜기')}</span></label>
+          <div style="margin-top:12px;display:flex;justify-content:flex-end"><button type="button" class="btn sm primary" data-ok>${t('등록')}</button></div>
+        </div>
+      </details>`,
+    footer: `<button type="button" class="btn ghost" data-x>${t('닫기')}</button>`,
+    onMount: async (sh, close) => {
+      const cwdEl = $('[data-scwd]', sh), portEl = $('[data-sport]', sh), cmdEl = $('[data-scmd]', sh), startEl = $('[data-sstart]', sh);
+      const projSel = $('[data-sproj]', sh);
+      let pickedCwd = defaultCwd;
+      if (projSel) {
+        try {
+          const res = await api('/api/projects');
+          const items = (res.items || []).filter((p) => !p.archived);
+          if (items.length) {
+            projSel.innerHTML = items.map((p) => `<option value="${esc(p.path)}">${esc(p.name)} (${esc(p.path)})</option>`).join('');
+            pickedCwd = items[0].path;
+            cwdEl.value = pickedCwd;
+          } else {
+            projSel.innerHTML = `<option value="~">${t('프로젝트 없음 (~)')}</option>`;
+            pickedCwd = '~';
+          }
+          projSel.onchange = () => {
+            pickedCwd = projSel.value || '~';
+            cwdEl.value = pickedCwd;
+          };
+        } catch {
+          projSel.innerHTML = `<option value="~">~</option>`;
+          pickedCwd = '~';
+        }
+      }
+      $('[data-x]', sh).onclick = () => close();
+      $('[data-sai]', sh).onclick = () => {
+        const targetCwd = (projSel ? projSel.value : defaultCwd) || cwdEl.value.trim() || '~';
+        const ports = cfg.allServers
+          ? cfg.allServers.filter((s) => s.running && (s.cwd === targetCwd || s.rawCwd === targetCwd)).map((s) => s.port)
+          : runningPorts;
+        close();
+        openPrefilledNewSession(targetCwd, buildDevServerPrompt(ports));
+      };
+      const ok = async () => {
+        try {
+          const startNow = Boolean(startEl.checked);
+          await api('/api/servers', { body: { cwd: cwdEl.value.trim(), port: Number(portEl.value), cmd: cmdEl.value.trim(), enabled: startNow, start: startNow } });
+          close();
+          toast(t('개발 서버를 등록했어요'));
+          onDone?.();
+        } catch (e) { toast(e.message, true); }
+      };
+      $('[data-ok]', sh).onclick = ok;
+      cmdEl.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) ok(); };
+    },
+  });
 }
 function bindServers(el, reload) {
   const act = (sel, fn) => $$(sel, el).forEach((b) => (b.onclick = async () => {
@@ -3461,12 +3748,37 @@ function bindServers(el, reload) {
   }));
   act('[data-srv-start]', async (b) => { const r = await api(`/api/servers/${b.dataset.srvStart}/start`, { method: 'POST' }); toast(r.already ? t('이미 실행 중이에요') : t('켜는 중이에요…')); setTimeout(reload, 4000); });
   act('[data-srv-stop]', async (b) => { await api(`/api/servers/${b.dataset.srvStop}/stop`, { method: 'POST' }); toast(t('껐어요. 목록에는 남아 있어요')); });
-  $$('[data-srv-rm]', el).forEach((b) => (b.onclick = async () => {
-    const ok = await pick(t(':{port} 서버를 목록에서 삭제할까요?', { port: b.dataset.port }), [
-      { value: true, label: t('삭제'), desc: t('실행 중이면 멈추고, 다시 자동 등록하지 않아요'), danger: true },
+  $$('[data-srv-pin]', el).forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await api('/api/servers', { body: { cwd: b.dataset.srvCwd, cmd: b.dataset.srvCmd, port: Number(b.dataset.srvPin), enabled: true, start: false } });
+      toast(t('고정했어요. Baton을 다시 시작하면 이 서버도 함께 켜요'));
+      reload();
+    } catch (e) { toast(e.message, true); b.disabled = false; }
+  }));
+  $$('[data-srv-kill]', el).forEach((b) => (b.onclick = async () => {
+    const ok = await pick(t(':{port} 서버를 멈출까요?', { port: b.dataset.port }), [
+      { value: true, label: t('멈추기'), desc: t('프로세스 {pid}에 종료 신호를 보내요', { pid: b.dataset.srvKill }), danger: true },
       { value: false, label: t('취소') }]);
     if (!ok) return;
-    try { await api(`/api/servers/${b.dataset.srvRm}/remove`, { method: 'POST' }); toast(t('삭제했어요')); } catch (e) { toast(e.message, true); }
+    try { await api(`/api/pids/${b.dataset.srvKill}/stop`, { method: 'POST' }); toast(t('멈췄어요')); } catch (e) { toast(e.message, true); }
+    setTimeout(reload, 800);
+  }));
+  $$('[data-srv-rm]', el).forEach((b) => (b.onclick = async () => {
+    const running = b.dataset.running === '1';
+    const actRm = running
+      ? await pick(t(':{port} 서버를 목록에서 뺄까요?', { port: b.dataset.port }), [
+          { value: 'unpin', label: t('고정만 해제'), desc: t('실행 중인 서버는 그대로 두고 목록에서만 빼요') },
+          { value: 'stop', label: t('끄고 삭제'), desc: t('실행 중인 서버를 멈추고 목록에서 삭제해요'), danger: true },
+          { value: false, label: t('취소') }])
+      : await pick(t(':{port} 서버를 목록에서 삭제할까요?', { port: b.dataset.port }), [
+          { value: 'stop', label: t('삭제'), desc: t('고정을 해제하고 목록에서 삭제해요'), danger: true },
+          { value: false, label: t('취소') }]);
+    if (!actRm) return;
+    try {
+      await api(`/api/servers/${b.dataset.srvRm}/remove`, { body: { stop: actRm === 'stop' } });
+      toast(actRm === 'unpin' ? t('고정을 해제했어요') : t('삭제했어요'));
+    } catch (e) { toast(e.message, true); }
     setTimeout(reload, 800);
   }));
   $$('[data-srv-logs]', el).forEach((b) => (b.onclick = async () => {
@@ -3636,15 +3948,18 @@ async function viewPorts() {
     const sv = servers.filter((s) => matchQ(q, `:${s.port}`, s.title, s.cmd, s.label, s.cwd, projectName(s.project), s.project));
     el.innerHTML = searching && !m.length && !sy.length && !sv.length
       ? `<div class="empty"><b>${t('검색 결과가 없어요')}</b></div>`
-      : `${sv.length || !searching ? `<div class="section" id="srvsec"><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${t('켜짐 {on} · 전체 {n}', { on: sv.filter((s) => s.running).length, n: sv.length })}</span></div>
-      <p class="small muted">${t('Baton이 기억하는 서버예요. 켜둔 서버는 PC나 Baton을 다시 켜도 자동으로 다시 떠요. 꺼도 목록에 남아요.')}</p>
-      ${sv.length ? `<div class="card list">${sv.map((s) => serverRow(s)).join('')}</div>` : `<div class="card empty"><b>${t('아직 기억하는 서버가 없어요')}</b><span>${t('에이전트나 터미널에서 개발 서버를 띄우면 자동으로 여기에 추가돼요')}</span></div>`}</div>` : ''}
+      : `${sv.length || !searching ? `<div class="section" id="srvsec"><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${t('켜짐 {on} · 전체 {n}', { on: sv.filter((s) => s.running).length, n: sv.length })}</span><button type="button" class="more" data-srv-add>+ ${t('서버 띄우기')}</button></div>
+      <p class="small muted">${t('실행 중인 개발 서버는 떠 있는 동안만 표시돼요. 고정한 서버만 꺼져도 목록에 남고 Baton 재시작 시 다시 떠요.')}</p>
+      ${sv.length ? `<div class="card list">${sv.map((s) => serverRow(s)).join('')}</div>` : `<div class="card empty"><b>${t('실행 중이거나 고정된 서버가 없어요')}</b><span>${t('개발 서버를 띄우면 여기에 바로 나타나고, 필요한 서버만 고정할 수 있어요')}</span></div>`}</div>` : ''}
       ${m.length ? `<div class="section"><details class="sysports"${searching ? ' open' : ''}><summary>${t('기타 프로그램 {n}개', { n: m.length })} <span class="muted small">· ${t('개발 서버가 아닌, 이 PC에서 포트를 연 프로그램')}</span></summary>
         <div class="port-grid" style="margin-top:10px">${m.map(portCard).join('')}</div></details></div>` : ''}
     ${sy.length ? `<div class="section"><details class="sysports"${searching ? ' open' : ''}><summary>${t('시스템 서비스 {n}개', { n: sy.length })}</summary>
       <div class="card list">${sy.map(sysRow).join('')}</div></details></div>` : ''}`;
     bind(el);
-    if ($('#srvsec')) bindServers($('#srvsec'), render);
+    if ($('#srvsec')) {
+      bindServers($('#srvsec'), render);
+      $('[data-srv-add]', $('#srvsec'))?.addEventListener('click', () => openAddServerSheet({ allServers: servers }, render));
+    }
   };
   $('#pq').oninput = (e) => { q = e.target.value; sessionStorage.setItem('pq', q); draw(); };
   $('#prefresh').onclick = () => render();

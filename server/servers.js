@@ -1,14 +1,16 @@
-// Dev servers Baton remembers per project, so a server that stopped is still listed and can be started again.
-//
-//   on (enabled)  — Baton keeps it up: started again after a reboot / Baton restart if it isn't running
-//   off           — stays in the list, not running, one tap to start again
-//   removed       — gone from the list (and not auto-registered again)
+// Dev servers Baton tracks per project:
+//   - Live (ephemeral): currently running HTTP dev servers detected from open ports.
+//     Shown immediately while running so you can open them from your phone; vanish when stopped.
+//   - Pinned (saved): servers you explicitly pinned or added by hand.
+//       on (enabled)  — Baton keeps it up across reboots / Baton restarts
+//       off           — stays in the list, not running, one tap to start again
+//       removed       — gone from the list
 //
 // Servers Baton starts run outside Baton's own process group (a transient systemd user unit on Linux,
 // a detached process elsewhere), so restarting or updating Baton no longer takes them down.
-// Servers an agent or a terminal starts are registered automatically while they're running.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -22,6 +24,8 @@ import { tr } from './i18n.js';
 
 const KEY = 'servers';
 const IGNORED = 'servers_ignored';
+const AUTO_MIGRATED = 'servers_auto_migrated_v1';
+const MIN_LIVE_MS = 5_000;
 const LOG_DIR = path.join(DATA_DIR, 'server-logs');
 const unitName = (id) => `baton-srv-${id}`;
 const detached = new Map(); // id -> pid (non-systemd starts)
@@ -67,46 +71,59 @@ export function prettyCmd(cmd) {
 /** A Baton server (this one, or another copy on a different port) — never register or stop it from here. */
 const isBaton = (p) => p.baton || (p.dir === ROOT && /server[\\/]index\.js/.test(p.cmd || ''));
 
-/** Is this listening process a dev server we should remember? */
-function looksLikeDevServer(p) {
+const TMP_RE = new RegExp(`(?:^|[\\s"'])(?:\\/tmp\\/|\\/var\\/tmp\\/|${os.tmpdir().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\\\/])`, 'i');
+export function isTempScriptCmd(cmd) {
+  return Boolean(cmd && TMP_RE.test(String(cmd)));
+}
+
+/** Is this listening process a dev server worth surfacing while it runs? */
+export function looksLikeDevServer(p) {
   if (!p.mine || isBaton(p) || !p.dir || !p.project || !p.port) return false;
   if (!p.page || p.page.kind === 'tcp') return false; // only things that speak HTTP
   if (/[\\/]\.claude[\\/]worktrees[\\/]|[\\/]\.codex[\\/]|^\/tmp\b|^\/var\/tmp\b/.test(p.dir)) return false; // agents' throwaway worktrees
+  if (isTempScriptCmd(p.cmd)) return false; // throwaway test mocks/scripts under /tmp
   if (p.dir === HOME || p.project === HOME) return false;
   // Something else (a systemd service, code-server, …) already looks after it.
   if (p.unit && /\.service$/.test(p.unit) && !/^baton(-srv-[\w-]+)?\.service$/.test(p.unit)) return false;
   if (/code-server|codex|gnome-|adb\b|language.?server|tsserver|esbuild --service|playwright|chrome|electron/i.test(p.cmd || '')) return false;
   // The AI CLIs themselves open short-lived local ports (auth callbacks, model lists…).
   if (/^(claude|codex|agy|antigravity|gemini|opencode|cursor-agent)$/.test(String(p.name || '').split(' ')[0])) return false;
-  if (!p.startedAt || Date.now() - p.startedAt < 30_000) return false; // only servers that stay up
+  if (p.startedAt && Date.now() - p.startedAt < MIN_LIVE_MS) return false; // skip 1-2s test port flickers
   return true;
 }
 
-// ---------------------------------------------------------------- auto-register
-let observing = null;
-/** Remember dev servers that are running now (called by the ports page and every few minutes). */
-export async function observe(ports) {
+/** Clean up legacy auto-registered ghost servers and disable auto-boot on remaining legacy auto entries once. */
+let prunedOnce = false;
+export function pruneBrokenAutoServers() {
   const list = all();
-  const ignored = ignoredSet();
+  let changed = false;
+  const kept = list.filter((s) => {
+    if (!s.auto) return true;
+    if (isTempScriptCmd(s.cmd)) { changed = true; return false; }
+    if (s.cwd && !fs.existsSync(s.cwd)) { changed = true; return false; }
+    return true;
+  });
+  if (!getKV(AUTO_MIGRATED, false)) {
+    for (const s of kept) {
+      if (s.auto && s.enabled) { s.enabled = false; changed = true; }
+    }
+    setKV(AUTO_MIGRATED, true);
+  }
+  if (changed) save(kept);
+  prunedOnce = true;
+}
+
+// ---------------------------------------------------------------- metadata refresh (no auto-register)
+let observing = null;
+/** Refresh title/last-seen metadata for already-pinned servers (never auto-registers transient ports). */
+export async function observe(ports) {
+  if (!prunedOnce) pruneBrokenAutoServers();
+  const list = all();
   let changed = false;
   for (const p of ports) {
-    if (!looksLikeDevServer(p)) continue;
-    const cmd = argvToCmd(p.argv) || p.cmd;
-    if (!cmd) continue;
-    let s = list.find((x) => x.port === p.port && x.cwd === p.dir);
-    if (!s) {
-      if (ignored.has(sig(p.dir, p.port))) continue;
-      // Same folder, same program, old port no longer listening -> it moved ports: update instead of adding.
-      s = list.find((x) => x.cwd === p.dir && x.auto && prettyCmd(x.cmd).split(' ')[0] === prettyCmd(cmd).split(' ')[0] && !ports.some((q) => q.port === x.port));
-      if (s) { s.port = p.port; s.cmd = cmd; }
-      else {
-        s = { id: crypto.randomBytes(4).toString('hex'), cwd: p.dir, port: p.port, cmd, enabled: true, auto: true, added: Date.now() };
-        list.push(s);
-      }
-      changed = true;
-    }
-    // Somebody started a server that was turned off again on purpose (not just one that's still shutting down).
-    if (!s.enabled && Date.now() - (s.stoppedAt || 0) > 90_000) { s.enabled = true; changed = true; }
+    if (!p.mine || isBaton(p) || !p.port) continue;
+    const s = list.find((x) => x.port === p.port && (!p.dir || x.cwd === p.dir));
+    if (!s) continue;
     if (p.page?.title && s.title !== p.page.title) { s.title = p.page.title; changed = true; }
     if (Date.now() - (s.seen || 0) > 60_000) { s.seen = Date.now(); changed = true; }
   }
@@ -124,14 +141,16 @@ export async function listServers({ project } = {}) {
   await observe(ports);
   const list = all();
   const out = [];
+  const claimedPorts = new Set();
   for (const s of list) {
     if (s.cwd === ROOT && /server[\\/]index\.js/.test(s.cmd)) continue; // registered by an older build
     const root = projectRoot(s.cwd) || s.cwd;
     if (project && root !== project) continue;
     const live = ports.find((p) => p.port === s.port);
     const ours = live && (!live.dir || live.dir === s.cwd || (live.project && live.project === root));
+    if (ours) claimedPorts.add(s.port);
     out.push({
-      id: s.id, port: s.port, cmd: s.cmd, label: prettyCmd(s.cmd), cwd: shortHome(s.cwd), project: root,
+      id: s.id, saved: true, port: s.port, cmd: s.cmd, label: prettyCmd(s.cmd), cwd: shortHome(s.cwd), rawCwd: s.cwd, project: root,
       title: (ours && live.page?.title) || s.title || null,
       enabled: Boolean(s.enabled), auto: Boolean(s.auto), added: s.added, seen: s.seen || null,
       running: Boolean(ours),
@@ -146,10 +165,31 @@ export async function listServers({ project } = {}) {
       lastError: s.lastError || null,
     });
   }
+  // Surface currently running dev servers ephemerally (vanish when stopped unless the user pins them).
+  for (const p of ports) {
+    if (claimedPorts.has(p.port) || !looksLikeDevServer(p)) continue;
+    if (project && p.project !== project) continue;
+    const cmd = argvToCmd(p.argv) || p.cmd || '';
+    out.push({
+      id: null, saved: false, port: p.port, cmd, label: prettyCmd(cmd) || p.name || '', cwd: shortHome(p.dir), rawCwd: p.dir, project: p.project,
+      title: p.page?.title || null,
+      enabled: false, auto: false, added: null, seen: Date.now(),
+      running: true,
+      busyBy: null,
+      pid: p.pid || null,
+      startedAt: p.startedAt || null,
+      phoneUrl: p.phoneUrl || null,
+      local: Boolean(p.local),
+      web: p.page?.kind !== 'tcp',
+      agent: p.agent || null,
+      starting: false,
+      lastError: null,
+    });
+  }
   const dupes = new Map();
   for (const s of out) dupes.set(s.port, (dupes.get(s.port) || 0) + 1);
   for (const s of out) s.portShared = dupes.get(s.port) > 1;
-  out.sort((a, b) => Number(b.running) - Number(a.running) || Number(b.enabled) - Number(a.enabled) || a.port - b.port);
+  out.sort((a, b) => Number(b.running) - Number(a.running) || Number(b.saved) - Number(a.saved) || Number(b.enabled) - Number(a.enabled) || a.port - b.port);
   return out;
 }
 
@@ -235,11 +275,11 @@ export async function stopServer(id) {
   return { ok: true };
 }
 
-/** Remove from the list (stops it too) and don't auto-register it again. */
-export async function removeServer(id) {
+/** Remove from the list (stopping the process too unless stop === false). */
+export async function removeServer(id, { stop = true } = {}) {
   const s = all().find((x) => x.id === id);
   if (!s) return { ok: true };
-  await kill(s);
+  if (stop !== false) await kill(s);
   save(all().filter((x) => x.id !== id));
   const ig = getKV(IGNORED, []) || [];
   if (!ig.includes(sig(s.cwd, s.port))) setKV(IGNORED, [...ig, sig(s.cwd, s.port)].slice(-500));
@@ -255,7 +295,7 @@ export function addServer({ cwd, cmd, port, enabled = true }) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(tr('포트 번호가 올바르지 않아요'));
   const list = all();
   let s = list.find((x) => x.cwd === cwd && x.port === port);
-  if (s) Object.assign(s, { cmd: String(cmd).trim(), enabled: Boolean(enabled) });
+  if (s) Object.assign(s, { cmd: String(cmd).trim(), enabled: Boolean(enabled), auto: false });
   else { s = { id: crypto.randomBytes(4).toString('hex'), cwd, port, cmd: String(cmd).trim(), enabled: Boolean(enabled), auto: false, added: Date.now() }; list.push(s); }
   save(list);
   setKV(IGNORED, (getKV(IGNORED, []) || []).filter((x) => x !== sig(cwd, port)));
@@ -284,8 +324,8 @@ export async function resumeServers() {
 }
 
 export function startServerWatch() {
-  // Give the indexer and the OS a moment after boot, then bring enabled servers back.
+  // Give the indexer and the OS a moment after boot, then bring pinned enabled servers back.
   setTimeout(() => resumeServers().catch(() => {}), 12_000).unref();
-  // Pick up servers agents / terminals start, so they survive the next Baton restart.
+  // Periodically refresh metadata (page titles, last seen) for pinned servers.
   setInterval(() => observeNow(), 120_000).unref();
 }

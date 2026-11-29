@@ -8,7 +8,7 @@ import os from 'node:os';
 import { ROOT, HOME, DAY, clip, shortHome } from './util.js';
 import * as store from './store.js';
 import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh } from './indexer.js';
-import { gitInfo, projectRoot } from './projects.js';
+import { gitInfo, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
 import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
@@ -400,10 +400,27 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const projects = await projectsList();
   const p = projects.find((x) => x.id === id);
   if (!p) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const fresh = url.searchParams.get('fresh') === '1';
   const all = await decoratedSessions();
   const sessions = all.filter((s) => s.project === id).map(sessionView);
-  const [git, services, servers] = await Promise.all([gitInfo(id), projectServices(id).catch(() => []), listServers({ project: id }).catch(() => [])]);
+  const [git, services, servers] = await Promise.all([gitInfo(id, { fresh }), projectServices(id).catch(() => []), listServers({ project: id }).catch(() => [])]);
   return { project: p, sessions, git, services, servers };
+});
+
+route('GET', '/api/projects/:pid/git/diff', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  try { return await gitWorkingDiff(id, url.searchParams.get('file') || null); }
+  catch (e) { return [400, { error: e.message }]; }
+});
+
+route('GET', '/api/projects/:pid/git/commit/:hash', async (req, url, { pid, hash }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  try { return await gitCommitDiff(id, hash, url.searchParams.get('file') || null); }
+  catch (e) { return [400, { error: e.message }]; }
 });
 
 route('POST', '/api/projects/:pid/meta', async (req, url, { pid }) => {
@@ -647,12 +664,15 @@ route('GET', '/api/ports', async () => {
 route('GET', '/api/servers', async (req, url) => ({ items: await listServers({ project: url.searchParams.get('project') || undefined }) }));
 route('POST', '/api/servers', async (req) => {
   const b = await body(req);
-  try { const s = addServer(b || {}); if (s.enabled) await startServer(s.id).catch(() => {}); return { ok: true, id: s.id }; }
+  try { const s = addServer(b || {}); if (s.enabled && b?.start !== false) await startServer(s.id).catch(() => {}); return { ok: true, id: s.id }; }
   catch (e) { return [400, { error: e.message }]; }
 });
 route('POST', '/api/servers/:id/start', async (req, url, { id }) => { try { return await startServer(id); } catch (e) { return [400, { error: e.message }]; } });
 route('POST', '/api/servers/:id/stop', async (req, url, { id }) => { try { return await stopServer(id); } catch (e) { return [400, { error: e.message }]; } });
-route('POST', '/api/servers/:id/remove', async (req, url, { id }) => removeServer(id));
+route('POST', '/api/servers/:id/remove', async (req, url, { id }) => {
+  const b = await body(req).catch(() => ({}));
+  return removeServer(id, { stop: b?.stop !== false });
+});
 route('GET', '/api/servers/:id/logs', async (req, url, { id }) => (await serverLogs(id)) || [404, { error: tr('등록된 서버를 찾을 수 없어요') }]);
 route('POST', '/api/projects/:pid/links', async (req, url, { pid }) => {
   try { return { ok: true, link: addLink(decodeURIComponent(pid), (await body(req)) || {}) }; } catch (e) { return [400, { error: e.message }]; }

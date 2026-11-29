@@ -5,7 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **Actionable Git tab with working-tree and commit diff viewer.** Projects backed by Git now show a dedicated `Git` tab (on mobile, desktop, and the docked project drawer) with branch sync status (`ahead/behind`), changed files with `+add/-del` stats, and clickable diffs for modified files, untracked files, and recent commits. Non-Git projects omit the Git tab and chips completely.
+
 ### Changed
+- **Dev servers focus on live phone previews and explicit pinning.** Baton no longer auto-registers transient ports permanently; active HTTP dev servers appear live while running (after a short 5-second grace window) for one-tap phone preview and explicit `📌 Pin`, and vanish when stopped. Legacy auto-registered entries are migrated to `enabled: false` with a badge and support **Unpin only** without stopping a running process, while broken `/tmp` ghost entries are pruned. The **Start dev server** sheet leads with a safe AI start-request button (prefilling `/new` with guardrails for non-web and multi-entrypoint projects without touching existing drafts) and keeps manual command registration collapsed under **Advanced**. Project header chips only surface live/actionable signals and hide when empty.
 - **Project detail screen redesigned with tabs and compact shared memory.** Added a top summary & quick-action bar (Git branch/dirty state, dev server status, repo link, and `+ New session` / `Open latest session` / `Split view`). On mobile and narrow screens (`< 1100px`), project sections are organized into `Work` (sessions, memo, dev servers, and a 3-item shared memory preview), `Memory`, and `Env & Git` tabs. On desktop (`>= 1100px`), the 2-column layout keeps sessions, dev servers, and Git on the left while balancing the right column with a persistent memo above `Memory` / `Env & Git` tabs and a scrollable memory list. Shared memory now supports 8-item pagination, line clamping, pinned/auto filtering, and preserved search focus; empty linked services, skills, and MCP sections render as compact single-row cards.
 
 ### Removed
