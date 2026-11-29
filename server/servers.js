@@ -222,6 +222,15 @@ function patch(id, fn) {
   return s;
 }
 
+const WIN_LAUNCHER = [
+  "const fs = require('node:fs'), { spawn } = require('node:child_process');",
+  "const fd = fs.openSync(process.argv[2], 'a');",
+  "const c = spawn(process.argv[1], { shell: true, windowsHide: true, stdio: ['ignore', fd, fd] });",
+  "fs.closeSync(fd);",
+  "c.on('error', (e) => { try { fs.appendFileSync(process.argv[2], (e && e.message || e) + '\\n'); } catch {} process.exit(1); });",
+  "c.on('exit', (code) => process.exit(code == null ? 1 : code));",
+].join(' ');
+
 async function launch(s) {
   if (!fs.existsSync(s.cwd)) throw new Error(tr('폴더가 없어요: {dir}', { dir: shortHome(s.cwd) }));
   const env = childEnv();
@@ -249,10 +258,16 @@ async function launch(s) {
   const logPath = path.join(LOG_DIR, `${s.id}.log`);
   let child;
   if (IS_WIN) {
-    // On Windows, detached cmd.exe drops inherited libuv file handles for grandchild processes;
-    // let cmd.exe open and redirect the log file itself so child stdout/stderr are always captured.
-    const wrapped = /[()]/.test(s.cmd) ? `${s.cmd} >> "${logPath}" 2>&1` : `(${s.cmd}) >> "${logPath}" 2>&1`;
-    child = spawn(wrapped, { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, shell: true, detached: true, windowsHide: true, stdio: 'ignore' });
+    // On Windows, spawning cmd.exe directly with detached:true breaks grandchild stdio/logs.
+    // Run a tiny detached node.exe supervisor that launches s.cmd with shell:true (non-detached),
+    // survives Baton restarts, captures stdout/stderr to logPath, and stops cleanly via taskkill /T.
+    child = spawn(process.execPath, ['-e', WIN_LAUNCHER, '--', s.cmd, logPath], {
+      cwd: s.cwd,
+      env: { ...env, BROWSER: 'none' },
+      detached: true,
+      windowsHide: true,
+      stdio: 'ignore',
+    });
   } else {
     const fd = fs.openSync(logPath, 'a');
     child = spawn('/bin/sh', ['-c', s.cmd], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, stdio: ['ignore', fd, fd] });

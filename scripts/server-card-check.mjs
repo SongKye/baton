@@ -114,11 +114,6 @@ try {
       if (st?.state === 'failed') { failedStatus = st; break; }
     }
     assert.ok(failedStatus, 'crashed server transitions to failed quickly');
-    if (!/CRASH_MARKER_134/.test(failedStatus.logsTail || '')) {
-      const { spawnSync } = await import('node:child_process');
-      const direct = spawnSync(`"${process.execPath}" "${crashScript}"`, { cwd: await fs.realpath(proj), shell: true, encoding: 'utf8' });
-      console.error('DIAG:', JSON.stringify({ failedStatus, direct: { status: direct.status, signal: direct.signal, err: direct.error?.message, stdout: direct.stdout, stderr: direct.stderr } }));
-    }
     assert.match(failedStatus.logsTail || '', /CRASH_MARKER_134/, `failure includes error logs (${JSON.stringify(failedStatus)})`);
   } finally {
     await removeServer(crashRes.id, { stop: true });
