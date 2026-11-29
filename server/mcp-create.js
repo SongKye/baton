@@ -18,10 +18,10 @@ import { tr, lang } from './i18n.js';
 import { projectName } from './projects.js';
 import { writerTool } from './skill-create.js';
 import { probeServer } from './mcp-probe.js';
-import { quickParse, maskPasted } from './mcp-paste.js';
+import { quickParse, quickParseAll, maskPasted } from './mcp-paste.js';
 import { invalidateMcp, noteCheck, effectiveServer, rawServer, redactArg, redactUrl } from './mcp.js';
 import {
-  MCP_TOOLS, parseWhere, planInstall, writeServer, formToTemplate, resolveTemplate, toForm, cleanInputs, presetCatalog, codexTrusted,
+  MCP_TOOLS, parseWhere, planInstall, writeServer, formToTemplate, resolveTemplate, toForm, cleanInputs, presetCatalog, codexTrusted, mergeExistingSecrets,
 } from './mcp-install.js';
 
 const fail = (msg, code) => Object.assign(new Error(msg), code ? { code } : {});
@@ -352,4 +352,21 @@ export async function testExisting(id) {
   noteCheck(raw.tool, cwd, raw.name, r.status === 'ok' ? 'ok' : r.status === 'auth' ? 'auth' : 'fail', r.error || null);
   invalidateMcp();
   return r;
+}
+
+/** Probe an unsaved draft or edited MCP form immediately (read-only; secrets scrubbed). */
+export async function probeDraft(b = {}) {
+  const w = parseWhere(b);
+  const tpl = formToTemplate(b.form);
+  const resolved = resolveTemplate(tpl, b.values || {});
+  const merged = b.editId ? await mergeExistingSecrets(b.editId, resolved.spec, b.keepKeys) : { spec: resolved.spec, secrets: [] };
+  const cwd = w.root && fs.existsSync(w.root) ? w.root : HOME;
+  return probeServer(merged.spec, { cwd, secrets: [...resolved.secrets, ...merged.secrets] });
+}
+
+/** Parse pasted JSON / TOML / CLI command / URL immediately without AI. */
+export function parsePastedMcp(text) {
+  const parsed = quickParseAll(text);
+  if (!parsed) return { matched: false, kind: null, servers: [] };
+  return { matched: true, kind: parsed.kind, servers: parsed.servers };
 }

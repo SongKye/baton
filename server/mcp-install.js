@@ -19,7 +19,7 @@ import { binFor } from './tools.js';
 import { runCli, which } from './platform.js';
 import { childEnv } from './runner.js';
 import { tr, lang } from './i18n.js';
-import { invalidateMcp, rawServer, serverLocation, parseToml, CLAUDE_JSON, readJson, readJsonc, serversOfMcpJson, opencodeServers, opencodeV2 } from './mcp.js';
+import { invalidateMcp, rawServer, serverLocation, parseToml, CLAUDE_JSON, readJson, readJsonc, serversOfMcpJson, opencodeServers, opencodeV2, redactArg, redactUrl, mcpReport } from './mcp.js';
 import { checkRoot } from './skill-create.js';
 
 const XDG_CONFIG = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
@@ -37,34 +37,34 @@ const fail = (msg, code) => Object.assign(new Error(msg), code ? { code } : {});
 // fields: to = 'env:NAME' | 'header:Name' | 'header:Name:Prefix ' | 'arg'
 const P = (o) => o;
 const PRESETS = [
-  P({ id: 'context7', name: 'Context7', icon: 'book', url: 'https://mcp.context7.com/mcp', docs: 'https://github.com/upstash/context7',
+  P({ id: 'context7', name: 'Context7', icon: 'book', cat: 'dev', url: 'https://mcp.context7.com/mcp', docs: 'https://github.com/upstash/context7',
     desc: { ko: '라이브러리·프레임워크의 최신 문서를 찾아서 AI에게 알려줘요. 옛날 API로 코드를 짜는 실수가 줄어요.', en: 'Looks up current docs for libraries and frameworks so the AI stops using outdated APIs.' },
     fields: [{ k: 'key', label: { ko: 'API 키 (선택 · 무료 한도 늘리기)', en: 'API key (optional · higher free limits)' }, secret: true, optional: true, to: 'header:CONTEXT7_API_KEY' }] }),
-  P({ id: 'playwright', name: 'Playwright', icon: 'browser', command: 'npx', args: ['-y', '@playwright/mcp@latest'], needs: 'npx', docs: 'https://github.com/microsoft/playwright-mcp',
+  P({ id: 'playwright', name: 'Playwright', icon: 'browser', cat: 'browser', command: 'npx', args: ['-y', '@playwright/mcp@latest'], needs: 'npx', docs: 'https://github.com/microsoft/playwright-mcp',
     desc: { ko: 'AI가 브라우저를 직접 열고 클릭·입력·스크린샷을 해요. 웹 화면 테스트에 좋아요.', en: 'Lets the AI drive a real browser — click, type, take screenshots. Great for testing web UIs.' } }),
-  P({ id: 'chrome-devtools', name: 'Chrome DevTools', icon: 'wrench', command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest'], needs: 'npx', docs: 'https://github.com/ChromeDevTools/chrome-devtools-mcp',
+  P({ id: 'chrome-devtools', name: 'Chrome DevTools', icon: 'wrench', cat: 'browser', command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest'], needs: 'npx', docs: 'https://github.com/ChromeDevTools/chrome-devtools-mcp',
     desc: { ko: '크롬 개발자 도구를 AI가 써요. 콘솔 오류·네트워크·성능을 직접 확인해요.', en: 'Gives the AI Chrome DevTools: console errors, network requests and performance traces.' } }),
-  P({ id: 'github', name: 'GitHub', icon: 'branch', url: 'https://api.githubcopilot.com/mcp/', docs: 'https://github.com/github/github-mcp-server',
+  P({ id: 'github', name: 'GitHub', icon: 'branch', cat: 'dev', url: 'https://api.githubcopilot.com/mcp/', docs: 'https://github.com/github/github-mcp-server',
     desc: { ko: '이슈·PR·코드 검색을 AI가 해요. GitHub 개인 액세스 토큰이 필요해요.', en: 'Issues, pull requests and code search. Needs a GitHub personal access token.' },
     fields: [{ k: 'token', label: { ko: 'GitHub 토큰 (github.com/settings/tokens)', en: 'GitHub token (github.com/settings/tokens)' }, secret: true, ph: 'github_pat_…', to: 'header:Authorization:Bearer ' }] }),
-  P({ id: 'filesystem', name: 'Filesystem', icon: 'folder', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'], needs: 'npx', docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem',
+  P({ id: 'filesystem', name: 'Filesystem', icon: 'folder', cat: 'util', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'], needs: 'npx', docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem',
     desc: { ko: '정한 폴더 안의 파일을 읽고 쓸 수 있게 해요. 파일 도구가 없는 CLI에 유용해요.', en: 'Read and write files inside the folder you choose. Handy for CLIs without file tools.' },
     fields: [{ k: 'dir', label: { ko: '허용할 폴더', en: 'Allowed folder' }, ph: '~/workspace', value: '~/workspace', to: 'arg' }] }),
-  P({ id: 'memory', name: 'Memory', icon: 'database', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], needs: 'npx', docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory',
+  P({ id: 'memory', name: 'Memory', icon: 'database', cat: 'util', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], needs: 'npx', docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory',
     desc: { ko: '세션이 바뀌어도 기억할 내용을 지식 그래프로 저장해요.', en: 'A knowledge-graph memory that persists across sessions.' } }),
-  P({ id: 'sequential-thinking', name: 'Sequential Thinking', icon: 'steps', command: 'npx', args: ['-y', '@modelcontextprotocol/server-sequential-thinking'], needs: 'npx', docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking',
+  P({ id: 'sequential-thinking', name: 'Sequential Thinking', icon: 'steps', cat: 'util', command: 'npx', args: ['-y', '@modelcontextprotocol/server-sequential-thinking'], needs: 'npx', docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking',
     desc: { ko: '복잡한 문제를 단계별로 나눠 생각하게 도와줘요.', en: 'Helps the AI break hard problems into steps.' } }),
-  P({ id: 'fetch', name: 'Fetch', icon: 'globe', command: 'uvx', args: ['mcp-server-fetch'], needs: 'uvx', docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/fetch',
+  P({ id: 'fetch', name: 'Fetch', icon: 'globe', cat: 'util', command: 'uvx', args: ['mcp-server-fetch'], needs: 'uvx', docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/fetch',
     desc: { ko: '웹 페이지를 가져와 읽기 좋은 글로 바꿔줘요. uv(파이썬 도구)가 필요해요.', en: 'Fetches web pages as readable text. Needs uv (Python tool runner).' } }),
-  P({ id: 'notion', name: 'Notion', icon: 'doc', url: 'https://mcp.notion.com/mcp', oauth: true, docs: 'https://developers.notion.com/docs/mcp',
+  P({ id: 'notion', name: 'Notion', icon: 'doc', cat: 'work', url: 'https://mcp.notion.com/mcp', oauth: true, docs: 'https://developers.notion.com/docs/mcp',
     desc: { ko: '노션 페이지·데이터베이스를 읽고 써요. 처음 쓸 때 노션 로그인 창이 떠요.', en: 'Read and write Notion pages and databases. Signs in with Notion the first time.' } }),
-  P({ id: 'linear', name: 'Linear', icon: 'ruler', url: 'https://mcp.linear.app/mcp', oauth: true, docs: 'https://linear.app/docs/mcp',
+  P({ id: 'linear', name: 'Linear', icon: 'ruler', cat: 'work', url: 'https://mcp.linear.app/mcp', oauth: true, docs: 'https://linear.app/docs/mcp',
     desc: { ko: 'Linear 이슈를 찾고 만들고 업데이트해요. 처음 쓸 때 로그인해요.', en: 'Find, create and update Linear issues. Signs in the first time.' } }),
-  P({ id: 'sentry', name: 'Sentry', icon: 'alert', url: 'https://mcp.sentry.dev/mcp', oauth: true, docs: 'https://docs.sentry.io/product/sentry-mcp/',
+  P({ id: 'sentry', name: 'Sentry', icon: 'alert', cat: 'dev', url: 'https://mcp.sentry.dev/mcp', oauth: true, docs: 'https://docs.sentry.io/product/sentry-mcp/',
     desc: { ko: '에러 리포트를 AI가 보고 원인을 찾아요. 처음 쓸 때 로그인해요.', en: 'Lets the AI read error reports and find root causes. Signs in the first time.' } }),
-  P({ id: 'supabase', name: 'Supabase', icon: 'database', url: 'https://mcp.supabase.com/mcp', oauth: true, docs: 'https://supabase.com/docs/guides/getting-started/mcp',
+  P({ id: 'supabase', name: 'Supabase', icon: 'database', cat: 'work', url: 'https://mcp.supabase.com/mcp', oauth: true, docs: 'https://supabase.com/docs/guides/getting-started/mcp',
     desc: { ko: 'Supabase DB 테이블·쿼리·마이그레이션을 다뤄요. 처음 쓸 때 로그인해요.', en: 'Work with Supabase tables, queries and migrations. Signs in the first time.' } }),
-  P({ id: 'figma', name: 'Figma (desktop)', icon: 'pen', url: 'http://127.0.0.1:3845/mcp', docs: 'https://help.figma.com/hc/en-us/articles/32132100833559',
+  P({ id: 'figma', name: 'Figma (desktop)', icon: 'pen', cat: 'browser', url: 'http://127.0.0.1:3845/mcp', docs: 'https://help.figma.com/hc/en-us/articles/32132100833559',
     desc: { ko: '피그마 데스크톱 앱의 Dev Mode MCP를 켜두면 선택한 디자인을 코드로 옮겨요.', en: 'With Figma desktop’s Dev Mode MCP on, turns the selected design into code.' } }),
 ];
 
@@ -179,7 +179,7 @@ export function presets() {
   const L = lang();
   const has = { npx: Boolean(which('npx')), uvx: Boolean(which('uvx')) };
   return PRESETS.map((p) => ({
-    id: p.id, name: p.name, icon: p.icon, docs: p.docs, oauth: Boolean(p.oauth), transport: p.url ? 'http' : 'stdio',
+    id: p.id, name: p.name, icon: p.icon, cat: p.cat || 'util', docs: p.docs, oauth: Boolean(p.oauth), transport: p.url ? 'http' : 'stdio',
     target: p.url || [p.command, ...p.args].join(' '), desc: p.desc[L] || p.desc.en,
     needs: p.needs || null, missing: p.needs && !has[p.needs] ? p.needs : null,
     fields: (p.fields || []).map((f) => ({ k: f.k, label: f.label[L] || f.label.en, secret: Boolean(f.secret), optional: Boolean(f.optional), ph: f.ph || '', value: f.value || '' })),
@@ -487,6 +487,114 @@ export async function removeMcp(id) {
   } else throw fail(tr('이 위치의 서버는 여기서 지울 수 없어요. 설정 파일에서 직접 지워주세요'));
   invalidateMcp();
   return { ok: true };
+}
+
+/** Editable view of one existing MCP server (secrets are NEVER sent to the browser: marked as kept). */
+const SECRET_PAIR = /(token|secret|password|passwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|credential|cookie|authorization|auth|bearer)/i;
+const looksSecretVal = (v) => /^(sk-|sk_|pk_live|rk_|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abposr]-|AKIA|ASIA|AIza|ya29\.|eyJ[\w-]{10,}\.)/.test(String(v || ''))
+  || (/^[A-Za-z0-9_\-+/=.]{32,}$/.test(String(v || '')) && /\d/.test(String(v || '')) && /[A-Za-z]/.test(String(v || '')) && !String(v || '').includes('/'));
+
+export async function mcpSource(id) {
+  const [raw, loc] = await Promise.all([rawServer(String(id || '')), serverLocation(String(id || ''))]);
+  if (!raw || !loc) return null;
+  const http = raw.spec.transport !== 'stdio';
+  const map = http ? (raw.spec.headers || {}) : (raw.spec.env || {});
+  const secretKeys = [];
+  const safeMap = {};
+  for (const [k, v] of Object.entries(map)) {
+    const s = String(v ?? '');
+    if (SECRET_PAIR.test(k) || looksSecretVal(s)) {
+      secretKeys.push(k);
+      safeMap[k] = '•••';
+    } else {
+      safeMap[k] = s;
+    }
+  }
+  const safeSpec = http
+    ? { transport: raw.spec.transport, url: redactUrl(raw.spec.url || ''), headers: safeMap }
+    : {
+      transport: 'stdio',
+      command: raw.spec.command || '',
+      args: (raw.spec.args || []).map((a, idx, all) => redactArg(a, all[idx - 1])),
+      env: safeMap,
+    };
+  return {
+    id: String(id),
+    name: raw.name,
+    tool: raw.tool,
+    scope: raw.scope,
+    project: raw.project || null,
+    projectShort: raw.project ? shortHome(raw.project) : null,
+    file: loc.file ? shortHome(loc.file) : null,
+    share: raw.tool === 'claude' && raw.scope === 'project',
+    secretKeys,
+    form: toForm({ name: raw.name, ...safeSpec, inputs: [] }),
+  };
+}
+
+/** Merge kept secrets from an existing server into a newly resolved spec (so editing never loses or leaks secrets). */
+export async function mergeExistingSecrets(editId, spec, keepKeys = []) {
+  if (!editId) return { spec, secrets: [] };
+  const raw = await rawServer(String(editId));
+  if (!raw) return { spec, secrets: [] };
+  const keep = new Set([].concat(keepKeys || []));
+  const secrets = [];
+  if (spec.transport === 'stdio') {
+    const rawEnv = raw.spec.env || {};
+    const env = {};
+    for (const [k, v] of Object.entries(spec.env || {})) {
+      if ((v === '•••' || (v === '' && keep.has(k))) && k in rawEnv) {
+        env[k] = rawEnv[k];
+        if (rawEnv[k]) secrets.push(rawEnv[k]);
+      } else env[k] = v;
+    }
+    const rawArgs = raw.spec.args || [];
+    const args = (spec.args || []).map((a, idx) => {
+      if (a.includes('•••') && idx < rawArgs.length && redactArg(rawArgs[idx], rawArgs[idx - 1]) === a) {
+        secrets.push(rawArgs[idx]);
+        return rawArgs[idx];
+      }
+      return a;
+    });
+    return { spec: { ...spec, args, env }, secrets };
+  }
+  const rawHeaders = raw.spec.headers || {};
+  const headers = {};
+  for (const [k, v] of Object.entries(spec.headers || {})) {
+    if ((v === '•••' || (v === '' && keep.has(k))) && k in rawHeaders) {
+      headers[k] = rawHeaders[k];
+      if (rawHeaders[k]) secrets.push(rawHeaders[k]);
+    } else headers[k] = v;
+  }
+  let url = spec.url;
+  if (url && url.includes('•••') && raw.spec.url && redactUrl(raw.spec.url) === url) {
+    url = raw.spec.url;
+    secrets.push(raw.spec.url);
+  }
+  return { spec: { ...spec, url, headers }, secrets };
+}
+
+/** Update an existing MCP server in place (preserving any untouched secrets; supports rename). */
+export async function updateMcp(id, b = {}) {
+  const raw = await rawServer(String(id || ''));
+  if (!raw) throw fail(tr('이 서버는 여기서 편집할 수 없어요 (플러그인·회사 관리·커넥터는 원래 위치에서 관리돼요)'));
+  const tpl = formToTemplate(b.form);
+  const resolved = resolveTemplate(tpl, b.values || {});
+  const { spec } = await mergeExistingSecrets(id, resolved.spec, b.keepKeys);
+  const inProject = ['project', 'local'].includes(raw.scope) && raw.project;
+  const w = inProject
+    ? { scope: 'project', root: raw.project, share: raw.tool === 'claude' && raw.scope === 'project' }
+    : { scope: 'global', root: null, share: false };
+  const results = await writeServer(resolved.name, spec, [raw.tool], w);
+  const first = results[0];
+  if (!first?.ok) throw fail(first?.error || tr('설정을 저장하지 못했어요'));
+  if (resolved.name !== raw.name) {
+    await removeMcp(id).catch(() => {});
+  }
+  invalidateMcp();
+  const rep = await mcpReport();
+  const updated = rep.servers.find((x) => x.tool === raw.tool && x.scope === raw.scope && (x.project || null) === (raw.project || null) && x.name === resolved.name);
+  return { ok: true, name: resolved.name, id: updated?.id || String(id), file: first.file, tool: raw.tool, scope: raw.scope };
 }
 
 /** body: { form, values, tools, scope, project, share } -> { name, items: [{ tool, file, lang, text, command?, problems, error }] } (secrets masked) */
