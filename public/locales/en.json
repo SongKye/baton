@@ -1526,5 +1526,9 @@
  "자동·기본 제공": "Auto-provided",
  "이 서버는 여기서 편집할 수 없어요": "This server cannot be edited here",
  "이 서버는 여기서 편집할 수 없어요 (플러그인·회사 관리·커넥터는 원래 위치에서 관리돼요)": "This server cannot be edited here (plugins, managed configs, and connectors are managed at their source)",
- "설정을 저장하지 못했어요": "Could not save configuration"
+ "설정을 저장하지 못했어요": "Could not save configuration",
+ "보관된 기억이에요. 되살리면 다시 모든 AI에게 전달돼요.": "This memory is archived. Restore it to share it with every AI again.",
+ "보관하기": "Archive",
+ "보관했어요": "Archived",
+ "보관된 기억은 평소엔 AI에게 전달되지 않고, 요청과 관련 있을 때만 찾아서 전달돼요.": "Archived memories aren't sent to the AI by default. Baton only brings them back when a request matches."
 }

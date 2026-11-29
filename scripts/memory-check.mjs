@@ -1,14 +1,43 @@
 // Offline checks for server/memory.js: L0/L1/L2 lifecycle, monotonic seq & revocation deltas,
 // Korean+English Smart Recall, secret redaction, 4k inline budget, cleanPrompt, reference logs, and opt-outs.
+// Also covers #140 tiers: feedback-first injection, archive without revocation, code-held size limits,
+// state aging by linked issue, the per-extraction add cap, and Dream running early past the size limit.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { HOME, cleanPrompt } from '../server/util.js';
-import { patchProjectMeta, updateSettings } from '../server/store.js';
-import { buildHandoffNote } from '../server/handoff.js';
-import { forceRefresh } from '../server/indexer.js';
-import {
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+// Run on its own (`node scripts/memory-check.mjs`), this would write fixture projects into the real
+// data/baton.db and fake transcripts into the real ~/.claude. Re-run inside a throwaway copy instead.
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+if (process.env.BATON_MEM_TEST_ISOLATED !== '1' && !ROOT.startsWith(os.tmpdir())) {
+  const iso = fs.mkdtempSync(path.join(os.tmpdir(), 'baton-mem-iso-'));
+  let status = 1;
+  try {
+    const app = path.join(iso, 'app'), home = path.join(iso, 'home');
+    fs.mkdirSync(path.join(app, 'scripts'), { recursive: true });
+    fs.mkdirSync(home);
+    for (const dir of ['server', 'public']) fs.cpSync(path.join(ROOT, dir), path.join(app, dir), { recursive: true });
+    fs.copyFileSync(fileURLToPath(import.meta.url), path.join(app, 'scripts', 'memory-check.mjs'));
+    fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(app, 'package.json'));
+    fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(app, 'node_modules'), 'junction');
+    const env = { ...process.env, HOME: home, USERPROFILE: home, BATON_NO_SHELL_ENV: '1', BATON_MEM_TEST_ISOLATED: '1' };
+    for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'GH_TOKEN', 'GITHUB_TOKEN']) delete env[key];
+    const r = spawnSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'memory-check.mjs')], { cwd: app, env, stdio: 'inherit', timeout: 120000 });
+    status = r.status ?? 1;
+  } finally {
+    fs.rmSync(iso, { recursive: true, force: true });
+  }
+  process.exit(status);
+}
+
+const { HOME, cleanPrompt } = await import('../server/util.js');
+const { db, patchProjectMeta, updateSettings } = await import('../server/store.js');
+const { buildHandoffNote } = await import('../server/handoff.js');
+const { forceRefresh } = await import('../server/indexer.js');
+const {
   memoryProject,
   isMemoryEnabled,
   redactSecrets,
@@ -26,13 +55,19 @@ import {
   flushAllMemory,
   configureMemory,
   recallRelevant,
-} from '../server/memory.js';
+  enforceMemoryLimits,
+  updateMemoryItem,
+} = await import('../server/memory.js');
 
 const tmpBase = fs.mkdtempSync(path.join(HOME, 'baton-mem-test-'));
 const proj1 = path.join(tmpBase, 'app-one');
 const proj2 = path.join(tmpBase, 'app-two');
-fs.mkdirSync(path.join(proj1, '.git'), { recursive: true });
-fs.mkdirSync(path.join(proj2, '.git'), { recursive: true });
+const proj3 = path.join(tmpBase, 'app-three');
+const proj4 = path.join(tmpBase, 'app-four');
+for (const p of [proj1, proj2, proj3, proj4]) fs.mkdirSync(path.join(p, '.git'), { recursive: true });
+const DAY = 86_400_000;
+const age = (id, days) => db.prepare('UPDATE project_memory SET updated = ? WHERE id = ?').run(Date.now() - days * DAY, id);
+const row = (id) => db.prepare('SELECT * FROM project_memory WHERE id = ?').get(id);
 
 try {
   // Verify real projectRoot rejects literal /tmp throwaways
@@ -42,6 +77,8 @@ try {
     projectRootFn: (abs) => {
       if (abs === proj1 || abs.startsWith(proj1 + path.sep)) return proj1;
       if (abs === proj2 || abs.startsWith(proj2 + path.sep)) return proj2;
+      if (abs === proj3 || abs.startsWith(proj3 + path.sep)) return proj3;
+      if (abs === proj4 || abs.startsWith(proj4 + path.sep)) return proj4;
       if (abs === HOME || abs === path.join(HOME, 'workspace')) return abs;
       return null;
     },
@@ -222,6 +259,9 @@ try {
   assert.ok(refNote.includes('Session log (reference only)'), 'reference mode has neutral header');
   assert.ok(!refNote.includes('You are taking over'), 'reference mode omits takeover directive');
 
+  // Two more items so the manual save below pushes proj1 past the 30-item hard cap
+  for (const i of [28, 29]) await addMemoryItem(proj1, { kind: 'decision', text: `Filler architectural note number ${i}: ${'y'.repeat(60)}`, tags: `filler${i}` });
+
   // 11. Manual session-level save from chat ⋯ menu (AI summarizes conversation automatically)
   const slug = proj1.replace(/[^a-zA-Z0-9]/g, '-');
   const claudeDir = path.join(HOME, '.claude', 'projects', slug);
@@ -243,6 +283,9 @@ try {
   assert.equal(savedManual.ok, true);
   assert.equal(savedManual.changed, 1);
   assert.ok(listMemory(proj1).items.some((x) => x.text.includes('인메모리 LRU')), 'manual session save stored extracted memory');
+  const afterSave = listMemory(proj1);
+  assert.ok(afterSave.items.filter((x) => !x.pinned && x.kind !== 'state').length <= 30, 'manual save also holds the hard cap');
+  assert.ok(afterSave.archived.length >= 1, 'manual save archived the overflow');
 
   // 12. Project-level OFF & Global OFF
   patchProjectMeta(proj1, { memory_off: 1 });
@@ -259,6 +302,132 @@ try {
   assert.equal(offGlobal.wirePrompt, '안녕하세요');
   assert.equal(offGlobal.memoryEvent, null);
   updateSettings({ sharedMemory: true });
+
+  // 13. Tiers & limits (#140)
+  // 13a. User feedback is injected ahead of 29 newer decisions
+  const fb = await addMemoryItem(proj3, { kind: 'feedback', text: 'UI에는 이모지 대신 SVG 라인 아이콘을 쓴다', tags: 'emoji icon ui' });
+  age(fb.id, 3);
+  const refund = await addMemoryItem(proj3, { kind: 'decision', text: '결제 환불은 웹훅 재시도 큐로 처리한다', tags: '결제 환불 웹훅 재시도' });
+  age(refund.id, 60);
+  const fillers = [];
+  for (let i = 0; i < 29; i++) {
+    fillers.push(await addMemoryItem(proj3, { kind: 'decision', text: `Module boundary note ${i}: keep builds deterministic (${'z'.repeat(120)})`, tags: `boundary${i}` }));
+  }
+  const t1 = await withMemory({ tool: 'codex', sessionId: 'codex-t1', cwd: proj3, prompt: '버튼 하나 추가해줘' });
+  const t1Block = t1.wirePrompt.slice(t1.wirePrompt.indexOf('<baton-memory>'));
+  assert.ok(t1Block.length <= 4000, `inline block stays <= 4000 chars (got ${t1Block.length})`);
+  assert.ok(t1Block.includes('SVG 라인 아이콘'), 'older user feedback is injected despite 29 newer decisions');
+  assert.ok(t1Block.indexOf('User preferences & conventions') < t1Block.indexOf('Decisions & gotchas'), 'feedback comes before decisions');
+  t1.markSeen('codex-t1');
+
+  // 13b. The code holds the hard cap: 30 decisions + 1 feedback -> the lowest-value decision is archived
+  assert.equal(await enforceMemoryLimits(proj3), 1, 'one item over the cap archived');
+  assert.equal(row(refund.id).tier, 'archived', 'the oldest decision goes first');
+  assert.equal(row(fb.id).tier, 'active', 'feedback outranks decisions');
+  assert.equal(row(refund.id).removed, 0, 'archiving does not delete');
+
+  // 13c. Archived: no "revoked" delta, hidden from the mirror and default injection, recalled on a strong match
+  const t2 = await withMemory({ tool: 'codex', sessionId: 'codex-t1', cwd: proj3, prompt: '다음 진행해' });
+  assert.equal(t2.memoryEvent, null, 'archiving sends nothing to a running session');
+  const mirror = fs.readFileSync(path.join(proj3, '.baton', 'memory.md'), 'utf8');
+  assert.ok(!mirror.includes('웹훅 재시도 큐') && mirror.includes('Archived: 1'), 'mirror lists only active items plus the archived count');
+  const fresh = await withMemory({ tool: 'agy', sessionId: null, cwd: proj3, prompt: '안녕' });
+  assert.ok(!fresh.wirePrompt.includes('웹훅 재시도 큐'), 'archived item is not injected by default');
+  const recalledArchived = await withMemory({ tool: 'agy', sessionId: null, cwd: proj3, prompt: '결제 환불 웹훅 재시도 다시 보자' });
+  assert.ok(recalledArchived.wirePrompt.includes('웹훅 재시도 큐'), 'archived item is recalled on a strong match');
+  const listed3 = listMemory(proj3);
+  assert.ok(!listed3.items.some((x) => x.id === refund.id) && listed3.archived.some((x) => x.id === refund.id), 'list separates archived items');
+
+  // 13d. Restoring announces the item again; archiving it by hand stays silent
+  await updateMemoryItem(proj3, refund.id, { archived: false });
+  assert.equal(row(refund.id).tier, 'active', 'restored');
+  const t3 = await withMemory({ tool: 'codex', sessionId: 'codex-t1', cwd: proj3, prompt: '계속' });
+  assert.ok(t3.wirePrompt.includes('New / updated') && t3.wirePrompt.includes('웹훅 재시도 큐'), 'restored item reaches the running session');
+  t3.markSeen('codex-t1');
+  await updateMemoryItem(proj3, refund.id, { archived: true });
+  const t4 = await withMemory({ tool: 'codex', sessionId: 'codex-t1', cwd: proj3, prompt: '계속' });
+  assert.equal(t4.memoryEvent, null, 'manual archive is not a revocation');
+
+  // 13e. State: linked open issue keeps it, closed issue retires it, otherwise 14 days without updates
+  configureMemory({ issueStateFn: async (_p, n) => (n === 501 ? 'open' : n === 502 ? 'closed' : null) });
+  const sOld = await addMemoryItem(proj3, { kind: 'state', text: '배포 스크립트 정리 중' });
+  const sOpen = await addMemoryItem(proj3, { kind: 'state', text: '#501 사용자 결정 대기: 폴더 위치' });
+  const sClosed = await addMemoryItem(proj3, { kind: 'state', text: '#502 리뷰 반영 중' });
+  const sNew = await addMemoryItem(proj3, { kind: 'state', text: '로그 화면 다듬는 중' });
+  age(sOld.id, 20); age(sOpen.id, 20);
+  await enforceMemoryLimits(proj3);
+  assert.equal(row(sOld.id).tier, 'archived', 'stale state without an issue archived after 14 days');
+  assert.equal(row(sOpen.id).tier, 'active', 'state linked to an open issue kept past 14 days');
+  assert.equal(row(sClosed.id).tier, 'archived', 'state linked to a closed issue archived right away');
+  assert.equal(row(sNew.id).tier, 'active', 'fresh state kept');
+  for (let i = 0; i < 5; i++) await addMemoryItem(proj3, { kind: 'state', text: `작업 ${i} 진행 중` });
+  await enforceMemoryLimits(proj3);
+  assert.ok(listMemory(proj3).items.filter((x) => x.kind === 'state').length <= 5, 'at most 5 active state items');
+  configureMemory({ issueStateFn: async () => null });
+
+  // 13f. Extraction keeps at most 2 adds; over the size limit Dream runs early (30 min, not 6h), once
+  db.prepare('UPDATE project_memory_state SET last_dream_at = ?, extractions_since_dream = 0 WHERE project = ?').run(Date.now() - 40 * 60_000, proj3);
+  let extractCalls = 0, dreamCalls = 0, dreamPrompt = '', limitHints = 0;
+  configureMemory({
+    oneShotFn: async ({ prompt }) => {
+      if (prompt.includes('memory consolidation')) {
+        dreamCalls++;
+        dreamPrompt = prompt;
+        return JSON.stringify({ update: [], remove: [], archive: fillers.slice(0, 2).map((f) => f.id), add: [] });
+      }
+      extractCalls++;
+      if (prompt.includes('at its size limit')) limitHints++;
+      return JSON.stringify({
+        add: [
+          { kind: 'decision', text: '결제 환불은 웹훅 재시도 큐로 처리한다', tags: '결제 환불' },
+          { kind: 'decision', text: '캐시 키에는 사용자 id를 넣는다', tags: 'cache' },
+          { kind: 'gotcha', text: '세 번째 추가는 버려져야 한다', tags: 'x' },
+          { kind: 'gotcha', text: '네 번째 추가도 버려져야 한다', tags: 'y' },
+        ],
+        update: [],
+        remove: [],
+      });
+    },
+  });
+  recordTurn({ tool: 'claude', sessionId: 'claude-t5', cwd: proj3, status: 'done', prompt: '캐시 키 규칙은 앞으로 이렇게 하자', events: [{ t: 'text', text: '캐시 키에 사용자 id를 넣기로 결정했습니다.' }] });
+  await flushAllMemory();
+  assert.equal(extractCalls, 1);
+  assert.equal(limitHints, 1, 'extraction is told memory is full');
+  assert.equal(row(refund.id).tier, 'active', 're-adding an archived item brings it back');
+  assert.equal(row(refund.id).source_key, 'claude:claude-t5', 'the restoring session becomes the source (no echo in its own delta)');
+  const texts3 = listMemory(proj3).items.map((x) => x.text);
+  assert.ok(texts3.includes('캐시 키에는 사용자 id를 넣는다'), 'second add stored');
+  assert.ok(!texts3.some((x) => x.includes('버려져야')), 'adds beyond 2 per extraction dropped');
+  assert.equal(dreamCalls, 1, 'Dream ran 40 min after the last one because memory is over the limit');
+  assert.ok(dreamPrompt.includes('"archive"'), 'Dream is offered the archive op');
+  assert.ok(fillers.slice(0, 2).every((f) => row(f.id).tier === 'archived'), 'Dream archive op applied');
+  recordTurn({ tool: 'claude', sessionId: 'claude-t5', cwd: proj3, status: 'done', prompt: '캐시 만료 규칙은 앞으로 10분으로 하자', events: [{ t: 'text', text: '캐시 만료를 10분으로 결정했습니다.' }] });
+  await flushAllMemory();
+  assert.equal(extractCalls, 2, 'second extraction ran');
+  assert.equal(dreamCalls, 1, 'Dream does not rerun within 30 minutes');
+  assert.ok(listMemory(proj3).items.filter((x) => !x.pinned && x.kind !== 'state').length <= 30, 'hard cap still held without Dream');
+
+  // 14. Review fixes on PR #141
+  // 14a. Recall lines cut by the recall budget are not counted as delivered: they still reach later sections
+  const settle = [];
+  for (let i = 0; i < 4; i++) {
+    settle.push(await addMemoryItem(proj4, { kind: 'decision', text: `정산 배치 규칙 ${i}번: ${'정산 배치는 야간에만 돌리고 실패하면 다음 날 재시도한다. '.repeat(10)}`.slice(0, 380), tags: '정산 배치 재시도' }));
+  }
+  const settleTurn = await withMemory({ tool: 'agy', sessionId: 'agy-r1', cwd: proj4, prompt: '정산 배치 재시도 점검해줘' });
+  const recallPart = settleTurn.wirePrompt.split('## Relevant past context')[1]?.split('\n## ')[0] || '';
+  const recalledHere = settle.filter((m) => recallPart.includes(`규칙 ${settle.indexOf(m)}번`)).length;
+  assert.ok(recalledHere >= 1 && recalledHere < 4, `recall budget cut some lines (kept ${recalledHere})`);
+  assert.ok(settle.every((m, i) => settleTurn.wirePrompt.includes(`정산 배치 규칙 ${i}번`)), 'lines cut from recall still appear in a later section');
+
+  // 14b. Within the 5-state cap, a state linked to an open issue beats newer unlinked ones
+  configureMemory({ issueStateFn: async (_p, n) => (n === 777 ? 'open' : null) });
+  const linked = await addMemoryItem(proj4, { kind: 'state', text: '#777 사용자 결정 대기' });
+  age(linked.id, 3);
+  for (let i = 0; i < 5; i++) await addMemoryItem(proj4, { kind: 'state', text: `새 작업 ${i} 진행 중` });
+  await enforceMemoryLimits(proj4);
+  assert.equal(row(linked.id).tier, 'active', 'open-issue state keeps its slot under the cap');
+  assert.equal(listMemory(proj4).items.filter((x) => x.kind === 'state').length, 5, 'still at most 5 states');
+  configureMemory({ issueStateFn: async () => null });
 
   console.log('memory-check: OK');
 } finally {
