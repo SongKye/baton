@@ -93,6 +93,7 @@ const GLYPH = {
   xCircle: '<circle cx="12" cy="12" r="8.5"/><path d="m9 9 6 6M15 9l-6 6"/>',
   minusCircle: '<circle cx="12" cy="12" r="8.5"/><path d="M8.5 12h7"/>',
   circle: '<circle cx="12" cy="12" r="8.5"/>',
+  brain: '<path d="M12 5.6C12 4.4 11 3.5 9.7 3.5c-1.3 0-2.4.9-2.6 2.1C5.3 5.9 4 7.4 4 9.2c0 .7.2 1.4.6 2C3.6 11.9 3 13.1 3 14.4c0 2 1.5 3.6 3.4 3.8.5 1.4 1.8 2.3 3.3 2.3 1.3 0 2.3-.9 2.3-2.1z"/><path d="M12 5.6c0-1.2 1-2.1 2.3-2.1 1.3 0 2.4.9 2.6 2.1 1.8.3 3.1 1.8 3.1 3.6 0 .7-.2 1.4-.6 2 1 .7 1.6 1.9 1.6 3.2 0 2-1.5 3.6-3.4 3.8-.5 1.4-1.8 2.3-3.3 2.3-1.3 0-2.3-.9-2.3-2.1z"/><path d="M8 9.2c1.4 0 2.4 1 2.4 2.3M6.3 14.6c1.3-.3 2.5.4 3 1.6M16 9.2c-1.4 0-2.4 1-2.4 2.3M17.7 14.6c-1.3-.3-2.5.4-3 1.6"/>',
   clipboard: '<rect x="6" y="4.5" width="12" height="16" rx="2"/><path d="M9.5 4.5V3.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1"/>',
   code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
   sliders: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/>',
@@ -1883,7 +1884,7 @@ async function sessionMenuFromHref(href) {
 async function sessionMenu(s, after, { onTrashed } = {}) {
   const canSaveMem = Boolean(s.project && G.state?.settings?.sharedMemory !== false);
   const act = await pick(s.title, [
-    ...(canSaveMem ? [{ value: 'saveMemory', icon: '🧠', label: t('공유 메모리에 저장'), desc: t('지금까지의 대화를 AI가 정리해 프로젝트 공유 메모리에 반영해요') }] : []),
+    ...(canSaveMem ? [{ value: 'saveMemory', icon: glyph('brain'), label: t('공유 메모리에 저장'), desc: t('지금까지의 대화를 AI가 정리해 프로젝트 공유 메모리에 반영해요') }] : []),
     { value: 'notify', icon: glyph(s.notify < 0 ? 'bell' : 'bellOff'), label: s.notify < 0 ? t('이 세션 알림 다시 켜기') : t('이 세션 알림 끄기'), desc: s.notify < 0 ? t('응답이 끝날 때마다 다시 알려줘요') : t('응답이 끝나도 폰·PC로 알리지 않아요 (알림함에는 남아요)') },
     { value: 'schedule', icon: glyph('clock'), label: t('메시지 예약'), desc: t('한도가 풀리면 바로, 또는 정한 시각에 이 세션으로 보내요') },
     { value: 'newhere', icon: glyph('plus'), label: t('이 프로젝트에서 새 세션'), desc: t('같은 폴더에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)') },
@@ -2183,8 +2184,8 @@ function liveRun(container, runId, { onSession, onDone } = {}) {
       const n = document.createElement('button');
       n.type = 'button';
       n.className = 'mem-note';
-      n.innerHTML = `<span>🧠 ${esc(label)}${bits.length ? ` <i>(${esc(bits.join(' · '))})</i>` : ''}</span>`;
-      n.onclick = () => ev.project && openMemorySheet(ev.project);
+      n.innerHTML = `<span>${glyph('brain', 'inl')}${esc(label)}${bits.length ? ` <i>(${esc(bits.join(' · '))})</i>` : ''}</span>`;
+      n.onclick = () => (ev.sections?.length ? memoryDeliverySheet(ev) : ev.project && openMemorySheet(ev.project));
       el.insertBefore(n, status);
     } else if (ev.t === 'mcp') {
       // only speak up when something is wrong — a healthy MCP list would just be noise.
@@ -2926,9 +2927,46 @@ async function memoryChip(root, session) {
     const label = d.enabled
       ? (d.items.length ? t('기억 {n}', { n: d.items.length }) : t('기억'))
       : t('기억 꺼짐');
-    cur.outerHTML = `<button class="flag ${cls}" data-ref="cmem" title="${t('프로젝트 공유 메모리')}">🧠 ${esc(label)}</button>`;
+    cur.outerHTML = `<button class="flag ${cls}" data-ref="cmem" title="${t('프로젝트 공유 메모리')}">${glyph('brain', 'inl')}${esc(label)}</button>`;
     $('[data-ref="cmem"]', root).onclick = () => openMemorySheet(session.project, () => memoryChip(root, session));
   } catch { /* optional */ }
+}
+
+// What a chat turn actually sent along with the prompt (the memory event carries the exact sections).
+const MEM_SECTION_TITLES = [
+  [/^Pinned rules/, () => t('고정 규칙')],
+  [/^User preferences/, () => t('사용자 선호·규칙')],
+  [/^Relevant past/, () => t('요청과 관련된 기억 (회상)')],
+  [/^Decisions/, () => t('결정·주의점')],
+  [/^Current state/, () => t('진행 중인 작업')],
+  [/^Recent activity/, () => t('다른 세션의 최근 활동')],
+  [/^Dev servers/, () => t('실행 중인 개발 서버')],
+  [/^Claude Code auto-memory/, () => t('Claude Code 자동 메모리')],
+  [/^New \/ updated/, () => t('새로 바뀐 기억')],
+  [/^No longer applies/, () => t('더 이상 유효하지 않은 기억')],
+];
+function memoryDeliverySheet(ev) {
+  const titleOf = (raw) => { const hit = MEM_SECTION_TITLES.find(([re]) => re.test(raw)); return hit ? hit[1]() : raw; };
+  const rowOf = (line) => {
+    const m = line.match(/^- \[([^\]]+)\]\s*(.*)$/);
+    if (m) return `<div class="mem-dlv-row"><div class="mem-dlv-meta">${esc(m[1])}</div><div>${esc(m[2])}</div></div>`;
+    if (line.startsWith('- ')) return `<div class="mem-dlv-row"><div>${esc(line.slice(2))}</div></div>`;
+    return `<div class="mem-dlv-row muted small">${esc(line)}</div>`;
+  };
+  const body = ev.sections.map((sec) => {
+    const count = sec.lines.filter((l) => l.startsWith('- ')).length;
+    return `<div class="mem-dlv"><h3>${esc(titleOf(sec.title))}${count ? ` <span>${count}</span>` : ''}</h3>${sec.lines.map(rowOf).join('')}</div>`;
+  }).join('');
+  sheet({
+    title: t('이번에 AI에게 전달한 내용'),
+    body: `<div class="mem-dlv-list">${body}</div>`,
+    footer: `${ev.project ? `<button class="btn ghost" id="mdlv-all">${t('전체 메모리 보기')}</button>` : ''}<button class="btn primary" id="mdlv-close">${t('닫기')}</button>`,
+    onMount(el, close) {
+      $('#mdlv-close', el).onclick = () => close();
+      const all = $('#mdlv-all', el);
+      if (all) all.onclick = () => { close(); openMemorySheet(ev.project); };
+    },
+  });
 }
 
 function memoryItemSheet(projectId, initial = {}, onSaved = null) {
@@ -3018,7 +3056,7 @@ async function renderMemoryPanel(container, projectId, { onChanged = null, inShe
       : filter === 'archived' ? archived
       : d.items;
     const shown = filtered.slice(0, limit);
-    const head = inSheet ? '' : `<div class="section-h"><h2>${t('공유 메모리')} 🧠</h2><span class="count">${d.items.length}</span>
+    const head = inSheet ? '' : `<div class="section-h"><h2>${t('공유 메모리')}${glyph('brain', 'h2i')}</h2><span class="count">${d.items.length}</span>
       <label class="switch sm" title="${t('이 프로젝트의 공유 메모리 켜기/끄기')}"><input type="checkbox" id="pmem-sw" ${!d.memoryOff ? 'checked' : ''}><i></i></label></div>`;
     let body;
     if (!d.globalEnabled) {
@@ -3113,7 +3151,7 @@ async function renderMemoryPanel(container, projectId, { onChanged = null, inShe
 
 function renderMemoryPreview(box, projectId, d, { onOpenAll, onRefresh }) {
   if (!box || !box.isConnected) return;
-  const head = `<div class="section-h"><h2>${t('공유 메모리')} 🧠</h2><span class="count">${d.items.length}</span>
+  const head = `<div class="section-h"><h2>${t('공유 메모리')}${glyph('brain', 'h2i')}</h2><span class="count">${d.items.length}</span>
     <button type="button" class="more" data-mem-all>${t('전체 보기 ›')}</button></div>`;
   let body;
   if (!d.globalEnabled) {
@@ -3161,7 +3199,7 @@ function loadProjectMemory(box, project, { previewEl = null, onCount = null, onO
 
 function openMemorySheet(projectId, onChanged = null) {
   sheet({
-    title: `${t('프로젝트 공유 메모리')} 🧠`,
+    title: t('프로젝트 공유 메모리'),
     body: `<div id="msheet-body"><div class="skeleton" style="height:100px"></div></div>`,
     onMount(el) {
       renderMemoryPanel($('#msheet-body', el), projectId, { onChanged, inSheet: true });
@@ -3435,7 +3473,7 @@ async function viewSettings() {
       <div class="setting"><div class="l"><b>${t('새 버전 알림')}</b><span>${t('새 버전 알림은 비활성화되어 있어요. 아래 버전 항목에서 직접 확인할 수 있어요.')}</span></div><label class="switch"><input type="checkbox" aria-label="${t('새 버전 알림')}" disabled><i></i></label></div>
       ${!IS_MOBILE_UA && osNotifySupported() && Notification.permission === 'denied' ? `<div class="setting"><div class="l"><b>${t('이 브라우저에서 알림이 차단돼 있어요')}</b><span style="color:var(--warn)">${t('주소창 왼쪽 자물쇠 → 알림 → 허용으로 바꾼 뒤 새로고침해주세요')}</span></div></div>` : ''}
     </div></div>
-    <div class="section" data-settings="memory"><div class="section-h"><h2>${t('프로젝트 공유 메모리 🧠')}</h2></div><div class="card">
+    <div class="section" data-settings="memory"><div class="section-h"><h2>${t('프로젝트 공유 메모리')}${glyph('brain', 'h2i')}</h2></div><div class="card">
       <div class="setting"><div class="l"><b>${t('공유 메모리 사용')}</b><span>${t('같은 프로젝트의 AI CLI끼리 결정·규칙·진행 상태를 자동으로 공유해요. 프로젝트마다 따로 끌 수 있어요')}</span></div>${sw('sharedMemory')}</div>
       <div class="setting"><div class="l"><b>${t('핵심 정리에 쓸 도구')}</b><span>${t('가볍고 빠른 모델을 추천해요')}</span></div><select data-k="memoryTool">${INSTALLED().map((k) => [k, TOOL[k]]).map(([k, tl]) => `<option value="${k}" ${s.memoryTool === k ? 'selected' : ''}>${tl.name}</option>`).join('')}</select></div>
       <div class="setting"><div class="l"><b>${t('모델')}</b></div><select data-k="memoryModel">${memoryModels}</select></div>

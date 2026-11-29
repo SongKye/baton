@@ -1348,6 +1348,11 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
     recalled: recalledCount,
     servers: hasServerInfo ? servers.length : 0,
     from: [...toolsFrom],
+    // Exactly what was appended to the prompt (<= 4,000 chars, secrets already redacted), so the chat can show it.
+    sections: sections.map((sec) => {
+      const [head, ...lines] = sec.split('\n');
+      return { title: head.replace(/^##\s*/, ''), lines };
+    }),
   };
 
   return { wirePrompt, memoryEvent, markSeen };
