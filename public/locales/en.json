@@ -1400,7 +1400,6 @@
  "AI에게 실행 요청 작성": "Draft AI start request",
  "다음 화면에서 요청 내용을 확인하고 보낼 수 있어요": "You can review and edit the request on the next screen before sending",
  "직접 명령 입력 (고급)": "Enter command manually (advanced)",
- "프로젝트 없음 (~)": "No projects (~)",
  "고정했어요. Baton을 다시 시작하면 이 서버도 함께 켜요": "Pinned — Baton will also restart this server when Baton restarts",
  ":{port} 서버를 목록에서 뺄까요?": "Remove :{port} server from the list?",
  "고정만 해제": "Unpin only",
@@ -1409,5 +1408,12 @@
  "실행 중인 서버를 멈추고 목록에서 삭제해요": "Stop the running server and remove it from the list",
  "고정을 해제하고 목록에서 삭제해요": "Unpin and remove it from the list",
  "고정을 해제했어요": "Unpinned",
- "서버 띄우기": "Start server"
+ "서버 띄우기": "Start server",
+ "예전 버전이 자동으로 등록한 서버예요. 계속 쓰려면 켜기, 아니면 삭제하세요": "Auto-registered by an older version. Start it to keep it, or remove it.",
+ "프로젝트를 선택하세요": "Select a project",
+ "선택할 프로젝트가 없어요": "No projects available",
+ "먼저 프로젝트를 하나 열거나 새 세션에서 폴더를 선택해 시작해보세요.": "Open a project first or pick a folder from a new session to get started.",
+ "프로젝트 목록을 불러오지 못했어요": "Could not load projects",
+ "프로젝트 목록을 불러오지 못했어요.": "Could not load projects.",
+ "공유를 껐어요": "Stopped sharing"
 }

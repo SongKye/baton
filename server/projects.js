@@ -248,6 +248,17 @@ export async function gitInfo(root, { fresh = false } = {}) {
   return value;
 }
 
+function isInsideRealDir(topReal, targetAbs) {
+  let targetReal;
+  try { targetReal = fs.realpathSync(targetAbs); } catch { return false; }
+  const rel = path.relative(topReal, targetReal);
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function isOnlyBinaryDiff(stdout) {
+  return !/^@@ /m.test(stdout) && /^Binary files .* differ$/m.test(stdout);
+}
+
 /** Working-tree diff (staged + unstaged against HEAD, or a single file including untracked preview). */
 export async function gitWorkingDiff(root, filePath = null) {
   const top = await gitTopLevel(root);
@@ -263,13 +274,23 @@ export async function gitWorkingDiff(root, filePath = null) {
     const entry = parsed[0] || null;
     if (entry?.untracked) {
       let stat;
-      try { stat = fs.statSync(safe.abs); } catch { return { file: safe.rel, untracked: true, binary: false, diff: '', truncated: false }; }
+      try { stat = fs.lstatSync(safe.abs); } catch { return { file: safe.rel, untracked: true, binary: false, diff: '', truncated: false }; }
+      if (stat.isSymbolicLink()) {
+        let target = '';
+        try { target = fs.readlinkSync(safe.abs); } catch { /* ignore */ }
+        const diff = `new file mode 120000\n+++ b/${safe.rel}\n@@ -0,0 +1 @@\n+${target}`;
+        return { file: safe.rel, untracked: true, symlink: true, binary: false, diff, truncated: false };
+      }
+      let topReal = top;
+      try { topReal = fs.realpathSync(top); } catch { /* fallback */ }
+      if (!isInsideRealDir(topReal, safe.abs)) throw new Error(tr('올바르지 않은 파일 경로예요'));
       if (stat.isDirectory()) {
         let names = [];
         try { names = fs.readdirSync(safe.abs).slice(0, 50); } catch { /* ignore */ }
         const body = names.map((n) => `+${safe.rel.replace(/\/$/, '')}/${n}`).join('\n');
         return { file: safe.rel, untracked: true, binary: false, diff: body ? `+++ b/${safe.rel}\n@@ -0,0 +1,${names.length} @@\n${body}` : '', truncated: false };
       }
+      if (!stat.isFile()) return { file: safe.rel, untracked: true, binary: false, diff: '', truncated: false };
       const fd = fs.openSync(safe.abs, 'r');
       const cap = Math.min(stat.size, 65536);
       const buf = Buffer.alloc(cap);
@@ -284,13 +305,12 @@ export async function gitWorkingDiff(root, filePath = null) {
       ? ['diff', 'HEAD', '--no-color', '--', safe.rel]
       : ['diff', '--cached', '--no-color', '--', safe.rel];
     const { stdout } = await run('git', args, opts).catch(() => ({ stdout: '' }));
-    const binary = /^Binary files .* differ$/m.test(stdout);
-    return { file: safe.rel, untracked: false, binary, ...clipDiff(stdout) };
+    return { file: safe.rel, untracked: false, binary: isOnlyBinaryDiff(stdout), ...clipDiff(stdout) };
   }
 
   const args = hasHead ? ['diff', 'HEAD', '--no-color'] : ['diff', '--cached', '--no-color'];
   const { stdout } = await run('git', args, opts).catch(() => ({ stdout: '' }));
-  return { file: null, untracked: false, binary: false, ...clipDiff(stdout) };
+  return { file: null, untracked: false, binary: isOnlyBinaryDiff(stdout), ...clipDiff(stdout) };
 }
 
 /** Commit details: metadata, changed file list with line stats, and patch (whole commit or single file). */
@@ -305,16 +325,16 @@ export async function gitCommitDiff(root, hash, filePath = null) {
     safe = safeRepoPath(top, filePath);
     if (!safe) throw new Error(tr('올바르지 않은 파일 경로예요'));
   }
-  const patchArgs = ['show', '--format=', '--patch', '--no-color', cleanHash];
+  const patchArgs = ['show', '-m', '--first-parent', '--format=', '--patch', '--no-color', cleanHash];
   if (safe) patchArgs.push('--', safe.rel);
   const [metaRes, numRes, patchRes] = await Promise.all([
     run('git', ['show', '--no-patch', '--format=%H%x00%h%x00%an%x00%at%x00%s%x00%b', cleanHash], opts),
-    run('git', ['show', '--format=', '--numstat', '-z', cleanHash], opts).catch(() => ({ stdout: '' })),
+    run('git', ['show', '-m', '--first-parent', '--format=', '--numstat', '-z', cleanHash], opts).catch(() => ({ stdout: '' })),
     run('git', patchArgs, opts).catch(() => ({ stdout: '' })),
   ]);
   const [fullHash, shortHash, author, tsRaw, subject, ...bodyRest] = metaRes.stdout.split('\0');
   const files = [...parseNumstatZ(numRes.stdout).entries()].map(([p, s]) => ({ path: p, ...s }));
-  const binary = /^Binary files .* differ$/m.test(patchRes.stdout);
+  const binary = isOnlyBinaryDiff(patchRes.stdout);
   return {
     hash: shortHash || cleanHash,
     fullHash: fullHash || cleanHash,

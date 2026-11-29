@@ -11,7 +11,7 @@ import { isTempScriptCmd, looksLikeDevServer, observe, pruneBrokenAutoServers, r
 import { getKV, setKV } from '../server/store.js';
 
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'baton-git-srv-'));
-const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' } });
+const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' } });
 
 try {
   // 1. Non-git directory returns null and rejects diff calls
@@ -68,6 +68,46 @@ try {
   assert.equal(singleCommitFile.file, 'b.txt');
   assert.match(singleCommitFile.diff, /\+line1/);
   assert.doesNotMatch(singleCommitFile.diff, /\+hello/);
+
+  // 2b. Mixed text + binary commit preserves text patch on whole commit, marks single binary file as binary
+  await fs.writeFile(path.join(repoDir, 'a.txt'), 'hello\nmixed\n');
+  await fs.writeFile(path.join(repoDir, 'img.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]));
+  git(repoDir, ['add', 'a.txt', 'img.bin']);
+  git(repoDir, ['commit', '-m', 'Mixed text and binary']);
+  const mixedHash = git(repoDir, ['rev-parse', '--short', 'HEAD']).trim();
+  const mixedAll = await gitCommitDiff(repoDir, mixedHash);
+  assert.equal(mixedAll.binary, false, 'mixed commit keeps text patch visible');
+  assert.match(mixedAll.diff, /\+mixed/);
+  const mixedBinOnly = await gitCommitDiff(repoDir, mixedHash, 'img.bin');
+  assert.equal(mixedBinOnly.binary, true, 'single binary file flagged as binary');
+
+  // 2c. Merge commit diff reports files & patch cleanly via first-parent
+  git(repoDir, ['checkout', '-b', 'side']);
+  await fs.writeFile(path.join(repoDir, 'side.txt'), 'from side\n');
+  git(repoDir, ['add', 'side.txt']);
+  git(repoDir, ['commit', '-m', 'Side branch change']);
+  git(repoDir, ['checkout', 'main']);
+  git(repoDir, ['merge', '--no-ff', 'side', '-m', 'Merge side']);
+  const mergeHash = git(repoDir, ['rev-parse', '--short', 'HEAD']).trim();
+  const mergeDiff = await gitCommitDiff(repoDir, mergeHash);
+  assert.ok(mergeDiff.files.some((f) => f.path === 'side.txt'), 'merge commit includes merged file');
+  assert.match(mergeDiff.diff, /\+from side/);
+
+  // 2d. Untracked symlink never reads outside repository boundary
+  if (process.platform !== 'win32') {
+    const outsideFile = path.join(plainDir, 'secret.txt');
+    await fs.writeFile(outsideFile, 'TOP_SECRET_OUTSIDE_DATA\n');
+    await fs.symlink(outsideFile, path.join(repoDir, 'escape-link'));
+    const linkDiff = await gitWorkingDiff(repoDir, 'escape-link');
+    assert.equal(linkDiff.symlink, true, 'untracked symlink reported as symlink');
+    assert.doesNotMatch(linkDiff.diff, /TOP_SECRET_OUTSIDE_DATA/, 'must not read external symlink target contents');
+    assert.match(linkDiff.diff, /secret\.txt/, 'shows symlink target path');
+  }
+
+  // 2e. Studio workspace forwards prefillId & prompt in both mount and replace paths
+  const wsSrc = await fs.readFile(new URL('../public/workspace.js', import.meta.url), 'utf8');
+  assert.ok((wsSrc.match(/prefillId:\s*pane\.prefillId,\s*prompt:\s*pane\.prompt/g) || []).length >= 2,
+    'workspace.js passes prefillId and prompt in both mountPaneRecord and replacePane');
 
   // 3. Dev server filtering, no auto-register, and broken auto-server pruning
   assert.equal(isTempScriptCmd('node /tmp/oc2-tools/fake-openai.cjs'), true);

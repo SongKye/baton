@@ -1,5 +1,5 @@
 // Baton — mobile-first PWA front-end (no build step).
-import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=2';
+import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=3';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -1107,7 +1107,7 @@ function renderUnifiedDiff(diffText, { binary = false, truncated = false } = {})
       html.push(`<div class="dl file">${esc(m ? m[2] : line)}</div>`);
     } else if (line.startsWith('@@')) {
       html.push(`<div class="dl hunk">${esc(line)}</div>`);
-    } else if (line.startsWith('+++ ') || line.startsWith('--- ') || line.startsWith('index ') || line.startsWith('new file mode') || line.startsWith('deleted file mode') || line.startsWith('rename ') || line.startsWith('similarity ')) {
+    } else if (line.startsWith('+++ ') || line.startsWith('--- ') || line.startsWith('index ') || line.startsWith('new file mode') || line.startsWith('deleted file mode') || line.startsWith('rename ') || line.startsWith('similarity ') || /^Binary files .* differ$/.test(line)) {
       html.push(`<div class="dl meta">${esc(line)}</div>`);
     } else if (line.startsWith('+')) {
       html.push(`<div class="dl add">${esc(line)}</div>`);
@@ -2526,7 +2526,7 @@ function wireMention(root, tool, ta, ctx, onChange) {
   };
 }
 
-function wireComposer(root, tool, onSend, draftKey, mentionCtx) {
+function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = false } = {}) {
   const ta = $('[data-ref="input"]', root), btn = $('[data-ref="send"]', root);
   let atts = [];
   const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, window.innerHeight * 0.38) + 'px'; btn.disabled = !ta.value.trim() && !atts.length; };
@@ -2582,9 +2582,17 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx) {
       else ta.focus();
     });
   }
-  const draft = sessionStorage.getItem(draftKey) || store.get(draftKey, '');
-  if (draft) { ta.value = draft; sessionStorage.removeItem(draftKey); }
-  ta.oninput = () => { fit(); store.set(draftKey, ta.value); };
+  const saveDraft = (v) => {
+    if (sessionOnly) {
+      if (v) sessionStorage.setItem(draftKey, v);
+      else sessionStorage.removeItem(draftKey);
+    } else store.set(draftKey, v);
+  };
+  const draft = sessionOnly
+    ? (sessionStorage.getItem(draftKey) || '')
+    : (sessionStorage.getItem(draftKey) || store.get(draftKey, ''));
+  if (draft) { ta.value = draft; if (!sessionOnly) sessionStorage.removeItem(draftKey); }
+  ta.oninput = () => { fit(); saveDraft(ta.value); };
   const mention = wireMention(root, tool, ta, mentionCtx, ta.oninput);
   ta.onkeydown = (e) => {
     if (mention.key(e)) return;
@@ -2600,7 +2608,7 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx) {
     if (!text) return;
     btn.disabled = true;
     const ok = await onSend(text, composerPrefs(tool), imgs);
-    if (ok) { ta.value = ''; atts = []; drawThumbs(); store.set(draftKey, ''); fit(); if (!DESK_KEYS.matches) ta.blur(); } else btn.disabled = false;
+    if (ok) { ta.value = ''; atts = []; drawThumbs(); saveDraft(''); fit(); if (!DESK_KEYS.matches) ta.blur(); } else btn.disabled = false;
   };
   drawOpts(root, tool);
   fit();
@@ -2609,7 +2617,7 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx) {
     focus() { ta.focus(); },
     insert(text) {
       ta.value = ta.value.trim() ? `${ta.value.trim()}\n\n${text}` : text;
-      store.set(draftKey, ta.value);
+      saveDraft(ta.value);
       fit();
       ta.focus();
       ta.setSelectionRange(ta.value.length, ta.value.length);
@@ -3149,12 +3157,17 @@ function mountNewChatPane(root, opts = {}) {
     $('[data-ws-close]', wsCtl) && ($('[data-ws-close]', wsCtl).onclick = () => opts.onClosePane?.());
   };
 
-  const draftKey = opts.prompt ? 'draft:new:req' : 'draft:new';
-  if (opts.prompt) {
-    store.set(draftKey, '');
+  const sessionDraft = Boolean(opts.prefillId || opts.prompt);
+  const draftKey = opts.prefillId ? `baton.prefill.${opts.prefillId}` : (opts.prompt ? 'draft:new:req' : 'draft:new');
+  if (opts.prompt && sessionStorage.getItem(draftKey) === null) {
     sessionStorage.setItem(draftKey, opts.prompt);
   }
-  const keepDraft = () => { const ta = $('[data-ref="input"]', root); if (ta) sessionStorage.setItem(draftKey, ta.value); };
+  const keepDraft = () => {
+    const ta = $('[data-ref="input"]', root);
+    if (!ta) return;
+    if (ta.value) sessionStorage.setItem(draftKey, ta.value);
+    else if (sessionDraft) sessionStorage.removeItem(draftKey);
+  };
   const pickDir = async () => {
     const selected = await folderPicker(cwd);
     if (!selected || destroyed) return;
@@ -3206,7 +3219,7 @@ function mountNewChatPane(root, opts = {}) {
     $('[data-ref="msgs"]', root).innerHTML = `<div class="empty" style="padding-top:12vh"><b>${t('무엇을 만들어볼까요? 🏃')}</b>${t('보낸 뒤에는 이 화면에서 바로 대화가 이어져요')}</div>`;
     $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
     $('[data-ref="ndir"]', root).onclick = pickDir;
-    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd }));
+    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd }), { sessionOnly: sessionDraft });
   };
   render2();
   if (opts.attach) showLive({ id: opts.attach }, opts.label || t('이어서 진행해줘'));
@@ -3216,18 +3229,13 @@ function mountNewChatPane(root, opts = {}) {
     focusInput: () => comp?.focus?.(),
     insertPrompt: (text) => comp?.insert?.(text),
     updateWorkspaceMeta(next) { meta = { ...meta, ...next }; renderWsControls(); },
-    destroy() { destroyed = true; live?.close(); if (opts.prompt) store.set(draftKey, ''); G.skipHash = null; },
+    destroy() { destroyed = true; live?.close(); G.skipHash = null; },
   };
 }
 
 async function viewNew(_, params) {
-  const prefillId = params.get('prefill');
-  let prompt;
-  if (prefillId) {
-    const k = `baton.prefill.${prefillId}`;
-    prompt = sessionStorage.getItem(k) || undefined;
-    sessionStorage.removeItem(k);
-  }
+  const prefillId = params.get('prefill') || undefined;
+  const prompt = prefillId ? (sessionStorage.getItem(`baton.prefill.${prefillId}`) || undefined) : undefined;
   const spec = {
     kind: 'new',
     tool: params.get('tool') || undefined,
@@ -3235,6 +3243,7 @@ async function viewNew(_, params) {
     from: params.get('from') || undefined,
     attach: params.get('attach') || undefined,
     label: params.get('label') || undefined,
+    prefillId,
     prompt,
   };
   if (WS?.canSplit?.()) {
@@ -3628,9 +3637,13 @@ function serverState(s) {
 }
 function serverRow(s, { showProject = true } = {}) {
   const st = serverState(s);
+  const unshare = s.running && s.tailnetServe?.length && ![443, 8443].includes(s.tailnetServe[0].port)
+    ? `<button type="button" class="btn sm ghost" data-unshare="${s.tailnetServe[0].port}">${t('공유 끄기')}</button>`
+    : '';
   const open = s.running && s.web ? [
     ON_THIS_PC ? `<a class="btn sm${s.phoneUrl ? '' : ' primary'}" href="http://localhost:${s.port}" target="_blank" rel="noopener">${t('열기')} ↗</a>` : '',
     s.phoneUrl ? `<a class="btn sm primary" href="${esc(s.phoneUrl)}" target="_blank" rel="noopener">${t('폰에서 열기 ↗')}</a>` : s.local ? `<button class="btn sm${ON_THIS_PC ? '' : ' primary'}" data-share="${s.port}">${t('폰에서 열 수 있게')}</button>` : '',
+    unshare,
   ].join('') : '';
   const saved = s.saved !== false;
   const actions = saved
@@ -3641,7 +3654,7 @@ function serverRow(s, { showProject = true } = {}) {
   return `<div class="srv ${st.cls}">
     <span class="srv-dot ${st.cls}" aria-hidden="true"></span>
     <div class="body">
-      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag">${t('예전 자동 등록')}</span>` : ''}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
+      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag" title="${t('예전 버전이 자동으로 등록한 서버예요. 계속 쓰려면 켜기, 아니면 삭제하세요')}">${t('예전 자동 등록')}</span>` : ''}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
       <div class="m"><span class="st ${st.cls}">${esc(st.text)}</span> · ${esc(s.cwd)}</div>
       <div class="m"><code>${esc(s.label || s.cmd)}</code></div>
       ${s.agent ? `<div class="m"><a href="#/s/${s.agent.tool}/${encodeURIComponent(s.agent.id)}"><span class="tool-badge ${s.agent.tool}">${TOOL[s.agent.tool]?.name || s.agent.tool}</span> ${t('「{title}」 세션이 띄움', { title: esc(s.agent.title || '') })}</a></div>` : ''}
@@ -3675,9 +3688,9 @@ function openAddServerSheet(opts = '', onDone) {
   sheet({
     title: t('개발 서버 띄우기'),
     body: `<p class="small muted">${t('실행 명령을 몰라도 괜찮아요. AI가 프로젝트 구조를 확인해서 띄워주고, 뜨는 순간 폰에서 바로 열 수 있어요.')}</p>
-      ${needProjectPick ? `<label class="fld"><span>${t('프로젝트')}</span><select data-sproj><option value="">${t('불러오는 중…')}</option></select></label>` : ''}
+      ${needProjectPick ? `<label class="fld"><span>${t('프로젝트')}</span><select data-sproj><option value="">${t('불러오는 중…')}</option></select></label><div class="small muted" data-sproj-msg hidden style="margin:-4px 0 8px"></div>` : ''}
       <div class="srv-ai-box">
-        <button type="button" class="btn primary block" data-sai>🤖 ${t('AI에게 실행 요청 작성')}</button>
+        <button type="button" class="btn primary block" data-sai${needProjectPick ? ' disabled' : ''}>🤖 ${t('AI에게 실행 요청 작성')}</button>
         <p class="small muted" style="margin:6px 0 0;text-align:center">${t('다음 화면에서 요청 내용을 확인하고 보낼 수 있어요')}</p>
       </div>
       <details class="srv-adv">
@@ -3694,34 +3707,50 @@ function openAddServerSheet(opts = '', onDone) {
     footer: `<button type="button" class="btn ghost" data-x>${t('닫기')}</button>`,
     onMount: async (sh, close) => {
       const cwdEl = $('[data-scwd]', sh), portEl = $('[data-sport]', sh), cmdEl = $('[data-scmd]', sh), startEl = $('[data-sstart]', sh);
-      const projSel = $('[data-sproj]', sh);
-      let pickedCwd = defaultCwd;
-      if (projSel) {
+      const projSel = $('[data-sproj]', sh), projMsg = $('[data-sproj-msg]', sh), aiBtn = $('[data-sai]', sh);
+      const loadProjects = async () => {
+        if (!projSel) return;
+        projSel.innerHTML = `<option value="">${t('불러오는 중…')}</option>`;
+        if (projMsg) { projMsg.hidden = true; projMsg.innerHTML = ''; }
+        aiBtn.disabled = true;
         try {
           const res = await api('/api/projects');
           const items = (res.items || []).filter((p) => !p.archived);
           if (items.length) {
-            projSel.innerHTML = items.map((p) => `<option value="${esc(p.path)}">${esc(p.name)} (${esc(p.path)})</option>`).join('');
-            pickedCwd = items[0].path;
-            cwdEl.value = pickedCwd;
+            projSel.innerHTML = `<option value="">${t('프로젝트를 선택하세요')}</option>`
+              + items.map((p) => `<option value="${esc(p.path)}" data-pid="${esc(p.id)}">${esc(p.name)} (${esc(p.path)})</option>`).join('');
           } else {
-            projSel.innerHTML = `<option value="~">${t('프로젝트 없음 (~)')}</option>`;
-            pickedCwd = '~';
+            projSel.innerHTML = `<option value="">${t('선택할 프로젝트가 없어요')}</option>`;
+            if (projMsg) {
+              projMsg.hidden = false;
+              projMsg.textContent = t('먼저 프로젝트를 하나 열거나 새 세션에서 폴더를 선택해 시작해보세요.');
+            }
           }
-          projSel.onchange = () => {
-            pickedCwd = projSel.value || '~';
-            cwdEl.value = pickedCwd;
-          };
         } catch {
-          projSel.innerHTML = `<option value="~">~</option>`;
-          pickedCwd = '~';
+          projSel.innerHTML = `<option value="">${t('프로젝트 목록을 불러오지 못했어요')}</option>`;
+          if (projMsg) {
+            projMsg.hidden = false;
+            projMsg.innerHTML = `${t('프로젝트 목록을 불러오지 못했어요.')} <button type="button" class="btn sm ghost" data-sproj-retry>${t('다시 시도')}</button>`;
+            $('[data-sproj-retry]', projMsg)?.addEventListener('click', loadProjects);
+          }
         }
+      };
+      if (projSel) {
+        projSel.onchange = () => {
+          const val = projSel.value;
+          aiBtn.disabled = !val;
+          if (val) cwdEl.value = val;
+        };
+        loadProjects();
       }
       $('[data-x]', sh).onclick = () => close();
-      $('[data-sai]', sh).onclick = () => {
-        const targetCwd = (projSel ? projSel.value : defaultCwd) || cwdEl.value.trim() || '~';
+      aiBtn.onclick = () => {
+        const opt = projSel?.selectedOptions?.[0];
+        const targetCwd = projSel ? projSel.value : defaultCwd;
+        if (!targetCwd) return;
+        const selectedPid = opt?.dataset?.pid || '';
         const ports = cfg.allServers
-          ? cfg.allServers.filter((s) => s.running && (s.cwd === targetCwd || s.rawCwd === targetCwd)).map((s) => s.port)
+          ? cfg.allServers.filter((s) => s.running && (selectedPid ? s.project === selectedPid : (s.cwd === targetCwd || s.rawCwd === targetCwd))).map((s) => s.port)
           : runningPorts;
         close();
         openPrefilledNewSession(targetCwd, buildDevServerPrompt(ports));
@@ -3789,6 +3818,11 @@ function bindServers(el, reload) {
   $$('[data-share]', el).forEach((b) => (b.onclick = async () => {
     b.disabled = true;
     try { const r = await api(`/api/ports/${b.dataset.share}/share`, { method: 'POST' }); toast(t('공유했어요')); if (r.url) window.open(r.url, '_blank'); reload(); }
+    catch (e) { toast(e.message, true); b.disabled = false; }
+  }));
+  $$('[data-unshare]', el).forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await api(`/api/ports/${b.dataset.unshare}/unshare`, { method: 'POST' }); toast(t('공유를 껐어요')); reload(); }
     catch (e) { toast(e.message, true); b.disabled = false; }
   }));
 }

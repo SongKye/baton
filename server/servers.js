@@ -23,7 +23,6 @@ import { DATA_DIR, ROOT, shortHome, HOME } from './util.js';
 import { tr } from './i18n.js';
 
 const KEY = 'servers';
-const IGNORED = 'servers_ignored';
 const AUTO_MIGRATED = 'servers_auto_migrated_v1';
 const MIN_LIVE_MS = 5_000;
 const LOG_DIR = path.join(DATA_DIR, 'server-logs');
@@ -32,8 +31,6 @@ const detached = new Map(); // id -> pid (non-systemd starts)
 
 const all = () => getKV(KEY, []) || [];
 const save = (list) => setKV(KEY, list);
-const ignoredSet = () => new Set(getKV(IGNORED, []) || []);
-const sig = (dir, port) => `${dir}|${port}`;
 
 // ---------------------------------------------------------------- systemd (Linux)
 let systemdOk = null;
@@ -158,6 +155,7 @@ export async function listServers({ project } = {}) {
       pid: ours ? live.pid : null,
       startedAt: ours ? live.startedAt : null,
       phoneUrl: ours ? live.phoneUrl : null,
+      tailnetServe: ours ? (live.tailnetServe || []) : [],
       local: ours ? live.local : null,
       web: ours ? live.page?.kind !== 'tcp' : true,
       agent: ours ? live.agent : null,
@@ -179,6 +177,7 @@ export async function listServers({ project } = {}) {
       pid: p.pid || null,
       startedAt: p.startedAt || null,
       phoneUrl: p.phoneUrl || null,
+      tailnetServe: p.tailnetServe || [],
       local: Boolean(p.local),
       web: p.page?.kind !== 'tcp',
       agent: p.agent || null,
@@ -237,7 +236,7 @@ async function launch(s) {
 }
 
 export async function startServer(id) {
-  const s = patch(id, (x) => { x.enabled = true; });
+  const s = patch(id, (x) => { x.enabled = true; x.auto = false; });
   const { ports } = await listPortsCached(0);
   const live = ports.find((p) => p.port === s.port);
   if (live) {
@@ -281,8 +280,6 @@ export async function removeServer(id, { stop = true } = {}) {
   if (!s) return { ok: true };
   if (stop !== false) await kill(s);
   save(all().filter((x) => x.id !== id));
-  const ig = getKV(IGNORED, []) || [];
-  if (!ig.includes(sig(s.cwd, s.port))) setKV(IGNORED, [...ig, sig(s.cwd, s.port)].slice(-500));
   return { ok: true };
 }
 
@@ -298,7 +295,6 @@ export function addServer({ cwd, cmd, port, enabled = true }) {
   if (s) Object.assign(s, { cmd: String(cmd).trim(), enabled: Boolean(enabled), auto: false });
   else { s = { id: crypto.randomBytes(4).toString('hex'), cwd, port, cmd: String(cmd).trim(), enabled: Boolean(enabled), auto: false, added: Date.now() }; list.push(s); }
   save(list);
-  setKV(IGNORED, (getKV(IGNORED, []) || []).filter((x) => x !== sig(cwd, port)));
   return s;
 }
 
