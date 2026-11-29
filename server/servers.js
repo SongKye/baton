@@ -10,27 +10,32 @@
 // a detached process elsewhere), so restarting or updating Baton no longer takes them down.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { getKV, setKV } from './store.js';
-import { listPortsCached, invalidatePorts, stopPort } from './ports.js';
+import { listPortsCached, invalidatePorts, stopPort, shareToPhone } from './ports.js';
 import { projectRoot } from './projects.js';
 import { childEnv } from './runner.js';
 import { IS_WIN, IS_LINUX, which, sh } from './platform.js';
 import { DATA_DIR, ROOT, shortHome, HOME } from './util.js';
 import { tr } from './i18n.js';
+import { classifyServerCommand, extractPackageScriptName } from '../public/server-card-parser.js';
 
 const KEY = 'servers';
 const AUTO_MIGRATED = 'servers_auto_migrated_v1';
 const MIN_LIVE_MS = 5_000;
+const START_TIMEOUT_MS = 60_000;
 const LOG_DIR = path.join(DATA_DIR, 'server-logs');
 const unitName = (id) => `baton-srv-${id}`;
 const detached = new Map(); // id -> pid (non-systemd starts)
+const exited = new Map(); // id -> { code, at } (fast crash detection)
 
 const all = () => getKV(KEY, []) || [];
 const save = (list) => setKV(KEY, list);
+const sameDir = (a, b) => Boolean(a && b) && (IS_WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
 
 // ---------------------------------------------------------------- systemd (Linux)
 let systemdOk = null;
@@ -46,6 +51,18 @@ async function hasSystemd() {
 async function unitActive(id) {
   if (!(await hasSystemd())) return false;
   return (await sh('systemctl', ['--user', 'is-active', unitName(id)], 4000)).trim() === 'active';
+}
+async function unitState(id) {
+  if (!(await hasSystemd())) return null;
+  const out = await sh('systemctl', ['--user', 'show', unitName(id), '-p', 'ActiveState', '-p', 'Result'], 4000);
+  const activeState = (out.match(/^ActiveState=(.*)$/m) || [])[1]?.trim() || 'inactive';
+  const result = (out.match(/^Result=(.*)$/m) || [])[1]?.trim() || '';
+  return {
+    activeState,
+    result,
+    alive: activeState === 'active' || activeState === 'activating' || activeState === 'reloading',
+    failed: activeState === 'failed' || (activeState === 'inactive' && result && result !== 'success'),
+  };
 }
 
 // ---------------------------------------------------------------- helpers
@@ -119,7 +136,7 @@ export async function observe(ports) {
   let changed = false;
   for (const p of ports) {
     if (!p.mine || isBaton(p) || !p.port) continue;
-    const s = list.find((x) => x.port === p.port && (!p.dir || x.cwd === p.dir));
+    const s = list.find((x) => x.port === p.port && (!p.dir || sameDir(x.cwd, p.dir)));
     if (!s) continue;
     if (p.page?.title && s.title !== p.page.title) { s.title = p.page.title; changed = true; }
     if (Date.now() - (s.seen || 0) > 60_000) { s.seen = Date.now(); changed = true; }
@@ -144,7 +161,7 @@ export async function listServers({ project } = {}) {
     const root = projectRoot(s.cwd) || s.cwd;
     if (project && root !== project) continue;
     const live = ports.find((p) => p.port === s.port);
-    const ours = live && (!live.dir || live.dir === s.cwd || (live.project && live.project === root));
+    const ours = live && (!live.dir || sameDir(live.dir, s.cwd) || (live.project && sameDir(live.project, root)));
     if (ours) claimedPorts.add(s.port);
     out.push({
       id: s.id, saved: true, port: s.port, cmd: s.cmd, label: prettyCmd(s.cmd), cwd: shortHome(s.cwd), rawCwd: s.cwd, project: root,
@@ -188,6 +205,9 @@ export async function listServers({ project } = {}) {
   const dupes = new Map();
   for (const s of out) dupes.set(s.port, (dupes.get(s.port) || 0) + 1);
   for (const s of out) s.portShared = dupes.get(s.port) > 1;
+  await Promise.all(out.map(async (s) => {
+    s.hostBlocked = s.running && s.web && s.phoneUrl ? await hostBlockedForUrl(s.port, s.phoneUrl) : null;
+  }));
   out.sort((a, b) => Number(b.running) - Number(a.running) || Number(b.saved) - Number(a.saved) || Number(b.enabled) - Number(a.enabled) || a.port - b.port);
   return out;
 }
@@ -201,6 +221,15 @@ function patch(id, fn) {
   save(list);
   return s;
 }
+
+const WIN_LAUNCHER = [
+  "const fs = require('node:fs'), { spawn } = require('node:child_process');",
+  "const fd = fs.openSync(process.argv[2], 'a');",
+  "const c = spawn(process.argv[1], { shell: true, windowsHide: true, stdio: ['ignore', fd, fd] });",
+  "fs.closeSync(fd);",
+  "c.on('error', (e) => { try { fs.appendFileSync(process.argv[2], (e && e.message || e) + '\\n'); } catch {} process.exit(1); });",
+  "c.on('exit', (code) => process.exit(code == null ? 1 : code));",
+].join(' ');
 
 async function launch(s) {
   if (!fs.existsSync(s.cwd)) throw new Error(tr('폴더가 없어요: {dir}', { dir: shortHome(s.cwd) }));
@@ -225,25 +254,52 @@ async function launch(s) {
   }
   // No systemd: a detached process in its own group, output to data/server-logs/<id>.log
   await fsp.mkdir(LOG_DIR, { recursive: true });
-  const fd = fs.openSync(path.join(LOG_DIR, `${s.id}.log`), 'a');
-  const child = IS_WIN
-    ? spawn(process.env.comspec || 'cmd.exe', ['/d', '/s', '/c', s.cmd], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, windowsHide: true, stdio: ['ignore', fd, fd] })
-    : spawn('/bin/sh', ['-c', s.cmd], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, stdio: ['ignore', fd, fd] });
-  child.on('error', () => {});
+  exited.delete(s.id);
+  const logPath = path.join(LOG_DIR, `${s.id}.log`);
+  let child;
+  if (IS_WIN) {
+    // On Windows, spawning cmd.exe directly with detached:true breaks grandchild stdio/logs.
+    // Run a tiny detached node.exe supervisor that launches s.cmd with shell:true (non-detached),
+    // survives Baton restarts, captures stdout/stderr to logPath, and stops cleanly via taskkill /T.
+    child = spawn(process.execPath, ['-e', WIN_LAUNCHER, '--', s.cmd, logPath], {
+      cwd: s.cwd,
+      env: { ...env, BROWSER: 'none' },
+      detached: true,
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+  } else {
+    const fd = fs.openSync(logPath, 'a');
+    child = spawn('/bin/sh', ['-c', s.cmd], { cwd: s.cwd, env: { ...env, BROWSER: 'none' }, detached: true, stdio: ['ignore', fd, fd] });
+    fs.closeSync(fd);
+  }
+  child.on('error', (err) => {
+    try { fs.appendFileSync(logPath, `${err?.message || err}\n`); } catch { /* ignore */ }
+    exited.set(s.id, { code: 1, at: Date.now() });
+    detached.delete(s.id);
+  });
+  child.on('exit', (code) => { exited.set(s.id, { code: code ?? 1, at: Date.now() }); detached.delete(s.id); });
   child.unref();
-  fs.closeSync(fd);
   if (child.pid) detached.set(s.id, child.pid);
 }
 
-export async function startServer(id) {
-  const s = patch(id, (x) => { x.enabled = true; x.auto = false; });
+export async function startServer(id, { enableOnBoot = true } = {}) {
+  const s = patch(id, (x) => {
+    if (enableOnBoot) x.enabled = true;
+    x.auto = false;
+  });
   const { ports } = await listPortsCached(0);
   const live = ports.find((p) => p.port === s.port);
   if (live) {
-    if (live.dir === s.cwd || live.project === (projectRoot(s.cwd) || s.cwd)) return { ok: true, already: true };
-    throw new Error(tr(':{port} 포트를 다른 프로그램({name})이 쓰고 있어요', { port: s.port, name: live.name || '?' }));
+    if (sameDir(live.dir, s.cwd) || sameDir(live.project, projectRoot(s.cwd) || s.cwd)) return { ok: true, already: true, port: live.port };
+    const err = new Error(tr(':{port} 포트를 다른 프로그램({name})이 쓰고 있어요', { port: s.port, name: live.name || '?' }));
+    err.code = 'PORT_BUSY';
+    err.port = s.port;
+    err.busyBy = live.name || live.cmd || '?';
+    throw err;
   }
   try {
+    exited.delete(id);
     await launch(s);
     patch(id, (x) => { x.startingAt = Date.now(); x.lastError = null; });
   } catch (e) {
@@ -251,17 +307,30 @@ export async function startServer(id) {
     throw e;
   }
   invalidatePorts();
-  return { ok: true };
+  return { ok: true, port: s.port };
+}
+
+export function pinServer(id, enabled = true) {
+  const s = patch(id, (x) => { x.enabled = Boolean(enabled); x.auto = false; });
+  return { ok: true, id: s.id, enabled: s.enabled };
 }
 
 async function kill(s) {
   let stopped = false;
   if (await unitActive(s.id)) { await sh('systemctl', ['--user', 'stop', unitName(s.id)], 15000); stopped = true; }
   const pid = detached.get(s.id);
-  if (pid) { try { process.kill(IS_WIN ? pid : -pid, 'SIGTERM'); stopped = true; } catch { /* gone */ } detached.delete(s.id); }
+  if (pid) {
+    if (IS_WIN) {
+      await sh('taskkill', ['/PID', String(pid), '/T', '/F'], 5000);
+      stopped = true;
+    } else {
+      try { process.kill(-pid, 'SIGTERM'); stopped = true; } catch { /* gone */ }
+    }
+    detached.delete(s.id);
+  }
   // Started by an agent or a terminal: stop the process that listens on the port.
   const { ports } = await listPortsCached(0);
-  const live = ports.find((p) => p.port === s.port && (p.dir === s.cwd || p.project === (projectRoot(s.cwd) || s.cwd)));
+  const live = ports.find((p) => p.port === s.port && (sameDir(p.dir, s.cwd) || sameDir(p.project, projectRoot(s.cwd) || s.cwd)));
   if (live?.pid && !isBaton(live)) { try { await stopPort(live.pid); stopped = true; } catch { /* not ours */ } }
   invalidatePorts();
   return stopped;
@@ -305,6 +374,246 @@ export async function serverLogs(id) {
   if (await hasSystemd()) text = await sh('journalctl', ['--user', '-u', unitName(id), '-n', '120', '--no-pager', '-o', 'cat'], 6000);
   if (!text.trim()) { try { text = (await fsp.readFile(path.join(LOG_DIR, `${id}.log`), 'utf8')).slice(-12000); } catch { /* none */ } }
   return { text: text.replace(/\x1b\[[0-9;]*m/g, '') };
+}
+
+// ---------------------------------------------------------------- chat proposal cards (#134)
+const expandHome = (p) => String(p || '').trim().replace(/^~(?=$|[\\/])/, HOME);
+
+const realpathNative = (p) => (fs.realpathSync.native ? fs.realpathSync.native(p) : fs.realpathSync(p));
+
+/** Resolve a proposed cwd inside the project boundary (prevents path/symlink escape). */
+export function resolveProposalCwd(rawCwd, { sessionCwd, projectRoot: projRoot } = {}) {
+  const base = expandHome(sessionCwd || projRoot || '');
+  const boundary = expandHome(projRoot || (base ? (projectRoot(base) || base) : ''));
+  if (!base || !boundary || !fs.existsSync(boundary)) throw new Error(tr('프로젝트 폴더를 찾을 수 없어요'));
+  const raw = String(rawCwd || '.').trim();
+  if (raw.includes('\0') || /[\r\n]/.test(raw)) throw new Error(tr('올바르지 않은 폴더 경로예요'));
+  const resolved = raw.startsWith('~') ? expandHome(raw) : path.resolve(base, raw || '.');
+  if (!fs.existsSync(resolved)) throw new Error(tr('폴더가 없어요: {dir}', { dir: shortHome(resolved) }));
+  const boundReal = realpathNative(boundary);
+  const resReal = realpathNative(resolved);
+  const rel = path.relative(boundReal, resReal);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(tr('프로젝트 폴더 밖에서는 실행할 수 없어요'));
+  }
+  return { cwd: resReal, project: boundReal };
+}
+
+/** Check whether cmd invokes an existing script defined in <cwd>/package.json. */
+export function isKnownProjectScript(cwd, cmd) {
+  const name = extractPackageScriptName(cmd);
+  if (!name || !cwd) return false;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'));
+    return Boolean(pkg?.scripts && typeof pkg.scripts[name] === 'string');
+  } catch { return false; }
+}
+
+/** Validate a chat card proposal and return safety classification + current matching server state. */
+export async function validateProposal({ sessionCwd, projectRoot: projRoot, cwd, cmd, port } = {}) {
+  const { cwd: resolvedCwd, project } = resolveProposalCwd(cwd, { sessionCwd, projectRoot: projRoot });
+  const safety = classifyServerCommand(cmd);
+  const verifiedScript = safety.ok ? isKnownProjectScript(resolvedCwd, cmd) : false;
+  const pNum = Number(port);
+  const servers = await listServers({ project });
+  const existing = servers.find((x) => x.rawCwd === resolvedCwd && x.port === pNum)
+    || servers.find((x) => x.rawCwd === resolvedCwd && x.cmd.trim() === String(cmd || '').trim())
+    || servers.find((x) => x.running && x.rawCwd === resolvedCwd && x.web)
+    || null;
+  return {
+    ok: true,
+    cwd: resolvedCwd,
+    cwdShort: shortHome(resolvedCwd),
+    project,
+    cmd: String(cmd || '').trim(),
+    port: pNum,
+    safety,
+    verifiedScript,
+    existing,
+  };
+}
+
+/** Register (without auto-boot by default) and start a validated proposal card server. */
+export async function launchProposal({ sessionCwd, projectRoot: projRoot, cwd, cmd, port, enableOnBoot = false } = {}) {
+  const { cwd: resolvedCwd, project } = resolveProposalCwd(cwd, { sessionCwd, projectRoot: projRoot });
+  const cleanCmd = String(cmd || '').trim();
+  const safety = classifyServerCommand(cleanCmd);
+  if (!safety.ok) throw new Error(tr('보안상 실행할 수 없는 명령이에요 ({reason})', { reason: safety.blockedReason }));
+  const pNum = Number(port);
+  if (!Number.isInteger(pNum) || pNum < 1024 || pNum > 65535) throw new Error(tr('포트 번호가 올바르지 않아요'));
+
+  invalidatePorts();
+  const { ports } = await listPortsCached(0);
+  // Reuse if the same folder+port (or same saved entry) is already running.
+  const liveSame = ports.find((p) => p.port === pNum && (!p.dir || sameDir(p.dir, resolvedCwd) || (p.project && sameDir(p.project, project))));
+  const existing = all().find((x) => sameDir(x.cwd, resolvedCwd) && (x.port === pNum || x.cmd.trim() === cleanCmd));
+  if (liveSame) {
+    const s = existing || addServer({ cwd: resolvedCwd, cmd: cleanCmd, port: pNum, enabled: Boolean(enableOnBoot) });
+    if (s.port !== liveSame.port) patch(s.id, (x) => { x.port = liveSame.port; });
+    return { ok: true, id: s.id, port: liveSame.port, already: true };
+  }
+  const busy = ports.find((p) => p.port === pNum);
+  if (busy) {
+    const err = new Error(tr(':{port} 포트를 다른 프로그램({name})이 쓰고 있어요', { port: pNum, name: busy.name || '?' }));
+    err.code = 'PORT_BUSY';
+    err.port = pNum;
+    err.busyBy = busy.name || busy.cmd || '?';
+    throw err;
+  }
+  // If an existing entry for the same folder+cmd is already running on a fallback port, reuse it!
+  if (existing) {
+    const liveFallback = ports.find((p) => p.port === existing.port && (!p.dir || sameDir(p.dir, resolvedCwd) || (p.project && sameDir(p.project, project))));
+    if (liveFallback) return { ok: true, id: existing.id, port: liveFallback.port, already: true };
+  }
+  const s = addServer({ cwd: resolvedCwd, cmd: cleanCmd, port: pNum, enabled: existing ? Boolean(existing.enabled || enableOnBoot) : Boolean(enableOnBoot) });
+  await startServer(s.id, { enableOnBoot: Boolean(enableOnBoot) });
+  return { ok: true, id: s.id, port: s.port, already: false };
+}
+
+/** Poll live status of a server, detecting actual fallback ports (e.g. Vite 5173 -> 5174) and early crashes. */
+export async function serverStatus(id) {
+  const s = all().find((x) => x.id === id);
+  if (!s) return null;
+  const root = projectRoot(s.cwd) || s.cwd;
+  invalidatePorts();
+  const { ports, host } = await listPortsCached(0);
+
+  let live = ports.find((p) => p.port === s.port && (!p.dir || sameDir(p.dir, s.cwd) || (p.project && sameDir(p.project, root))));
+  // Detect actual port if framework moved to a fallback port (e.g. Vite 5173 -> 5174).
+  if (!live) {
+    const uName = `${unitName(s.id)}.service`;
+    live = ports.find((p) => p.unit === uName && p.page && p.page.kind !== 'tcp')
+      || ports.find((p) => p.mine && !isBaton(p) && sameDir(p.dir, s.cwd) && p.page && p.page.kind !== 'tcp'
+        && s.startingAt && (!p.startedAt || p.startedAt >= s.startingAt - 4000));
+    if (live && live.port !== s.port) {
+      patch(s.id, (x) => { x.port = live.port; x.startingAt = null; x.lastError = null; });
+    }
+  }
+
+  if (live) {
+    if (s.startingAt) patch(s.id, (x) => { x.startingAt = null; x.lastError = null; });
+    const phoneUrl = live.phoneUrl || null;
+    const web = live.page?.kind !== 'tcp';
+    const hostBlocked = web && phoneUrl ? await hostBlockedForUrl(live.port, phoneUrl) : null;
+    return {
+      state: 'running',
+      id: s.id,
+      port: live.port,
+      cwd: shortHome(s.cwd),
+      rawCwd: s.cwd,
+      cmd: s.cmd,
+      label: prettyCmd(s.cmd),
+      enabled: Boolean(s.enabled),
+      running: true,
+      web,
+      local: Boolean(live.local),
+      phoneUrl,
+      hostBlocked,
+      tailnetServe: live.tailnetServe || [],
+      host: host || null,
+      title: live.page?.title || s.title || null,
+    };
+  }
+
+  const logs = (await serverLogs(s.id))?.text || '';
+  const logLines = logs.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim());
+  const lastLogLine = logLines[logLines.length - 1] || '';
+  const logsTail = logLines.slice(-20).join('\n');
+  const elapsedMs = s.startingAt ? Date.now() - s.startingAt : 0;
+
+  if (s.startingAt) {
+    const uState = await unitState(s.id);
+    const ex = exited.get(s.id);
+    const pid = detached.get(s.id);
+    let pidAlive = false;
+    if (pid) { try { process.kill(pid, 0); pidAlive = true; } catch { pidAlive = false; } }
+    const crashed = uState
+      ? (uState.failed || (!uState.alive && elapsedMs > 2500))
+      : Boolean((ex && ex.at >= s.startingAt - 5000) || (!pidAlive && elapsedMs > 2500));
+    const timedOut = elapsedMs > START_TIMEOUT_MS;
+    if (crashed || timedOut) {
+      const errMsg = timedOut
+        ? tr('60초 동안 서버가 열리지 않았어요')
+        : (lastLogLine || tr('서버가 시작 도중 종료됐어요'));
+      patch(s.id, (x) => { x.startingAt = null; x.lastError = errMsg; });
+      return { state: 'failed', id: s.id, port: s.port, cwd: shortHome(s.cwd), cmd: s.cmd, enabled: Boolean(s.enabled), exitCode: ex?.code ?? null, lastLogLine, logsTail, error: errMsg };
+    }
+    return { state: 'starting', id: s.id, port: s.port, cwd: shortHome(s.cwd), cmd: s.cmd, enabled: Boolean(s.enabled), lastLogLine, elapsedMs };
+  }
+
+  return {
+    state: s.lastError ? 'failed' : 'stopped',
+    id: s.id,
+    port: s.port,
+    cwd: shortHome(s.cwd),
+    cmd: s.cmd,
+    enabled: Boolean(s.enabled),
+    lastLogLine,
+    logsTail,
+    error: s.lastError || null,
+  };
+}
+
+const hostBlockCache = new Map(); // "port|host" -> { at, blocked }
+/** Check if localhost:<port> blocks a remote hostname (e.g. Vite allowedHosts 403). Uses node:http because fetch forbids overriding Host. */
+export async function probeHostBlocked(port, tsHost, { fresh = false } = {}) {
+  if (!port || !tsHost) return false;
+  const key = `${port}|${tsHost}`;
+  const cached = hostBlockCache.get(key);
+  if (!fresh && cached && Date.now() - cached.at < 15_000) return cached.blocked;
+  const blocked = await new Promise((resolve) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: Number(port),
+      path: '/',
+      method: 'GET',
+      headers: { Host: tsHost },
+      timeout: 2000,
+    }, (res) => {
+      if (res.statusCode !== 403 && res.statusCode !== 400) { res.resume(); return resolve(false); }
+      let txt = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { if (txt.length < 4096) txt += chunk; });
+      res.on('end', () => resolve(/Blocked request|is not allowed|Invalid Host header|DisallowedHost/i.test(txt)));
+      res.on('error', () => resolve(false));
+    });
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(false));
+    req.end();
+  });
+  hostBlockCache.set(key, { at: Date.now(), blocked });
+  return blocked;
+}
+
+async function hostBlockedForUrl(port, url, opts) {
+  if (!port || !url) return null;
+  try {
+    const h = new URL(url).hostname;
+    if (!h || h === 'localhost' || h === '127.0.0.1' || h === '::1') return null;
+    return (await probeHostBlocked(port, h, opts)) ? h : null;
+  } catch { return null; }
+}
+
+/** Ensure tailnet-only phone sharing is active for a running server and verify host acceptance. */
+export async function prepareServerPhone(id) {
+  const st = await serverStatus(id);
+  if (!st) throw new Error(tr('등록된 서버를 찾을 수 없어요'));
+  if (st.state !== 'running') throw new Error(tr('서버가 실행 중이 아니에요'));
+  let phoneUrl = st.phoneUrl;
+  let shareError = null;
+  if (!phoneUrl && st.local) {
+    try {
+      const r = await shareToPhone(st.port);
+      phoneUrl = r.url;
+    } catch (e) {
+      shareError = e.message || tr('원격 접속 주소를 만들지 못했어요');
+      return { ok: false, shareError, server: st };
+    }
+  }
+  const refreshed = (await serverStatus(id)) || st;
+  phoneUrl = refreshed.phoneUrl || phoneUrl;
+  const hostBlocked = phoneUrl ? await hostBlockedForUrl(refreshed.port, phoneUrl, { fresh: true }) : null;
+  return { ok: Boolean(phoneUrl), phoneUrl, hostBlocked, shareError: phoneUrl ? null : tr('원격 접속 주소를 찾을 수 없어요'), server: refreshed };
 }
 
 // ---------------------------------------------------------------- keep enabled servers up

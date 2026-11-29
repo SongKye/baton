@@ -17,7 +17,7 @@ import { allLimits } from './limits.js';
 import { trashSession, restoreSession, listTrash, emptyTrash, startTrashPurge, cleanupReason } from './trash.js';
 import { startWatcher } from './watch.js';
 import { listPorts, listPortsCached, invalidatePorts, shareToPhone, unshare, stopPort } from './ports.js';
-import { listServers, startServer, stopServer, removeServer, addServer, serverLogs, observe as observeServers, startServerWatch } from './servers.js';
+import { listServers, startServer, stopServer, removeServer, addServer, pinServer, serverLogs, serverStatus, validateProposal, launchProposal, prepareServerPhone, observe as observeServers, startServerWatch } from './servers.js';
 import { projectServices, reposReport, addLink, removeLink } from './links.js';
 import { skillsReport, skillDetail, pickableSkills, projectSkills } from './skills.js';
 import { targetsPreview, startDraft, draftStatus, cancelDraft, saveSkill, skillSource, copySkill, deleteSkill } from './skill-create.js';
@@ -664,10 +664,41 @@ route('GET', '/api/ports', async () => {
 route('GET', '/api/servers', async (req, url) => ({ items: await listServers({ project: url.searchParams.get('project') || undefined }) }));
 route('POST', '/api/servers', async (req) => {
   const b = await body(req);
-  try { const s = addServer(b || {}); if (s.enabled && b?.start !== false) await startServer(s.id).catch(() => {}); return { ok: true, id: s.id }; }
+  try {
+    const s = addServer(b || {});
+    if (s.enabled && b?.start !== false) {
+      const r = await startServer(s.id);
+      return { ok: true, id: s.id, port: r.port || s.port, already: Boolean(r.already) };
+    }
+    return { ok: true, id: s.id, port: s.port };
+  } catch (e) {
+    return [e.code === 'PORT_BUSY' ? 409 : 400, { error: e.message, code: e.code || null, busyBy: e.busyBy || null, port: e.port || null }];
+  }
+});
+route('POST', '/api/servers/validate-proposal', async (req) => {
+  const b = await body(req);
+  try { return await validateProposal(b || {}); }
   catch (e) { return [400, { error: e.message }]; }
 });
-route('POST', '/api/servers/:id/start', async (req, url, { id }) => { try { return await startServer(id); } catch (e) { return [400, { error: e.message }]; } });
+route('POST', '/api/servers/launch-proposal', async (req) => {
+  const b = await body(req);
+  try { return await launchProposal(b || {}); }
+  catch (e) { return [e.code === 'PORT_BUSY' ? 409 : 400, { error: e.message, code: e.code || null, busyBy: e.busyBy || null, port: e.port || null }]; }
+});
+route('GET', '/api/servers/:id/status', async (req, url, { id }) => (await serverStatus(id)) || [404, { error: tr('등록된 서버를 찾을 수 없어요') }]);
+route('POST', '/api/servers/:id/prepare-phone', async (req, url, { id }) => {
+  try { return await prepareServerPhone(id); }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('POST', '/api/servers/:id/pin', async (req, url, { id }) => {
+  const b = await body(req).catch(() => ({}));
+  try { return pinServer(id, b?.enabled !== false); }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('POST', '/api/servers/:id/start', async (req, url, { id }) => {
+  try { return await startServer(id); }
+  catch (e) { return [e.code === 'PORT_BUSY' ? 409 : 400, { error: e.message, code: e.code || null, busyBy: e.busyBy || null, port: e.port || null }]; }
+});
 route('POST', '/api/servers/:id/stop', async (req, url, { id }) => { try { return await stopServer(id); } catch (e) { return [400, { error: e.message }]; } });
 route('POST', '/api/servers/:id/remove', async (req, url, { id }) => {
   const b = await body(req).catch(() => ({}));

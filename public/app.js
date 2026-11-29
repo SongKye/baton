@@ -1,6 +1,7 @@
 // Baton — mobile-first PWA front-end (no build step).
 import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=3';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
+import { parseServerProposal } from './server-card-parser.js?v=1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const app = $('#app');
@@ -86,6 +87,9 @@ const GLYPH = {
   wrenchSm: '<path d="M14.5 6.5a4 4 0 0 0 5 5l-8.8 8.8a2.1 2.1 0 0 1-3-3L16.5 8.5"/><path d="M14.5 6.5 17 4l3 3-2.5 2.5"/>',
   thought: '<path d="M4 11.5C4 7.4 7.6 4.5 12 4.5s8 2.9 8 7-3.6 7-8 7c-1 0-2-.1-2.9-.4L5 19.5l1.1-3.3C4.8 15 4 13.4 4 11.5z"/>',
   rocket: '<path d="M14 4.5c3-1 5.5-1 5.5-1s0 2.5-1 5.5c-1 3-4 6-7.5 7.5L8.5 14C10 10.5 11 5.5 14 4.5z"/><path d="M8.5 14 5 13l2.5-3.5h3.5M10 15.5l1 3.5 3.5-2.5v-3.5"/><circle cx="15" cy="9" r="1.3"/>',
+  play: '<polygon points="7 5 19 12 7 19 7 5"/>',
+  pause: '<rect x="6.5" y="5" width="3.8" height="14" rx="1"/><rect x="13.7" y="5" width="3.8" height="14" rx="1"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6L20 9"/><path d="M20 4v5h-5"/>',
 };
 const glyph = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${GLYPH[name] || GLYPH.plug}</svg>`;
 const TOOL_ICON = {
@@ -133,6 +137,7 @@ function enhanceCodeBlocks(root) {
     const code = pre.querySelector('code');
     const langMatch = code?.className?.match(/language-([a-z0-9_+#.-]+)/i);
     const lang = langMatch ? langMatch[1] : '';
+    if (lang.toLowerCase() === 'baton-server') continue;
     const wrap = document.createElement('div');
     wrap.className = 'pre-wrap';
     pre.parentNode.insertBefore(wrap, pre);
@@ -1206,7 +1211,7 @@ function gitPanelHtml(git, { attr = '', repo = null } = {}) {
           </button>`;
         }).join('')}</div>
       </div>`
-    : `<div class="card compact-empty"><span>✓ ${t('변경된 파일이 없어요')}</span></div>`;
+    : `<div class="card compact-empty"><span>${glyph('checkCircle', 'inl')}${t('변경된 파일이 없어요')}</span></div>`;
   const commitsBlock = `<div class="card gcard" style="margin-top:10px">
       <div class="gcard-h"><span>${t('최근 커밋')}</span></div>
       ${git.commits?.length
@@ -1214,7 +1219,7 @@ function gitPanelHtml(git, { attr = '', repo = null } = {}) {
         : `<div class="muted small" style="padding:10px 14px">${t('커밋이 아직 없어요')}</div>`}
     </div>`;
   return `<div class="section" id="pgit"${attr ? ` ${attr}` : ''}>
-    <div class="section-h"><h2>Git</h2><span class="count">🌿 ${esc(git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
+    <div class="section-h"><h2>Git</h2><span class="count">${glyph('branch', 'inl')}${esc(git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
     ${filesBlock}
     ${commitsBlock}
   </div>`;
@@ -1280,10 +1285,10 @@ async function viewProject([id]) {
       liveChip = `<button type="button" class="pchip is-live" data-jump="srv"><i class="pchip-dot"></i>${t('실행 중')} ${runningSrv}</button>`;
     }
     const gitChip = git
-      ? `<button type="button" class="pchip" data-jump="git">🌿 ${esc(git.branch || 'HEAD')}${git.dirty ? ` <em>· ${t('변경 {n}', { n: git.dirty })}</em>` : ''}${git.ahead ? ` <em>· ↑${git.ahead}</em>` : ''}</button>`
+      ? `<button type="button" class="pchip" data-jump="git">${glyph('branch')}${esc(git.branch || 'HEAD')}${git.dirty ? ` <em>· ${t('변경 {n}', { n: git.dirty })}</em>` : ''}${git.ahead ? ` <em>· ↑${git.ahead}</em>` : ''}</button>`
       : '';
     const siteChip = liveSite
-      ? `<a class="pchip" href="${esc(liveSite.site || liveSite.url)}" target="_blank" rel="noopener">🌐 ${esc(liveSite.custom ? liveSite.name : t('운영 사이트'))} ↗</a>`
+      ? `<a class="pchip" href="${esc(liveSite.site || liveSite.url)}" target="_blank" rel="noopener">${glyph('globe')}${esc(liveSite.custom ? liveSite.name : t('운영 사이트'))} ↗</a>`
       : '';
     const repoChip = repo
       ? `<a class="pchip" href="${esc(repo.url)}" target="_blank" rel="noopener">${brandIcon(repo.kind)}${esc(repo.name)} ↗</a>`
@@ -1294,7 +1299,7 @@ async function viewProject([id]) {
     const gitHtml = gitPanelHtml(git, { attr: 'data-m="git" data-s="git"', repo });
     v.innerHTML = `
       ${p.archived ? `<div class="section" style="margin-top:8px"><div class="banner">${t('목록에서 숨겨둔 프로젝트예요')} <button class="btn sm" id="punarchive">${t('다시 보이기')}</button></div></div>` : ''}
-      ${p.muted ? `<div class="section"${p.archived ? '' : ' style="margin-top:8px"'}><div class="banner">🔕 ${t('이 프로젝트는 알림이 꺼져 있어요')} <button class="btn sm" id="punmute">${t('다시 켜기')}</button></div></div>` : ''}
+      ${p.muted ? `<div class="section"${p.archived ? '' : ' style="margin-top:8px"'}><div class="banner">${glyph('bellOff', 'inl')}${t('이 프로젝트는 알림이 꺼져 있어요')} <button class="btn sm" id="punmute">${t('다시 켜기')}</button></div></div>` : ''}
       <div class="phead">
         ${metaChips ? `<div class="pmeta">${metaChips}</div>` : ''}
         <div class="pacts">
@@ -1321,7 +1326,7 @@ async function viewProject([id]) {
         <div class="project-side">
           <div class="section" id="pnote" data-m="work"><div class="section-h"><h2>${t('메모')}</h2><button class="more" id="pnotefold" hidden></button></div>
             ${p.note ? `<button class="card memo" id="pnotecard" title="${t('눌러서 고치기')}">${esc(p.note)}</button>`
-              : `<button class="memo-empty" id="pnotecard">📝 ${t('메모 남기기')}<span>${t('다음에 돌아왔을 때 볼 메모')}</span></button>`}</div>
+              : `<button class="memo-empty" id="pnotecard">${glyph('doc', 'inl')}${t('메모 남기기')}<span>${t('다음에 돌아왔을 때 볼 메모')}</span></button>`}</div>
           <div class="section pmem-preview" id="pmem-preview" data-m="work"></div>
           <div class="seg proj-stabs" role="tablist">
             <button type="button" class="${stab === 'memory' ? 'on' : ''}" data-stab="memory" role="tab" aria-selected="${stab === 'memory'}">${t('메모리')}<span class="tab-n" data-mem-count></span></button>
@@ -1597,7 +1602,7 @@ function mountProjectDrawer(root, projectId, opts = {}) {
       });
     } else if (activeTab === 'memory') {
       bodyEl.innerHTML = `<div class="section" data-dnote><div class="section-h"><h2>${t('메모')}</h2></div>
-          ${p.note ? `<button type="button" class="card memo" data-dnotecard>${esc(p.note)}</button>` : `<button type="button" class="memo-empty" data-dnotecard>📝 ${t('메모 남기기')}</button>`}
+          ${p.note ? `<button type="button" class="card memo" data-dnotecard>${esc(p.note)}</button>` : `<button type="button" class="memo-empty" data-dnotecard>${glyph('doc', 'inl')}${t('메모 남기기')}</button>`}
         </div><div data-dmem></div>`;
       const noteBtn = bodyEl.querySelector('[data-dnotecard]');
       if (noteBtn) {
@@ -2711,6 +2716,12 @@ function mountChatPane(root, opts = {}) {
     outcome = d.outcome || null;
     msgsEl.innerHTML = `${start > 0 ? `<button class="btn sm ghost load-older" data-ref="older">${t('이전 대화 더 보기')}</button>` : ''}<div data-ref="hobanners">${(session.moved ? `<div class="banner">📁 ${t('작업 폴더: {p} (원래 {o})', { p: esc(session.cwd), o: esc(session.origCwd || '') })}</div>` : '') + handoffBanners(links)}</div>${msgsHtml(d.messages)}<div data-ref="schedbanners"></div>`;
     enhanceCodeBlocks(msgsEl);
+    enhanceServerCards(msgsEl, {
+      sessionCwd: session.cwd,
+      projectRoot: session.project || session.cwd,
+      insertPrompt: (text) => comp?.insert?.(text),
+      isAlive: () => !destroyed,
+    });
     renderAlerts();
     api(`/api/scheduled?key=${encodeURIComponent(`${tool}:${id}`)}`).then((sd) => {
       if (destroyed) return;
@@ -2767,6 +2778,12 @@ function mountChatPane(root, opts = {}) {
         const hb = $('[data-ref="hobanners"]', msgsEl);
         hb.insertAdjacentHTML('afterend', msgsHtml(o.messages));
         enhanceCodeBlocks(msgsEl);
+        enhanceServerCards(msgsEl, {
+          sessionCwd: session.cwd,
+          projectRoot: session.project || session.cwd,
+          insertPrompt: (text) => comp?.insert?.(text),
+          isAlive: () => !destroyed,
+        });
         if (start > 0) msgsEl.insertAdjacentHTML('afterbegin', `<button class="btn sm ghost load-older" data-ref="older">${t('이전 대화 더 보기')}</button>`);
         scroll.scrollTop = scroll.scrollHeight - h0;
         wireOlder();
@@ -3217,7 +3234,11 @@ function mountNewChatPane(root, opts = {}) {
         else { const h = `#/s/${tool}/${encodeURIComponent(id)}`; G.skipHash = h; history.replaceState(null, '', h); }
       },
       onDone: () => {
-        if (destroyed || !sid) return;
+        if (destroyed) return;
+        if (!sid) {
+          enhanceServerCards(msgs, { sessionCwd: cwd, projectRoot: cwd, insertPrompt: (text) => comp?.insert?.(text), isAlive: () => !destroyed });
+          return;
+        }
         if (opts.onPromotedToChat) opts.onPromotedToChat(tool, sid);
         else { G.skipHash = null; render(); }
       },
@@ -3654,27 +3675,34 @@ function serverRow(s, { showProject = true } = {}) {
   const st = serverState(s);
   const shareBadge = s.running && s.tailnetServe?.length
     ? (s.tailnetServe.some((x) => x.funnel)
-        ? `<span class="flag warn">${t('⚠️ 인터넷 공개(Funnel)')}</span>`
+        ? `<span class="flag warn">${glyph('alert', 'inl')}${t('인터넷 공개(Funnel)')}</span>`
         : `<span class="flag">${t('테일넷 공유 중')}</span>`)
+    : '';
+  const blockedBadge = s.running && s.hostBlocked
+    ? `<span class="flag warn">${glyph('alert', 'inl')}${t('원격 접속 차단됨')}</span>`
     : '';
   const unshare = s.running && s.tailnetServe?.length && ![443, 8443].includes(s.tailnetServe[0].port)
     ? `<button type="button" class="btn sm ghost" data-unshare="${s.tailnetServe[0].port}">${t('공유 끄기')}</button>`
     : '';
+  const fixHost = s.running && s.hostBlocked
+    ? `<button type="button" class="btn sm primary" data-srv-fix-host="${esc(s.hostBlocked)}" data-srv-cwd="${esc(s.rawCwd || s.project || '')}">${glyph('spark')}${t('접속 허용 요청')}</button>`
+    : '';
   const open = s.running && s.web ? [
     ON_THIS_PC ? `<a class="btn sm${s.phoneUrl ? '' : ' primary'}" href="http://localhost:${s.port}" target="_blank" rel="noopener">${t('열기')} ↗</a>` : '',
-    s.phoneUrl ? `<a class="btn sm primary" href="${esc(s.phoneUrl)}" target="_blank" rel="noopener">${t('폰에서 열기 ↗')}</a>` : s.local ? `<button class="btn sm${ON_THIS_PC ? '' : ' primary'}" data-share="${s.port}">${t('폰에서 열 수 있게')}</button>` : '',
+    s.phoneUrl ? `<a class="btn sm${s.hostBlocked ? '' : ' primary'}" href="${esc(s.phoneUrl)}" target="_blank" rel="noopener">${ON_THIS_PC ? t('원격 열기 ↗') : `${t('열기')} ↗`}</a>` : s.local ? `<button class="btn sm${ON_THIS_PC ? '' : ' primary'}" data-share="${s.port}">${t('원격 접속 열기')}</button>` : '',
+    fixHost,
     unshare,
   ].join('') : '';
   const saved = s.saved !== false;
   const actions = saved
     ? `${s.running || s.starting
-        ? `<button class="btn sm ghost" data-srv-stop="${s.id}">⏸ ${t('끄기')}</button>`
-        : `<button class="btn sm${s.enabled ? ' primary' : ''}" data-srv-start="${s.id}">▶ ${t('켜기')}</button>`}<button class="btn sm ghost" data-srv-logs="${s.id}">${t('로그')}</button><button class="btn sm ghost danger" data-srv-rm="${s.id}" data-port="${s.port}" data-running="${s.running ? '1' : ''}">${t('삭제')}</button>`
-    : `${s.cmd && s.rawCwd ? `<button type="button" class="btn sm" data-srv-pin="${s.port}" data-srv-cwd="${esc(s.rawCwd)}" data-srv-cmd="${esc(s.cmd)}">📌 ${t('고정')}</button>` : ''}${s.pid ? `<button type="button" class="btn sm ghost danger" data-srv-kill="${s.pid}" data-port="${s.port}">⏸ ${t('끄기')}</button>` : ''}`;
+        ? `<button class="btn sm ghost" data-srv-stop="${s.id}">${glyph('pause')}${t('끄기')}</button>`
+        : `<button class="btn sm${s.enabled ? ' primary' : ''}" data-srv-start="${s.id}">${glyph('play')}${t('켜기')}</button>`}<button class="btn sm ghost" data-srv-logs="${s.id}">${t('로그')}</button><button class="btn sm ghost danger" data-srv-rm="${s.id}" data-port="${s.port}" data-running="${s.running ? '1' : ''}">${t('삭제')}</button>`
+    : `${s.cmd && s.rawCwd ? `<button type="button" class="btn sm" data-srv-pin="${s.port}" data-srv-cwd="${esc(s.rawCwd)}" data-srv-cmd="${esc(s.cmd)}">${glyph('pin')}${t('고정')}</button>` : ''}${s.pid ? `<button type="button" class="btn sm ghost danger" data-srv-kill="${s.pid}" data-port="${s.port}">${glyph('pause')}${t('끄기')}</button>` : ''}`;
   return `<div class="srv ${st.cls}">
     <span class="srv-dot ${st.cls}" aria-hidden="true"></span>
     <div class="body">
-      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag" title="${t('예전 버전이 자동으로 등록한 서버예요. 계속 쓰려면 켜기, 아니면 삭제하세요')}">${t('예전 자동 등록')}</span>` : ''}${shareBadge}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
+      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag" title="${t('예전 버전이 자동으로 등록한 서버예요. 계속 쓰려면 켜기, 아니면 삭제하세요')}">${t('예전 자동 등록')}</span>` : ''}${shareBadge}${blockedBadge}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
       <div class="m"><span class="st ${st.cls}">${esc(st.text)}</span> · ${esc(s.cwd)}</div>
       <div class="m"><code>${esc(s.label || s.cmd)}</code></div>
       ${s.agent ? `<div class="m"><a href="#/s/${s.agent.tool}/${encodeURIComponent(s.agent.id)}"><span class="tool-badge ${s.agent.tool}">${TOOL[s.agent.tool]?.name || s.agent.tool}</span> ${t('「{title}」 세션이 띄움', { title: esc(s.agent.title || '') })}</a></div>` : ''}
@@ -3682,19 +3710,367 @@ function serverRow(s, { showProject = true } = {}) {
     </div>
   </div>`;
 }
+function buildHostAllowPrompt(host) {
+  return [
+    t('개발 서버가 원격 주소({host}) 접속을 막고 있어요.', { host }),
+    t('이 프로젝트 설정에 {host} 호스트를 허용하도록 수정안을 먼저 diff로 보여주고, 확인 후 적용해줘. 바인딩은 localhost 그대로 유지해줘.', { host }),
+  ].join('\n');
+}
 function buildDevServerPrompt(runningPorts = []) {
   const lines = [
     t('이 프로젝트에 브라우저로 열 수 있는 개발 서버가 있는지 먼저 확인해줘.'),
-    t('- 배치 스크립트·CLI·라이브러리처럼 원래 웹 서버가 없는 프로젝트라면 새 서버나 파일을 만들지 말고, 프로젝트 구조와 실행 방법만 간단히 알려줘.'),
+    t('- 배치 스크립트·CLI·라이브러리처럼 원래 웹 서버가 없는 프로젝트라면 새 서버나 파일을 만들지 말고, baton-server 블록 없이 프로젝트 구조와 실행 방법만 쉽게 설명해줘.'),
     t('- 브라우저로 볼 수 있는 앱이 여러 개라면 임의로 고르지 말고 어느 쪽을 띄울지 먼저 물어봐줘.'),
     t('- 설정 파일 수정이나 패키지 설치가 필요하면 실행 전에 먼저 물어봐줘.'),
-    t('- 개발 서버가 명확하다면 기존 localhost 바인딩 그대로 백그라운드에서 실행하고(0.0.0.0으로 바꾸지 말 것), 사용 중인 포트 번호만 알려줘. 폰 공유는 Baton에서 처리할게.'),
+    t('- 개발 서버를 직접 실행하지 마. package.json 등 기존 실행 방법을 우선해서 localhost 바인딩 그대로(0.0.0.0으로 바꾸지 말 것) 실행 정보를 찾은 뒤, 쉬운 한두 줄 설명과 함께 답변 맨 끝에 아래 형식의 baton-server 블록 하나만 붙여줘. 실행과 원격 접속 연결은 Baton이 처리할게.'),
+    '```baton-server',
+    '{"cwd": ".", "cmd": "npm run dev", "port": 5173, "note": "Vite 개발 서버"}',
+    '```',
   ];
   if (runningPorts.length) {
-    lines.push(t('참고: 이 프로젝트에서 이미 실행 중인 포트가 있어요 ({ports}). 같은 앱이라면 새로 띄우지 말고 그대로 써줘.', { ports: runningPorts.map((p) => `:${p}`).join(', ') }));
+    lines.push(t('참고: 이 프로젝트에서 이미 실행 중인 포트가 있어요 ({ports}). 같은 앱이라면 그 포트로 제안해줘.', { ports: runningPorts.map((p) => `:${p}`).join(', ') }));
   }
   return lines.join('\n');
 }
+
+/** Replace ```baton-server``` blocks in AI replies with interactive one-tap launch/open cards. */
+function enhanceServerCards(root, ctx = {}) {
+  if (!root) return;
+  for (const code of $$('.msg-ai pre > code.language-baton-server', root)) {
+    const pre = code.parentElement;
+    if (!pre || pre.dataset.srvCardDone) continue;
+    pre.dataset.srvCardDone = '1';
+    const parsed = parseServerProposal(code.textContent || '');
+    if (!parsed.ok) {
+      const box = document.createElement('div');
+      box.className = 'srv-card is-warn';
+      box.innerHTML = `<div class="sc-head"><span class="sc-title">${glyph('alert', 'inl')}${t('실행 정보를 읽지 못했어요')}</span></div>
+        <div class="sc-meta">${t('AI 답변 형식이 맞지 않아 버튼으로 바로 켤 수 없어요.')}</div>
+        <div class="sc-acts"><button type="button" class="btn sm primary" data-sc-retry>${glyph('refresh')}${t('실행 방법 다시 찾기')}</button></div>`;
+      $('[data-sc-retry]', box).onclick = () => {
+        ctx.insertPrompt?.(t('방금 제안한 baton-server 블록 형식이 깨져서 읽지 못했어요. 설명 한 줄과 함께 올바른 JSON 형식의 baton-server 블록을 다시 보내줘.'));
+      };
+      pre.after(box);
+      continue;
+    }
+    const card = document.createElement('div');
+    card.className = 'srv-card';
+    pre.replaceWith(card);
+    mountServerCard(card, parsed, ctx);
+  }
+}
+
+function mountServerCard(card, parsed, ctx = {}) {
+  const { proposal, safety: initialSafety } = parsed;
+  const alive = () => card.isConnected && (ctx.isAlive ? ctx.isAlive() : true);
+  let state = 'ready'; // ready | starting | sharing | running | port_busy | failed | blocked
+  let serverId = null;
+  let existingPid = null;
+  let actualPort = proposal.port;
+  let cwdResolved = proposal.cwd;
+  let cwdShort = proposal.cwd;
+  let verifiedScript = false;
+  let safety = initialSafety;
+  let enabledOnBoot = false;
+  let phoneUrl = null;
+  let tailnetServe = [];
+  let hostBlocked = null;
+  let shareError = null;
+  let busyBy = null;
+  let lastLogLine = '';
+  let logsTail = '';
+  let errorMsg = '';
+  let pollTimer = null;
+  let busyAction = false;
+
+  if (!safety.ok) {
+    state = 'blocked';
+    errorMsg = t('보안상 자동으로 실행할 수 없는 명령이에요.');
+  }
+
+  const stopPoll = () => { if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } };
+
+  const renderCard = () => {
+    if (!card.isConnected) { stopPoll(); return; }
+    const title = proposal.note || projectName(cwdResolved || ctx.projectRoot || ctx.sessionCwd);
+    const badges = [];
+    if (state === 'running') {
+      badges.push(`<span class="flag run">${t('실행 중')}</span>`);
+      if (tailnetServe?.some((x) => x.funnel)) badges.push(`<span class="flag warn">${glyph('alert', 'inl')}${t('인터넷 공개(Funnel)')}</span>`);
+      else if (tailnetServe?.length) badges.push(`<span class="flag">${t('테일넷 공유 중')}</span>`);
+    } else if (state === 'starting' || state === 'sharing') {
+      badges.push(`<span class="flag">${state === 'sharing' ? t('접속 주소 준비 중…') : t('켜는 중…')}</span>`);
+    } else if (state === 'blocked') {
+      badges.push(`<span class="flag warn">${t('실행 차단됨')}</span>`);
+    } else if (verifiedScript) {
+      badges.push(`<span class="flag run">${glyph('checkCircle', 'inl')}${t('프로젝트에 있는 명령')}</span>`);
+    } else if (state === 'ready') {
+      badges.push(`<span class="flag warn">${glyph('alert', 'inl')}${t('처음 보는 명령이에요')}</span>`);
+    }
+
+    const warnLine = safety.warnings?.includes('all_interfaces') && state === 'ready'
+      ? `<div class="sc-note warn">${glyph('alert', 'inl')}${t('같은 Wi-Fi의 다른 기기에도 열릴 수 있는 옵션이 포함되어 있어요.')}</div>`
+      : '';
+
+    let bodyExtra = '';
+    let acts = '';
+    if (state === 'blocked') {
+      bodyExtra = `<div class="sc-note warn">${glyph('alert', 'inl')}${esc(errorMsg || t('보안상 자동으로 실행할 수 없는 명령이에요.'))}</div>`;
+      acts = `<button type="button" class="btn sm" data-sc-retry-ai>${glyph('spark')}${t('안전한 실행 방법 다시 물어보기')}</button>`;
+    } else if (state === 'ready') {
+      const startCls = verifiedScript && !safety.warnings?.length ? 'primary' : '';
+      bodyExtra = !ON_THIS_PC ? `<div class="sc-note">${t('내 기기(Tailscale)끼리만 열려요 (인터넷 공개 아님)')}</div>` : '';
+      acts = `<button type="button" class="btn sm ${startCls}" data-sc-launch>${glyph('play')}${t('켜고 열기')}</button>`
+        + `<button type="button" class="btn sm ghost" data-sc-edit>${t('고쳐서 등록')}</button>`;
+    } else if (state === 'starting' || state === 'sharing') {
+      const statusText = state === 'sharing'
+        ? t('접속 주소를 준비하는 중이에요…')
+        : t('서버를 켜는 중이에요…');
+      bodyExtra = `<div class="sc-progress"><span class="srv-dot wait" aria-hidden="true"></span><span>${statusText}</span></div>`
+        + (lastLogLine ? `<div class="sc-logline"><code>${esc(lastLogLine)}</code></div>` : '');
+      acts = serverId ? `<button type="button" class="btn sm ghost" data-sc-stop>${t('중지')}</button>` : '';
+    } else if (state === 'running') {
+      if (hostBlocked) {
+        bodyExtra = `<div class="sc-note warn">${glyph('alert', 'inl')}${t('이 앱이 원격 주소({host}) 접속을 막고 있어요.', { host: esc(hostBlocked) })}</div>`;
+        acts = `<button type="button" class="btn sm primary" data-sc-fix-host>${glyph('spark')}${t('AI에게 접속 허용해달라고 하기')}</button>`
+          + (phoneUrl ? `<a class="btn sm" href="${esc(phoneUrl)}" target="_blank" rel="noopener">${glyph('globe')}${ON_THIS_PC ? t('원격 열기 ↗') : `${t('열기')} ↗`}</a>` : '')
+          + `<button type="button" class="btn sm ghost" data-sc-stop>${glyph('pause')}${t('끄기')}</button>`;
+      } else if (shareError && !phoneUrl && !ON_THIS_PC) {
+        bodyExtra = `<div class="sc-note warn">${glyph('alert', 'inl')}${t('서버는 켜졌지만 원격 접속 주소를 만들지 못했어요')}: ${esc(shareError)}</div>`;
+        acts = `<button type="button" class="btn sm primary" data-sc-share-retry>${glyph('refresh')}${t('접속 주소 다시 연결')}</button>`
+          + `<button type="button" class="btn sm ghost" data-sc-stop>${glyph('pause')}${t('끄기')}</button>`;
+      } else {
+        const openBtns = [
+          ON_THIS_PC ? `<a class="btn sm${phoneUrl ? '' : ' primary'}" href="http://localhost:${actualPort}" target="_blank" rel="noopener">${t('열기')} ↗</a>` : '',
+          phoneUrl ? `<a class="btn sm primary" href="${esc(phoneUrl)}" target="_blank" rel="noopener">${glyph('globe')}${ON_THIS_PC ? t('원격 열기 ↗') : `${t('열기')} ↗`}</a>` : `<button type="button" class="btn sm${ON_THIS_PC ? '' : ' primary'}" data-sc-share-retry>${glyph('globe')}${t('원격 접속 열기')}</button>`,
+        ].join('');
+        const pinBtn = serverId && !enabledOnBoot ? `<button type="button" class="btn sm ghost" data-sc-pin>${glyph('pin')}${t('재부팅 후에도 유지')}</button>` : '';
+        acts = `${openBtns}<button type="button" class="btn sm ghost" data-sc-stop>${glyph('pause')}${t('끄기')}</button>${pinBtn}`;
+      }
+    } else if (state === 'port_busy') {
+      bodyExtra = `<div class="sc-note warn">${glyph('alert', 'inl')}${t('다른 프로그램({name})이 같은 자리를 쓰고 있어요.', { name: esc(busyBy || '?') })}</div>`;
+      acts = `<button type="button" class="btn sm primary" data-sc-fix-port>${glyph('spark')}${t('다른 포트로 바꿔달라고 하기')}</button>`
+        + `<button type="button" class="btn sm ghost" data-sc-launch>${t('다시 시도')}</button>`;
+    } else if (state === 'failed') {
+      bodyExtra = `<div class="sc-note warn">${glyph('alert', 'inl')}${t('서버를 켜지 못했어요')}${errorMsg ? ` · ${esc(errorMsg)}` : ''}</div>`
+        + (logsTail ? `<details class="sc-logs"><summary>${t('오류 로그 보기')}</summary><pre>${esc(logsTail)}</pre></details>` : '');
+      acts = `<button type="button" class="btn sm primary" data-sc-fix-err>${glyph('spark')}${t('AI에게 고쳐달라고 하기')}</button>`
+        + `<button type="button" class="btn sm ghost" data-sc-launch>${t('다시 시도')}</button>`;
+    }
+
+    card.className = `srv-card is-${state}`;
+    card.innerHTML = `<div class="sc-head">
+        <span class="sc-title">${glyph('server', 'inl')}${esc(title)}</span>
+        <span class="sc-badges">${badges.join('')}</span>
+      </div>
+      <div class="sc-meta">${glyph('folder', 'inl')}${esc(cwdShort)} · <code>${esc(proposal.cmd)}</code></div>
+      ${warnLine}${bodyExtra}
+      ${acts ? `<div class="sc-acts">${acts}</div>` : ''}`;
+
+    $('[data-sc-launch]', card)?.addEventListener('click', doLaunch);
+    $('[data-sc-stop]', card)?.addEventListener('click', doStop);
+    $('[data-sc-share-retry]', card)?.addEventListener('click', doPreparePhone);
+    $('[data-sc-pin]', card)?.addEventListener('click', doPin);
+    $('[data-sc-edit]', card)?.addEventListener('click', () => {
+      openAddServerSheet({ cwd: cwdShort, port: actualPort, cmd: proposal.cmd, openAdvanced: true }, () => refreshExisting());
+    });
+    $('[data-sc-retry-ai]', card)?.addEventListener('click', () => {
+      ctx.insertPrompt?.(t('방금 제안한 명령은 보안상 실행할 수 없어요. sudo나 셸 파이프 없이 프로젝트의 기본 개발 서버 명령으로 baton-server 블록을 다시 제안해줘.'));
+    });
+    $('[data-sc-fix-port]', card)?.addEventListener('click', () => {
+      ctx.insertPrompt?.(t(':{port} 포트를 다른 프로그램({name})이 이미 쓰고 있어요. 겹치지 않는 다른 포트로 실행할 수 있게 baton-server 블록을 다시 제안해줘.', { port: actualPort, name: busyBy || '?' }));
+    });
+    $('[data-sc-fix-host]', card)?.addEventListener('click', () => {
+      ctx.insertPrompt?.(buildHostAllowPrompt(hostBlocked));
+    });
+    $('[data-sc-fix-err]', card)?.addEventListener('click', () => {
+      const logPart = logsTail ? `\n\`\`\`\n${logsTail.slice(-1500)}\n\`\`\`` : '';
+      ctx.insertPrompt?.(t('제안해준 명령(`{cmd}`)으로 개발 서버를 켜려다 실패했어요. 원인을 확인해서 고쳐주거나 올바른 baton-server 블록을 다시 제안해줘.', { cmd: proposal.cmd }) + logPart);
+    });
+  };
+
+  const applyServerSnapshot = (srv) => {
+    if (!srv) return;
+    if (srv.id) serverId = srv.id;
+    if (srv.pid) existingPid = srv.pid;
+    if (srv.port) actualPort = srv.port;
+    enabledOnBoot = Boolean(srv.enabled);
+    phoneUrl = srv.phoneUrl || null;
+    if ('hostBlocked' in srv) hostBlocked = srv.hostBlocked || null;
+    tailnetServe = srv.tailnetServe || [];
+  };
+
+  const doPreparePhone = async () => {
+    if (busyAction) return;
+    busyAction = true;
+    shareError = null;
+    state = 'sharing';
+    renderCard();
+    try {
+      if (!serverId) {
+        const reg = await api('/api/servers/launch-proposal', {
+          body: { sessionCwd: ctx.sessionCwd || '', projectRoot: ctx.projectRoot || '', cwd: proposal.cwd, cmd: proposal.cmd, port: actualPort, enableOnBoot: false },
+        });
+        if (!alive()) return;
+        serverId = reg.id;
+        if (reg.port) actualPort = reg.port;
+      }
+      const r = await api(`/api/servers/${encodeURIComponent(serverId)}/prepare-phone`, { method: 'POST' });
+      if (!alive()) return;
+      if (r.server) applyServerSnapshot(r.server);
+      phoneUrl = r.phoneUrl || phoneUrl;
+      hostBlocked = r.hostBlocked || null;
+      shareError = r.ok ? null : (r.shareError || t('원격 접속 주소를 만들지 못했어요'));
+      state = 'running';
+    } catch (e) {
+      if (!alive()) return;
+      shareError = e.message || t('원격 접속 주소를 만들지 못했어요');
+      state = 'running';
+    } finally {
+      busyAction = false;
+      renderCard();
+    }
+  };
+
+  const pollStatus = async () => {
+    stopPoll();
+    if (!serverId || !alive()) return;
+    try {
+      const st = await api(`/api/servers/${encodeURIComponent(serverId)}/status`);
+      if (!alive()) return;
+      applyServerSnapshot(st);
+      lastLogLine = st.lastLogLine || lastLogLine;
+      logsTail = st.logsTail || logsTail;
+      if (st.state === 'running') {
+        state = 'running';
+        renderCard();
+        if (!ON_THIS_PC && !st.phoneUrl && st.local) await doPreparePhone();
+        return;
+      }
+      if (st.state === 'failed') {
+        state = 'failed';
+        errorMsg = st.error || t('서버가 시작 도중 종료됐어요');
+        renderCard();
+        return;
+      }
+      if (st.state === 'starting') {
+        state = 'starting';
+        renderCard();
+        pollTimer = setTimeout(pollStatus, 1200);
+        return;
+      }
+      state = 'ready';
+      renderCard();
+    } catch (e) {
+      if (!alive()) return;
+      state = 'failed';
+      errorMsg = e.message;
+      renderCard();
+    }
+  };
+
+  const doLaunch = async () => {
+    if (busyAction || state === 'blocked') return;
+    busyAction = true;
+    stopPoll();
+    errorMsg = ''; shareError = null; hostBlocked = null; busyBy = null;
+    state = 'starting';
+    lastLogLine = '';
+    renderCard();
+    try {
+      const r = await api('/api/servers/launch-proposal', {
+        body: {
+          sessionCwd: ctx.sessionCwd || '',
+          projectRoot: ctx.projectRoot || '',
+          cwd: proposal.cwd,
+          cmd: proposal.cmd,
+          port: proposal.port,
+          enableOnBoot: false,
+        },
+      });
+      if (!alive()) return;
+      serverId = r.id;
+      if (r.port) actualPort = r.port;
+      busyAction = false;
+      await pollStatus();
+    } catch (e) {
+      busyAction = false;
+      if (!alive()) return;
+      if (e.data?.code === 'PORT_BUSY') {
+        state = 'port_busy';
+        busyBy = e.data.busyBy || '?';
+        actualPort = e.data.port || actualPort;
+      } else {
+        state = 'failed';
+        errorMsg = e.message;
+      }
+      renderCard();
+    }
+  };
+
+  const doStop = async () => {
+    if (!serverId && !existingPid) return;
+    stopPoll();
+    try {
+      if (serverId) await api(`/api/servers/${encodeURIComponent(serverId)}/stop`, { method: 'POST' });
+      else await api(`/api/pids/${encodeURIComponent(existingPid)}/stop`, { method: 'POST' });
+      toast(t('서버를 껐어요'));
+    } catch (e) { toast(e.message, true); }
+    if (!alive()) return;
+    existingPid = null;
+    state = 'ready';
+    phoneUrl = null; hostBlocked = null; shareError = null;
+    renderCard();
+  };
+
+  const doPin = async () => {
+    if (!serverId) return;
+    try {
+      await api(`/api/servers/${encodeURIComponent(serverId)}/pin`, { body: { enabled: true } });
+      enabledOnBoot = true;
+      toast(t('고정했어요. Baton을 다시 시작하면 이 서버도 함께 켜요'));
+      renderCard();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  const refreshExisting = async () => {
+    if (state === 'blocked') return;
+    try {
+      const res = await api('/api/servers/validate-proposal', {
+        body: {
+          sessionCwd: ctx.sessionCwd || '',
+          projectRoot: ctx.projectRoot || '',
+          cwd: proposal.cwd,
+          cmd: proposal.cmd,
+          port: proposal.port,
+        },
+      });
+      if (!alive()) return;
+      cwdResolved = res.cwd || cwdResolved;
+      cwdShort = res.cwdShort || cwdShort;
+      safety = res.safety || safety;
+      verifiedScript = Boolean(res.verifiedScript);
+      if (!safety.ok) {
+        state = 'blocked';
+        errorMsg = t('보안상 자동으로 실행할 수 없는 명령이에요.');
+      } else if (res.existing) {
+        applyServerSnapshot(res.existing);
+        if (res.existing.running) state = 'running';
+        else if (res.existing.starting && serverId) { state = 'starting'; pollTimer = setTimeout(pollStatus, 1000); }
+      }
+      renderCard();
+    } catch (e) {
+      if (!alive()) return;
+      state = 'blocked';
+      errorMsg = e.message;
+      renderCard();
+    }
+  };
+
+  renderCard();
+  refreshExisting();
+}
+
 function openPrefilledNewSession(cwd, prompt) {
   const key = Math.random().toString(36).slice(2, 10);
   sessionStorage.setItem(`baton.prefill.${key}`, prompt);
@@ -3703,23 +4079,26 @@ function openPrefilledNewSession(cwd, prompt) {
 function openAddServerSheet(opts = '', onDone) {
   const cfg = typeof opts === 'string' ? { cwd: opts } : (opts || {});
   const defaultCwd = cfg.cwd || '';
+  const defaultPort = cfg.port || '';
+  const defaultCmd = cfg.cmd || '';
+  const openAdvanced = Boolean(cfg.openAdvanced);
   const runningPorts = cfg.runningPorts || [];
   const needProjectPick = !defaultCwd;
   sheet({
     title: t('개발 서버 띄우기'),
-    body: `<p class="small muted">${t('실행 명령을 몰라도 괜찮아요. AI가 프로젝트 구조를 확인해서 띄워주고, 뜨는 순간 폰에서 바로 열 수 있어요.')}</p>
+    body: `<p class="small muted">${t('실행 명령을 몰라도 괜찮아요. AI가 프로젝트 구조를 확인해서 실행 버튼을 만들어주고, 누르면 바로 열어볼 수 있어요.')}</p>
       ${needProjectPick ? `<label class="fld"><span>${t('프로젝트')}</span><select data-sproj><option value="">${t('불러오는 중…')}</option></select></label><div class="small muted" data-sproj-msg hidden style="margin:-4px 0 8px"></div>` : ''}
       <div class="srv-ai-box">
-        <button type="button" class="btn primary block" data-sai${needProjectPick ? ' disabled' : ''}>🤖 ${t('AI에게 실행 요청 작성')}</button>
+        <button type="button" class="btn primary block" data-sai${needProjectPick ? ' disabled' : ''}>${glyph('spark')}${t('AI에게 실행 요청 작성')}</button>
         <p class="small muted" style="margin:6px 0 0;text-align:center">${t('다음 화면에서 요청 내용을 확인하고 보낼 수 있어요')}</p>
       </div>
-      <details class="srv-adv">
+      <details class="srv-adv"${openAdvanced ? ' open' : ''}>
         <summary>${t('직접 명령 입력 (고급)')}</summary>
         <div class="srv-adv-body">
           <p class="small muted" style="margin:0 0 8px">${t('고정해둘 개발 서버의 폴더, 포트, 실행 명령을 입력해요. Docker 등 어떤 실행 방식이든 등록할 수 있어요.')}</p>
           <label class="fld"><span>${t('폴더')}</span><input type="text" data-scwd value="${esc(defaultCwd)}" placeholder="~/workspace/my-app" autocomplete="off"></label>
-          <label class="fld"><span>${t('포트')}</span><input type="number" data-sport placeholder="3000" min="1" max="65535" inputmode="numeric"></label>
-          <label class="fld"><span>${t('실행 명령')}</span><input type="text" data-scmd placeholder="npm run dev / docker compose up" autocomplete="off"></label>
+          <label class="fld"><span>${t('포트')}</span><input type="number" data-sport value="${esc(defaultPort)}" placeholder="3000" min="1" max="65535" inputmode="numeric"></label>
+          <label class="fld"><span>${t('실행 명령')}</span><input type="text" data-scmd value="${esc(defaultCmd)}" placeholder="npm run dev / docker compose up" autocomplete="off"></label>
           <label class="chk" style="margin-top:8px"><input type="checkbox" data-sstart checked> <span>${t('등록하면서 바로 켜기')}</span></label>
           <div style="margin-top:12px;display:flex;justify-content:flex-end"><button type="button" class="btn sm primary" data-ok>${t('등록')}</button></div>
         </div>
@@ -3845,6 +4224,9 @@ function bindServers(el, reload) {
     try { await api(`/api/ports/${b.dataset.unshare}/unshare`, { method: 'POST' }); toast(t('공유를 껐어요')); reload(); }
     catch (e) { toast(e.message, true); b.disabled = false; }
   }));
+  $$('[data-srv-fix-host]', el).forEach((b) => (b.onclick = () => {
+    openPrefilledNewSession(b.dataset.srvCwd || '~', buildHostAllowPrompt(b.dataset.srvFixHost));
+  }));
 }
 
 // ---------------------------------------------------------------- LINKED SERVICES (dashboards)
@@ -3929,7 +4311,7 @@ async function viewRepos() {
       <div class="rh"><span class="si">${brandIcon(kindOf(r.host))}</span>
         <div class="body"><b>${esc(r.slug)}</b><div class="m">${esc(r.host || '')}${badge(r) ? ` · ${badge(r)}` : ''}</div></div>
         ${r.web ? `<a class="btn sm primary" href="${esc(r.web)}" target="_blank" rel="noopener">${t('열기')} ↗</a>` : ''}</div>
-      <div class="rp">${r.projects.map((p) => `<a class="rpp" href="#/p/${encodeURIComponent(p.id)}">📁 <b>${esc(p.name)}</b> <span class="muted">${esc(p.path)}${p.remote !== 'origin' ? ` · ${esc(p.remote)}` : ''}</span>${p.worktree ? ` <span class="flag">${t('워크트리')}</span>` : ''}</a>`).join('')}</div>
+      <div class="rp">${r.projects.map((p) => `<a class="rpp" href="#/p/${encodeURIComponent(p.id)}">${glyph('folder', 'inl')}<b>${esc(p.name)}</b> <span class="muted">${esc(p.path)}${p.remote !== 'origin' ? ` · ${esc(p.remote)}` : ''}</span>${p.worktree ? ` <span class="flag">${t('워크트리')}</span>` : ''}</a>`).join('')}</div>
     </div>`;
   const draw = () => {
     const repos = d.repos.filter((r) => matchQ(q, r.slug, r.host, ...r.projects.map((p) => `${p.name} ${p.path}`)));
@@ -3938,7 +4320,7 @@ async function viewRepos() {
         ${repos.length ? `<div class="port-grid">${repos.map(repoCard).join('')}</div>` : `<div class="card empty"><b>${t('원격 저장소가 연결된 프로젝트가 없어요')}</b></div>`}</div>
       ${local.length ? `<div class="section"><div class="section-h"><h2>${t('원격 저장소 없음')}</h2><span class="count">${local.length}</span></div>
         <p class="small muted">${t('git은 쓰지만 GitHub 같은 원격 저장소에 연결되지 않은 프로젝트예요. 이 PC에만 있어요.')}</p>
-        <div class="card list">${local.map((p) => `<a class="srow" href="#/p/${encodeURIComponent(p.id)}"><div class="body"><div class="t">📁 ${esc(p.name)}</div><div class="m">${esc(p.path)}</div></div></a>`).join('')}</div></div>` : ''}`;
+        <div class="card list">${local.map((p) => `<a class="srow" href="#/p/${encodeURIComponent(p.id)}"><div class="body"><div class="t">${glyph('folder', 'inl')}${esc(p.name)}</div><div class="m">${esc(p.path)}</div></div></a>`).join('')}</div></div>` : ''}`;
   };
   v.innerHTML = `${searchBox('rq', q, t('저장소·프로젝트 검색'))}<div id="rlist"></div>
     <p class="small muted" style="text-align:center;line-height:1.6">${t('Baton 프로젝트 폴더의 git remote를 모은 목록이에요')}<br>${
@@ -3965,14 +4347,14 @@ async function viewPorts() {
     // Browsing Baton on this PC: the server is one click away on localhost.
     const openHere = web && ON_THIS_PC ? `<a class="btn sm${p.phoneUrl ? '' : ' primary'}" href="http://localhost:${p.port}" target="_blank" rel="noopener">${t('열기')} ↗</a>` : '';
     const reach = openHere + (p.phoneUrl
-      ? `<a class="btn sm primary" href="${esc(p.phoneUrl)}" target="_blank" rel="noopener">${t('폰에서 열기 ↗')}</a>`
-      : web ? `<button class="btn sm" data-share="${p.port}">${t('폰에서 열 수 있게')}</button>` : '');
+      ? `<a class="btn sm primary" href="${esc(p.phoneUrl)}" target="_blank" rel="noopener">${ON_THIS_PC ? t('원격 열기 ↗') : `${t('열기')} ↗`}</a>`
+      : web ? `<button class="btn sm" data-share="${p.port}">${t('원격 접속 열기')}</button>` : '');
     const unshare = p.tailnetServe?.length && ![443, 8443].includes(p.tailnetServe[0].port) && !p.baton ? `<button class="btn sm ghost" data-unshare="${p.tailnetServe[0].port}">${t('공유 끄기')}</button>` : '';
     return `<div class="card port-card ${p.baton ? 'baton' : ''}">
       <div class="ph"><span class="pnum">:${p.port}</span><div class="pt"><b>${esc(title || p.name || t('알 수 없음'))}</b><span>${esc(p.name || '')}${p.startedAt ? ` · ${t('{when}부터 실행 중', { when: ago(p.startedAt) })}` : ''}</span></div></div>
-      ${p.project ? `<a class="pline" href="#/p/${encodeURIComponent(p.project)}">📁 ${esc(projectName(p.project))} <span class="muted">${esc(p.cwd || '')}</span></a>` : p.cwd ? `<div class="pline">📁 ${esc(p.cwd)}</div>` : ''}
+      ${p.project ? `<a class="pline" href="#/p/${encodeURIComponent(p.project)}">${glyph('folder', 'inl')}${esc(projectName(p.project))} <span class="muted">${esc(p.cwd || '')}</span></a>` : p.cwd ? `<div class="pline">${glyph('folder', 'inl')}${esc(p.cwd)}</div>` : ''}
       ${p.agent ? `<a class="pline" href="#/s/${p.agent.tool}/${encodeURIComponent(p.agent.id)}"><span class="tool-badge ${p.agent.tool}">${TOOL[p.agent.tool].name}</span> ${t('「{title}」 세션이 띄움', { title: esc(p.agent.title || '') })}</a>` : ''}
-      <div class="pline small muted">${p.local ? t('🔒 이 PC에서만 접속 (127.0.0.1)') : t('🌐 테일넷에서 접속 가능')}${p.tailnetServe?.length ? ` · ${p.tailnetServe.some((x) => x.funnel) ? t('⚠️ 인터넷 공개(Funnel)') : t('테일넷 공유 중')}` : ''}</div>
+      <div class="pline small muted">${p.local ? `${glyph('lock', 'inl')}${t('이 PC에서만 접속 (127.0.0.1)')}` : `${glyph('globe', 'inl')}${t('테일넷에서 접속 가능')}`}${p.tailnetServe?.length ? ` · ${p.tailnetServe.some((x) => x.funnel) ? `${glyph('alert', 'inl')}${t('인터넷 공개(Funnel)')}` : t('테일넷 공유 중')}` : ''}</div>
       ${p.cmd ? `<details class="pcmd"><summary>${t('실행 명령')}</summary><code>${esc(p.cmd)}</code></details>` : ''}
       ${p.baton ? '' : `<div class="pact">${reach}${unshare}<button class="btn sm ghost danger" data-stop="${p.pid}" data-port="${p.port}">${t('중지')}</button></div>`}
     </div>`;
@@ -3981,7 +4363,7 @@ async function viewPorts() {
   let q = sessionStorage.getItem('pq') || '';
   const hit = (p) => matchQ(q, `:${p.port}`, p.page?.title, p.name, p.cwd, p.project && projectName(p.project), p.project, p.cmd, p.agent?.title, p.agent && TOOL[p.agent.tool]?.name, p.addrs?.join(' '));
   v.innerHTML = `${searchBox('pq', q, t('포트·이름·폴더·명령 검색'))}<div id="plist"></div>
-    <p class="small muted" style="text-align:center;line-height:1.6">${t('「폰에서 열 수 있게」는 Tailscale로 내 기기에만 공유해요 (인터넷 공개 아님)')}<br>${t('Vite 같은 개발 서버는 외부 주소를 막을 수 있어요 →')} <code>server.allowedHosts</code> ${t('설정 필요')}</p>`;
+    <p class="small muted" style="text-align:center;line-height:1.6">${t('「원격 접속 열기」는 Tailscale로 내 기기에만 공유해요 (인터넷 공개 아님)')}<br>${t('Vite 같은 개발 서버는 외부 주소를 막을 수 있어요 →')} <code>server.allowedHosts</code> ${t('설정 필요')}</p>`;
   const bind = (el) => {
     $$('[data-share]', el).forEach((b) => (b.onclick = async () => {
       b.disabled = true;

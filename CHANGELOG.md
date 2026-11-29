@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Added
+- **In-chat one-tap dev server launch cards (`baton-server`).** When you ask AI to start a dev server, it proposes a structured `baton-server` block instead of running a process that dies when the turn ends. Baton renders it as an interactive card right inside the chat (`Start & open on phone` / `Start server`), launches it as an independent process, auto-detects fallback ports (e.g., Vite `5173 → 5174`), enables tailnet-only phone sharing automatically, and switches to a direct `Open on phone ↗` button. Crashes, port conflicts, blocked host headers, and malformed replies all offer one-tap recovery actions right in the chat.
 - **Actionable Git tab with working-tree and commit diff viewer.** Projects backed by Git now show a dedicated `Git` tab (on mobile, desktop, and the docked project drawer) with branch sync status (`ahead/behind`), changed files with `+add/-del` stats, and clickable diffs for modified files, untracked files, and recent commits. Non-Git projects omit the Git tab and chips completely.
 
 ### Changed
