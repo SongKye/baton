@@ -3026,7 +3026,7 @@ async function renderMemoryPanel(container, projectId, { onChanged = null, inShe
     } else if (d.memoryOff) {
       body = `<div class="card mem-card"><div class="muted small" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>${t('이 프로젝트에서는 공유 메모리가 꺼져 있어요.')}</span>${inSheet ? `<button class="btn sm" id="pmem-on">${t('다시 켜기')}</button>` : ''}</div></div>`;
     } else {
-      const showSearch = d.items.length >= 5 || Boolean(query);
+      const showSearch = d.items.length + archived.length >= 5 || Boolean(query);
       const showFilter = pinnedCount > 0 || archived.length > 0 || filter !== 'all';
       const emptyMsg = query || filter !== 'all'
         ? `<div class="muted small mem-empty">${t('조건에 맞는 기억이 없어요.')}</div>`

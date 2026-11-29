@@ -63,7 +63,8 @@ const tmpBase = fs.mkdtempSync(path.join(HOME, 'baton-mem-test-'));
 const proj1 = path.join(tmpBase, 'app-one');
 const proj2 = path.join(tmpBase, 'app-two');
 const proj3 = path.join(tmpBase, 'app-three');
-for (const p of [proj1, proj2, proj3]) fs.mkdirSync(path.join(p, '.git'), { recursive: true });
+const proj4 = path.join(tmpBase, 'app-four');
+for (const p of [proj1, proj2, proj3, proj4]) fs.mkdirSync(path.join(p, '.git'), { recursive: true });
 const DAY = 86_400_000;
 const age = (id, days) => db.prepare('UPDATE project_memory SET updated = ? WHERE id = ?').run(Date.now() - days * DAY, id);
 const row = (id) => db.prepare('SELECT * FROM project_memory WHERE id = ?').get(id);
@@ -77,6 +78,7 @@ try {
       if (abs === proj1 || abs.startsWith(proj1 + path.sep)) return proj1;
       if (abs === proj2 || abs.startsWith(proj2 + path.sep)) return proj2;
       if (abs === proj3 || abs.startsWith(proj3 + path.sep)) return proj3;
+      if (abs === proj4 || abs.startsWith(proj4 + path.sep)) return proj4;
       if (abs === HOME || abs === path.join(HOME, 'workspace')) return abs;
       return null;
     },
@@ -392,6 +394,7 @@ try {
   assert.equal(extractCalls, 1);
   assert.equal(limitHints, 1, 'extraction is told memory is full');
   assert.equal(row(refund.id).tier, 'active', 're-adding an archived item brings it back');
+  assert.equal(row(refund.id).source_key, 'claude:claude-t5', 'the restoring session becomes the source (no echo in its own delta)');
   const texts3 = listMemory(proj3).items.map((x) => x.text);
   assert.ok(texts3.includes('캐시 키에는 사용자 id를 넣는다'), 'second add stored');
   assert.ok(!texts3.some((x) => x.includes('버려져야')), 'adds beyond 2 per extraction dropped');
@@ -403,6 +406,28 @@ try {
   assert.equal(extractCalls, 2, 'second extraction ran');
   assert.equal(dreamCalls, 1, 'Dream does not rerun within 30 minutes');
   assert.ok(listMemory(proj3).items.filter((x) => !x.pinned && x.kind !== 'state').length <= 30, 'hard cap still held without Dream');
+
+  // 14. Review fixes on PR #141
+  // 14a. Recall lines cut by the recall budget are not counted as delivered: they still reach later sections
+  const settle = [];
+  for (let i = 0; i < 4; i++) {
+    settle.push(await addMemoryItem(proj4, { kind: 'decision', text: `정산 배치 규칙 ${i}번: ${'정산 배치는 야간에만 돌리고 실패하면 다음 날 재시도한다. '.repeat(10)}`.slice(0, 380), tags: '정산 배치 재시도' }));
+  }
+  const settleTurn = await withMemory({ tool: 'agy', sessionId: 'agy-r1', cwd: proj4, prompt: '정산 배치 재시도 점검해줘' });
+  const recallPart = settleTurn.wirePrompt.split('## Relevant past context')[1]?.split('\n## ')[0] || '';
+  const recalledHere = settle.filter((m) => recallPart.includes(`규칙 ${settle.indexOf(m)}번`)).length;
+  assert.ok(recalledHere >= 1 && recalledHere < 4, `recall budget cut some lines (kept ${recalledHere})`);
+  assert.ok(settle.every((m, i) => settleTurn.wirePrompt.includes(`정산 배치 규칙 ${i}번`)), 'lines cut from recall still appear in a later section');
+
+  // 14b. Within the 5-state cap, a state linked to an open issue beats newer unlinked ones
+  configureMemory({ issueStateFn: async (_p, n) => (n === 777 ? 'open' : null) });
+  const linked = await addMemoryItem(proj4, { kind: 'state', text: '#777 사용자 결정 대기' });
+  age(linked.id, 3);
+  for (let i = 0; i < 5; i++) await addMemoryItem(proj4, { kind: 'state', text: `새 작업 ${i} 진행 중` });
+  await enforceMemoryLimits(proj4);
+  assert.equal(row(linked.id).tier, 'active', 'open-issue state keeps its slot under the cap');
+  assert.equal(listMemory(proj4).items.filter((x) => x.kind === 'state').length, 5, 'still at most 5 states');
+  configureMemory({ issueStateFn: async () => null });
 
   console.log('memory-check: OK');
 } finally {

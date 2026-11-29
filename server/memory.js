@@ -117,6 +117,7 @@ const MAX_ADDS_PER_EXTRACTION = 2;
 const PINNED_BUDGET = 1200;
 const FEEDBACK_BUDGET = 1400;
 const RECALL_BUDGET = 1100;
+const TAIL_RESERVE = 600; // always left for recent activity (incl. not-yet-extracted turns) and running dev servers
 // Overflow ranking: recency first (7-day half-life); kind is a mild tie-breaker that mostly protects
 // the user's own feedback (worth about 4 extra days). Dream, not this, should decide what is stale.
 const KIND_WEIGHT = { feedback: 1.5, decision: 1, gotcha: 1, reference: 0.9 };
@@ -637,7 +638,9 @@ export function applyMemoryOps(project, ops, { sourceKey = null, branch = null, 
       const dup = q('SELECT id, tier FROM project_memory WHERE project = ? AND removed = 0 AND lower(text) = lower(?)').get(project, a.text);
       if (dup) {
         if (dup.tier === 'archived') {
-          q("UPDATE project_memory SET tier = 'active', archived_at = NULL, updated = ?, seq = ? WHERE id = ?").run(now, nextSeq(project), dup.id);
+          // The restoring session becomes the source, so its own delta does not echo the item back to it.
+          q("UPDATE project_memory SET tier = 'active', archived_at = NULL, source_key = COALESCE(?, source_key), branch = COALESCE(?, branch), updated = ?, seq = ? WHERE id = ?")
+            .run(sourceKey, branch, now, nextSeq(project), dup.id);
           added++;
           changed++;
         }
@@ -830,15 +833,18 @@ async function afterExtraction(project) {
 }
 
 const issueStateCache = new Map(); // "<project>#<n>" -> { state, at }
+const ghUnavailable = new Map(); // project -> time gh failed outright (missing, signed out, not a GitHub repo)
 async function issueState(project, n) {
   if (cfg.issueStateFn) return cfg.issueStateFn(project, n);
   const ck = `${project}#${n}`;
   const hit = issueStateCache.get(ck);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.state;
+  if (Date.now() - (ghUnavailable.get(project) || 0) < 30 * 60_000) return null;
   // Optional: without gh (or offline / signed out) the state is unknown and only the age rule applies.
   const state = await new Promise((resolve) => {
     execFile('gh', ['api', `repos/{owner}/{repo}/issues/${n}`, '--jq', '.state'], { cwd: project, timeout: 3000, windowsHide: true }, (err, out) => {
       const v = String(out || '').trim();
+      if (err && !/\b404\b|Not Found/i.test(`${err.message} ${out || ''}`)) ghUnavailable.set(project, Date.now());
       resolve(!err && (v === 'open' || v === 'closed') ? v : null);
     });
   });
@@ -859,15 +865,16 @@ export async function enforceMemoryLimits(project, { mirror = true } = {}) {
   // State: a linked open issue keeps it, a closed one retires it, otherwise 14 days without updates does.
   const states = rows.filter((m) => m.kind === 'state');
   const keepOpen = new Set();
-  for (const m of states) {
-    const refs = issueRefs(m).slice(0, 3);
-    const known = [];
-    for (const n of refs) known.push(await issueState(project, n).catch(() => null));
+  const lookups = await Promise.all(states.map((m) => Promise.all(issueRefs(m).slice(0, 3).map((n) => issueState(project, n).catch(() => null)))));
+  for (const [i, m] of states.entries()) {
+    const known = lookups[i];
     if (known.includes('open')) keepOpen.add(m.id);
     else if (known.length && known.every((v) => v === 'closed')) toArchive.add(m.id);
     else if (now - m.updated > STATE_STALE_MS) toArchive.add(m.id);
   }
-  const liveStates = states.filter((m) => !toArchive.has(m.id)).sort((a, b) => b.updated - a.updated);
+  // Within the cap, states linked to an open issue go first, then the newest.
+  const liveStates = states.filter((m) => !toArchive.has(m.id))
+    .sort((a, b) => Number(keepOpen.has(b.id)) - Number(keepOpen.has(a.id)) || b.updated - a.updated);
   for (const m of liveStates.slice(STATE_CAP)) toArchive.add(m.id);
 
   // Knowledge: score = kind weight x recency; archive from the bottom until under the hard cap.
@@ -1184,6 +1191,8 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
     const pinned = allActive.filter((m) => m.pinned);
     const feedback = allActive.filter((m) => !m.pinned && m.kind === 'feedback');
     const states = allActive.filter((m) => !m.pinned && m.kind === 'state');
+    // The first three sections together may not eat the room kept for live activity and running dev servers.
+    const headRoom = (cap) => Math.min(cap, budget - TAIL_RESERVE);
     const take = (list, n) => {
       for (const m of list.slice(0, n)) { includedMemIds.add(m.id); trackSource(m.source_key); }
       itemCount += n;
@@ -1192,18 +1201,24 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
     // Order (#140): the user's own rules first, then what matches this request, then the newest of the rest.
     // Recency alone used to push older user preferences out of the budget entirely.
     // 1. Pinned rules
-    if (pinned.length) take(pinned, pushSection('Pinned rules (follow strictly)', pinned.map(fmtMemLine), PINNED_BUDGET));
+    if (pinned.length) take(pinned, pushSection('Pinned rules (follow strictly)', pinned.map(fmtMemLine), headRoom(PINNED_BUDGET)));
 
     // 2. Unpinned user feedback (preferences & conventions)
-    if (feedback.length) take(feedback, pushSection('User preferences & conventions', feedback.map(fmtMemLine), FEEDBACK_BUDGET));
+    if (feedback.length) take(feedback, pushSection('User preferences & conventions', feedback.map(fmtMemLine), headRoom(FEEDBACK_BUDGET)));
 
     // 3. Smart Recall: items matching this request (including archived ones on a strong match) and older activity
     const recalled = recallRelevant(project, prompt, { excludeMemIds: includedMemIds, excludeActIds: includedActIds, limit: 4 });
     const recallLines = [
-      ...recalled.memories.map((m) => { includedMemIds.add(m.id); newRecalledIds.add(m.id); trackSource(m.source_key); return fmtMemLine(m); }),
-      ...recalled.activities.map((a) => { includedActIds.add(a.id); toolsFrom.add(a.tool); return `- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}] ${a.line}`; }),
+      ...recalled.memories.map(fmtMemLine),
+      ...recalled.activities.map((a) => `- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}] ${a.line}`),
     ];
-    if (recallLines.length) recalledCount += pushSection('Relevant past context (matched to your request)', recallLines, RECALL_BUDGET);
+    if (recallLines.length) {
+      // Only what fits the budget counts as delivered; the rest stays eligible for later sections and turns.
+      const n = pushSection('Relevant past context (matched to your request)', recallLines, headRoom(RECALL_BUDGET));
+      for (const m of recalled.memories.slice(0, n)) { includedMemIds.add(m.id); newRecalledIds.add(m.id); trackSource(m.source_key); }
+      for (const a of recalled.activities.slice(0, Math.max(0, n - recalled.memories.length))) { includedActIds.add(a.id); toolsFrom.add(a.tool); }
+      recalledCount += n;
+    }
 
     // 4. Newest decisions / gotchas / references (leave room for state, activity, servers)
     const core = allActive.filter((m) => !m.pinned && m.kind !== 'state' && m.kind !== 'feedback' && !includedMemIds.has(m.id));
