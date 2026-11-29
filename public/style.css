@@ -806,7 +806,7 @@ code.copy { display: inline-block; font-size: 12.5px; background: var(--code-bg)
 .pmeta { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 1px; }
 .pmeta::-webkit-scrollbar { display: none; }
 .pchip { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--text-2); text-decoration: none; cursor: pointer; white-space: nowrap; transition: border-color .15s, color .15s, background .15s; }
-.pchip svg.brand { width: 13px; height: 13px; flex: none; }
+.pchip svg.brand, .pchip svg.i { width: 13px; height: 13px; flex: none; }
 .pchip:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); color: var(--text); }
 .pchip em { font-style: normal; color: var(--warn); font-weight: 650; }
 .pchip-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
@@ -908,6 +908,8 @@ code.copy { display: inline-block; font-size: 12.5px; background: var(--code-bg)
 .sc-logs pre { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-size: 11.5px; line-height: 1.45; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-all; color: var(--text-2); }
 .sc-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
 .sc-acts a.btn { text-decoration: none; }
+.sc-acts .btn svg.i, .srv .pact .btn svg.i, .srv-ai-box .btn svg.i { width: 14px; height: 14px; flex: none; }
+.flag svg.i.inl { width: 12px; height: 12px; margin-right: 3px; vertical-align: -2px; }
 .mem-form { display: flex; flex-direction: column; gap: 10px; }
 .mem-form textarea { width: 100%; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; font-size: 14px; padding: 9px 11px; border-radius: 10px; outline: none; resize: vertical; }
 .mem-form textarea:focus { border-color: var(--accent); }

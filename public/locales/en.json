@@ -217,9 +217,6 @@
  "공유 끄기": "Stop sharing",
  "{when}부터 실행 중": "running since {when}",
  "「{title}」 세션이 띄움": "Started by session “{title}”",
- "🔒 이 PC에서만 접속 (127.0.0.1)": "🔒 Only reachable from this PC (127.0.0.1)",
- "🌐 테일넷에서 접속 가능": "🌐 Reachable on your tailnet",
- "⚠️ 인터넷 공개(Funnel)": "⚠️ Public on the internet (Funnel)",
  "테일넷 공유 중": "Shared on tailnet",
  "실행 명령": "Command",
  "시스템 서비스 {n}개": "{n} system services",
@@ -1441,7 +1438,6 @@
  "보안상 실행할 수 없는 명령이에요 ({reason})": "Command blocked for safety ({reason})",
  "60초 동안 서버가 열리지 않았어요": "Server did not open a port within 60 seconds",
  "서버가 실행 중이 아니에요": "Server is not running",
- "⚠️ 원격 접속 차단됨": "⚠️ Remote host blocked",
  "접속 허용 요청": "Allow remote host",
  "원격 열기 ↗": "Open remotely ↗",
  "원격 접속 열기": "Enable remote access",
@@ -1458,5 +1454,9 @@
  "원격 접속 주소를 만들지 못했어요": "Could not create a remote address",
  "실행 명령을 몰라도 괜찮아요. AI가 프로젝트 구조를 확인해서 실행 버튼을 만들어주고, 누르면 바로 열어볼 수 있어요.": "No need to know the command. AI will inspect the project and create a launch button you can tap to open right away.",
  "「원격 접속 열기」는 Tailscale로 내 기기에만 공유해요 (인터넷 공개 아님)": "\"Enable remote access\" shares only to your own devices over Tailscale (not public)",
- "원격 접속 주소를 찾을 수 없어요": "Could not find a remote address"
+ "원격 접속 주소를 찾을 수 없어요": "Could not find a remote address",
+ "인터넷 공개(Funnel)": "Public on internet (Funnel)",
+ "원격 접속 차단됨": "Remote host blocked",
+ "이 PC에서만 접속 (127.0.0.1)": "This PC only (127.0.0.1)",
+ "테일넷에서 접속 가능": "Reachable on tailnet"
 }
