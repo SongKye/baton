@@ -3675,12 +3675,19 @@ function serverRow(s, { showProject = true } = {}) {
         ? `<span class="flag warn">${t('⚠️ 인터넷 공개(Funnel)')}</span>`
         : `<span class="flag">${t('테일넷 공유 중')}</span>`)
     : '';
+  const blockedBadge = s.running && s.hostBlocked
+    ? `<span class="flag warn">${t('⚠️ 원격 접속 차단됨')}</span>`
+    : '';
   const unshare = s.running && s.tailnetServe?.length && ![443, 8443].includes(s.tailnetServe[0].port)
     ? `<button type="button" class="btn sm ghost" data-unshare="${s.tailnetServe[0].port}">${t('공유 끄기')}</button>`
     : '';
+  const fixHost = s.running && s.hostBlocked
+    ? `<button type="button" class="btn sm primary" data-srv-fix-host="${esc(s.hostBlocked)}" data-srv-cwd="${esc(s.rawCwd || s.project || '')}">🤖 ${t('접속 허용 요청')}</button>`
+    : '';
   const open = s.running && s.web ? [
     ON_THIS_PC ? `<a class="btn sm${s.phoneUrl ? '' : ' primary'}" href="http://localhost:${s.port}" target="_blank" rel="noopener">${t('열기')} ↗</a>` : '',
-    s.phoneUrl ? `<a class="btn sm primary" href="${esc(s.phoneUrl)}" target="_blank" rel="noopener">${t('폰에서 열기 ↗')}</a>` : s.local ? `<button class="btn sm${ON_THIS_PC ? '' : ' primary'}" data-share="${s.port}">${t('폰에서 열 수 있게')}</button>` : '',
+    s.phoneUrl ? `<a class="btn sm${s.hostBlocked ? '' : ' primary'}" href="${esc(s.phoneUrl)}" target="_blank" rel="noopener">${ON_THIS_PC ? t('원격 열기 ↗') : `${t('열기')} ↗`}</a>` : s.local ? `<button class="btn sm${ON_THIS_PC ? '' : ' primary'}" data-share="${s.port}">${t('원격 접속 열기')}</button>` : '',
+    fixHost,
     unshare,
   ].join('') : '';
   const saved = s.saved !== false;
@@ -3692,7 +3699,7 @@ function serverRow(s, { showProject = true } = {}) {
   return `<div class="srv ${st.cls}">
     <span class="srv-dot ${st.cls}" aria-hidden="true"></span>
     <div class="body">
-      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag" title="${t('예전 버전이 자동으로 등록한 서버예요. 계속 쓰려면 켜기, 아니면 삭제하세요')}">${t('예전 자동 등록')}</span>` : ''}${shareBadge}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
+      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag" title="${t('예전 버전이 자동으로 등록한 서버예요. 계속 쓰려면 켜기, 아니면 삭제하세요')}">${t('예전 자동 등록')}</span>` : ''}${shareBadge}${blockedBadge}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
       <div class="m"><span class="st ${st.cls}">${esc(st.text)}</span> · ${esc(s.cwd)}</div>
       <div class="m"><code>${esc(s.label || s.cmd)}</code></div>
       ${s.agent ? `<div class="m"><a href="#/s/${s.agent.tool}/${encodeURIComponent(s.agent.id)}"><span class="tool-badge ${s.agent.tool}">${TOOL[s.agent.tool]?.name || s.agent.tool}</span> ${t('「{title}」 세션이 띄움', { title: esc(s.agent.title || '') })}</a></div>` : ''}
@@ -3700,13 +3707,19 @@ function serverRow(s, { showProject = true } = {}) {
     </div>
   </div>`;
 }
+function buildHostAllowPrompt(host) {
+  return [
+    t('개발 서버가 원격 주소({host}) 접속을 막고 있어요.', { host }),
+    t('이 프로젝트 설정에 {host} 호스트를 허용하도록 수정안을 먼저 diff로 보여주고, 확인 후 적용해줘. 바인딩은 localhost 그대로 유지해줘.', { host }),
+  ].join('\n');
+}
 function buildDevServerPrompt(runningPorts = []) {
   const lines = [
     t('이 프로젝트에 브라우저로 열 수 있는 개발 서버가 있는지 먼저 확인해줘.'),
     t('- 배치 스크립트·CLI·라이브러리처럼 원래 웹 서버가 없는 프로젝트라면 새 서버나 파일을 만들지 말고, baton-server 블록 없이 프로젝트 구조와 실행 방법만 쉽게 설명해줘.'),
     t('- 브라우저로 볼 수 있는 앱이 여러 개라면 임의로 고르지 말고 어느 쪽을 띄울지 먼저 물어봐줘.'),
     t('- 설정 파일 수정이나 패키지 설치가 필요하면 실행 전에 먼저 물어봐줘.'),
-    t('- 개발 서버를 직접 실행하지 마. package.json 등 기존 실행 방법을 우선해서 localhost 바인딩 그대로(0.0.0.0으로 바꾸지 말 것) 실행 정보를 찾은 뒤, 쉬운 한두 줄 설명과 함께 답변 맨 끝에 아래 형식의 baton-server 블록 하나만 붙여줘. 실행과 폰 공유는 Baton이 처리할게.'),
+    t('- 개발 서버를 직접 실행하지 마. package.json 등 기존 실행 방법을 우선해서 localhost 바인딩 그대로(0.0.0.0으로 바꾸지 말 것) 실행 정보를 찾은 뒤, 쉬운 한두 줄 설명과 함께 답변 맨 끝에 아래 형식의 baton-server 블록 하나만 붙여줘. 실행과 원격 접속 연결은 Baton이 처리할게.'),
     '```baton-server',
     '{"cwd": ".", "cmd": "npm run dev", "port": 5173, "note": "Vite 개발 서버"}',
     '```',
@@ -3783,7 +3796,7 @@ function mountServerCard(card, parsed, ctx = {}) {
       if (tailnetServe?.some((x) => x.funnel)) badges.push(`<span class="flag warn">${t('⚠️ 인터넷 공개(Funnel)')}</span>`);
       else if (tailnetServe?.length) badges.push(`<span class="flag">${t('테일넷 공유 중')}</span>`);
     } else if (state === 'starting' || state === 'sharing') {
-      badges.push(`<span class="flag">${state === 'sharing' ? t('폰 연결 확인 중…') : t('켜는 중…')}</span>`);
+      badges.push(`<span class="flag">${state === 'sharing' ? t('접속 주소 준비 중…') : t('켜는 중…')}</span>`);
     } else if (state === 'blocked') {
       badges.push(`<span class="flag warn">${t('실행 차단됨')}</span>`);
     } else if (verifiedScript) {
@@ -3802,32 +3815,31 @@ function mountServerCard(card, parsed, ctx = {}) {
       bodyExtra = `<div class="sc-note warn">${esc(errorMsg || t('보안상 자동으로 실행할 수 없는 명령이에요.'))}</div>`;
       acts = `<button type="button" class="btn sm" data-sc-retry-ai>🤖 ${t('안전한 실행 방법 다시 물어보기')}</button>`;
     } else if (state === 'ready') {
-      const startLabel = ON_THIS_PC ? `▶ ${t('서버 켜기')}` : `▶ ${t('켜고 폰에서 보기')}`;
       const startCls = verifiedScript && !safety.warnings?.length ? 'primary' : '';
-      bodyExtra = !ON_THIS_PC ? `<div class="sc-note">${t('내 Tailscale 기기에서만 열려요 (인터넷 공개 아님)')}</div>` : '';
-      acts = `<button type="button" class="btn sm ${startCls}" data-sc-launch>${startLabel}</button>`
+      bodyExtra = !ON_THIS_PC ? `<div class="sc-note">${t('내 기기(Tailscale)끼리만 열려요 (인터넷 공개 아님)')}</div>` : '';
+      acts = `<button type="button" class="btn sm ${startCls}" data-sc-launch>▶ ${t('켜고 열기')}</button>`
         + `<button type="button" class="btn sm ghost" data-sc-edit>${t('고쳐서 등록')}</button>`;
     } else if (state === 'starting' || state === 'sharing') {
       const statusText = state === 'sharing'
-        ? t('폰에서 열 수 있게 연결 중이에요…')
+        ? t('접속 주소를 준비하는 중이에요…')
         : t('서버를 켜는 중이에요…');
       bodyExtra = `<div class="sc-progress"><span class="srv-dot wait" aria-hidden="true"></span><span>${statusText}</span></div>`
         + (lastLogLine ? `<div class="sc-logline"><code>${esc(lastLogLine)}</code></div>` : '');
       acts = serverId ? `<button type="button" class="btn sm ghost" data-sc-stop>${t('중지')}</button>` : '';
     } else if (state === 'running') {
       if (hostBlocked) {
-        bodyExtra = `<div class="sc-note warn">⚠️ ${t('이 앱이 폰 주소({host}) 접속을 막고 있어요.', { host: esc(hostBlocked) })}</div>`;
-        acts = `<button type="button" class="btn sm primary" data-sc-fix-host>🤖 ${t('AI에게 폰 접속 허용해달라고 하기')}</button>`
-          + (phoneUrl ? `<a class="btn sm" href="${esc(phoneUrl)}" target="_blank" rel="noopener">🌐 ${t('폰에서 열기 ↗')}</a>` : '')
+        bodyExtra = `<div class="sc-note warn">⚠️ ${t('이 앱이 원격 주소({host}) 접속을 막고 있어요.', { host: esc(hostBlocked) })}</div>`;
+        acts = `<button type="button" class="btn sm primary" data-sc-fix-host>🤖 ${t('AI에게 접속 허용해달라고 하기')}</button>`
+          + (phoneUrl ? `<a class="btn sm" href="${esc(phoneUrl)}" target="_blank" rel="noopener">🌐 ${ON_THIS_PC ? t('원격 열기 ↗') : `${t('열기')} ↗`}</a>` : '')
           + `<button type="button" class="btn sm ghost" data-sc-stop>⏸ ${t('끄기')}</button>`;
       } else if (shareError && !phoneUrl && !ON_THIS_PC) {
-        bodyExtra = `<div class="sc-note warn">⚠️ ${t('서버는 켜졌지만 폰 연결을 켜지 못했어요')}: ${esc(shareError)}</div>`;
-        acts = `<button type="button" class="btn sm primary" data-sc-share-retry>${t('폰 연결 다시 시도')}</button>`
+        bodyExtra = `<div class="sc-note warn">⚠️ ${t('서버는 켜졌지만 원격 접속 주소를 만들지 못했어요')}: ${esc(shareError)}</div>`;
+        acts = `<button type="button" class="btn sm primary" data-sc-share-retry>${t('접속 주소 다시 연결')}</button>`
           + `<button type="button" class="btn sm ghost" data-sc-stop>⏸ ${t('끄기')}</button>`;
       } else {
         const openBtns = [
           ON_THIS_PC ? `<a class="btn sm${phoneUrl ? '' : ' primary'}" href="http://localhost:${actualPort}" target="_blank" rel="noopener">${t('열기')} ↗</a>` : '',
-          phoneUrl ? `<a class="btn sm primary" href="${esc(phoneUrl)}" target="_blank" rel="noopener">🌐 ${t('폰에서 열기 ↗')}</a>` : `<button type="button" class="btn sm${ON_THIS_PC ? '' : ' primary'}" data-sc-share-retry>${t('폰에서 열 수 있게')}</button>`,
+          phoneUrl ? `<a class="btn sm primary" href="${esc(phoneUrl)}" target="_blank" rel="noopener">🌐 ${ON_THIS_PC ? t('원격 열기 ↗') : `${t('열기')} ↗`}</a>` : `<button type="button" class="btn sm${ON_THIS_PC ? '' : ' primary'}" data-sc-share-retry>${t('원격 접속 열기')}</button>`,
         ].join('');
         const pinBtn = serverId && !enabledOnBoot ? `<button type="button" class="btn sm ghost" data-sc-pin>📌 ${t('재부팅 후에도 유지')}</button>` : '';
         acts = `${openBtns}<button type="button" class="btn sm ghost" data-sc-stop>⏸ ${t('끄기')}</button>${pinBtn}`;
@@ -3866,10 +3878,7 @@ function mountServerCard(card, parsed, ctx = {}) {
       ctx.insertPrompt?.(t(':{port} 포트를 다른 프로그램({name})이 이미 쓰고 있어요. 겹치지 않는 다른 포트로 실행할 수 있게 baton-server 블록을 다시 제안해줘.', { port: actualPort, name: busyBy || '?' }));
     });
     $('[data-sc-fix-host]', card)?.addEventListener('click', () => {
-      ctx.insertPrompt?.([
-        t('개발 서버가 폰 주소({host}) 접속을 막고 있어요.', { host: hostBlocked }),
-        t('이 프로젝트 설정에 {host} 호스트를 허용하도록 수정안을 먼저 diff로 보여주고, 확인 후 적용해줘. 바인딩은 localhost 그대로 유지해줘.', { host: hostBlocked }),
-      ].join('\n'));
+      ctx.insertPrompt?.(buildHostAllowPrompt(hostBlocked));
     });
     $('[data-sc-fix-err]', card)?.addEventListener('click', () => {
       const logPart = logsTail ? `\n\`\`\`\n${logsTail.slice(-1500)}\n\`\`\`` : '';
@@ -3884,6 +3893,7 @@ function mountServerCard(card, parsed, ctx = {}) {
     if (srv.port) actualPort = srv.port;
     enabledOnBoot = Boolean(srv.enabled);
     phoneUrl = srv.phoneUrl || null;
+    if ('hostBlocked' in srv) hostBlocked = srv.hostBlocked || null;
     tailnetServe = srv.tailnetServe || [];
   };
 
@@ -3907,11 +3917,11 @@ function mountServerCard(card, parsed, ctx = {}) {
       if (r.server) applyServerSnapshot(r.server);
       phoneUrl = r.phoneUrl || phoneUrl;
       hostBlocked = r.hostBlocked || null;
-      shareError = r.ok ? null : (r.shareError || t('폰 공유를 켜지 못했어요'));
+      shareError = r.ok ? null : (r.shareError || t('원격 접속 주소를 만들지 못했어요'));
       state = 'running';
     } catch (e) {
       if (!alive()) return;
-      shareError = e.message || t('폰 공유를 켜지 못했어요');
+      shareError = e.message || t('원격 접속 주소를 만들지 못했어요');
       state = 'running';
     } finally {
       busyAction = false;
@@ -4073,7 +4083,7 @@ function openAddServerSheet(opts = '', onDone) {
   const needProjectPick = !defaultCwd;
   sheet({
     title: t('개발 서버 띄우기'),
-    body: `<p class="small muted">${t('실행 명령을 몰라도 괜찮아요. AI가 프로젝트 구조를 확인해서 실행 버튼을 만들어주고, 누르면 바로 폰에서 열 수 있어요.')}</p>
+    body: `<p class="small muted">${t('실행 명령을 몰라도 괜찮아요. AI가 프로젝트 구조를 확인해서 실행 버튼을 만들어주고, 누르면 바로 열어볼 수 있어요.')}</p>
       ${needProjectPick ? `<label class="fld"><span>${t('프로젝트')}</span><select data-sproj><option value="">${t('불러오는 중…')}</option></select></label><div class="small muted" data-sproj-msg hidden style="margin:-4px 0 8px"></div>` : ''}
       <div class="srv-ai-box">
         <button type="button" class="btn primary block" data-sai${needProjectPick ? ' disabled' : ''}>🤖 ${t('AI에게 실행 요청 작성')}</button>
@@ -4211,6 +4221,9 @@ function bindServers(el, reload) {
     try { await api(`/api/ports/${b.dataset.unshare}/unshare`, { method: 'POST' }); toast(t('공유를 껐어요')); reload(); }
     catch (e) { toast(e.message, true); b.disabled = false; }
   }));
+  $$('[data-srv-fix-host]', el).forEach((b) => (b.onclick = () => {
+    openPrefilledNewSession(b.dataset.srvCwd || '~', buildHostAllowPrompt(b.dataset.srvFixHost));
+  }));
 }
 
 // ---------------------------------------------------------------- LINKED SERVICES (dashboards)
@@ -4331,8 +4344,8 @@ async function viewPorts() {
     // Browsing Baton on this PC: the server is one click away on localhost.
     const openHere = web && ON_THIS_PC ? `<a class="btn sm${p.phoneUrl ? '' : ' primary'}" href="http://localhost:${p.port}" target="_blank" rel="noopener">${t('열기')} ↗</a>` : '';
     const reach = openHere + (p.phoneUrl
-      ? `<a class="btn sm primary" href="${esc(p.phoneUrl)}" target="_blank" rel="noopener">${t('폰에서 열기 ↗')}</a>`
-      : web ? `<button class="btn sm" data-share="${p.port}">${t('폰에서 열 수 있게')}</button>` : '');
+      ? `<a class="btn sm primary" href="${esc(p.phoneUrl)}" target="_blank" rel="noopener">${ON_THIS_PC ? t('원격 열기 ↗') : `${t('열기')} ↗`}</a>`
+      : web ? `<button class="btn sm" data-share="${p.port}">${t('원격 접속 열기')}</button>` : '');
     const unshare = p.tailnetServe?.length && ![443, 8443].includes(p.tailnetServe[0].port) && !p.baton ? `<button class="btn sm ghost" data-unshare="${p.tailnetServe[0].port}">${t('공유 끄기')}</button>` : '';
     return `<div class="card port-card ${p.baton ? 'baton' : ''}">
       <div class="ph"><span class="pnum">:${p.port}</span><div class="pt"><b>${esc(title || p.name || t('알 수 없음'))}</b><span>${esc(p.name || '')}${p.startedAt ? ` · ${t('{when}부터 실행 중', { when: ago(p.startedAt) })}` : ''}</span></div></div>
@@ -4347,7 +4360,7 @@ async function viewPorts() {
   let q = sessionStorage.getItem('pq') || '';
   const hit = (p) => matchQ(q, `:${p.port}`, p.page?.title, p.name, p.cwd, p.project && projectName(p.project), p.project, p.cmd, p.agent?.title, p.agent && TOOL[p.agent.tool]?.name, p.addrs?.join(' '));
   v.innerHTML = `${searchBox('pq', q, t('포트·이름·폴더·명령 검색'))}<div id="plist"></div>
-    <p class="small muted" style="text-align:center;line-height:1.6">${t('「폰에서 열 수 있게」는 Tailscale로 내 기기에만 공유해요 (인터넷 공개 아님)')}<br>${t('Vite 같은 개발 서버는 외부 주소를 막을 수 있어요 →')} <code>server.allowedHosts</code> ${t('설정 필요')}</p>`;
+    <p class="small muted" style="text-align:center;line-height:1.6">${t('「원격 접속 열기」는 Tailscale로 내 기기에만 공유해요 (인터넷 공개 아님)')}<br>${t('Vite 같은 개발 서버는 외부 주소를 막을 수 있어요 →')} <code>server.allowedHosts</code> ${t('설정 필요')}</p>`;
   const bind = (el) => {
     $$('[data-share]', el).forEach((b) => (b.onclick = async () => {
       b.disabled = true;

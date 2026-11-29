@@ -204,6 +204,9 @@ export async function listServers({ project } = {}) {
   const dupes = new Map();
   for (const s of out) dupes.set(s.port, (dupes.get(s.port) || 0) + 1);
   for (const s of out) s.portShared = dupes.get(s.port) > 1;
+  await Promise.all(out.map(async (s) => {
+    s.hostBlocked = s.running && s.web && s.phoneUrl ? await hostBlockedForUrl(s.port, s.phoneUrl) : null;
+  }));
   out.sort((a, b) => Number(b.running) - Number(a.running) || Number(b.saved) - Number(a.saved) || Number(b.enabled) - Number(a.enabled) || a.port - b.port);
   return out;
 }
@@ -452,6 +455,9 @@ export async function serverStatus(id) {
 
   if (live) {
     if (s.startingAt) patch(s.id, (x) => { x.startingAt = null; x.lastError = null; });
+    const phoneUrl = live.phoneUrl || null;
+    const web = live.page?.kind !== 'tcp';
+    const hostBlocked = web && phoneUrl ? await hostBlockedForUrl(live.port, phoneUrl) : null;
     return {
       state: 'running',
       id: s.id,
@@ -462,9 +468,10 @@ export async function serverStatus(id) {
       label: prettyCmd(s.cmd),
       enabled: Boolean(s.enabled),
       running: true,
-      web: live.page?.kind !== 'tcp',
+      web,
       local: Boolean(live.local),
-      phoneUrl: live.phoneUrl || null,
+      phoneUrl,
+      hostBlocked,
       tailnetServe: live.tailnetServe || [],
       host: host || null,
       title: live.page?.title || s.title || null,
@@ -510,10 +517,14 @@ export async function serverStatus(id) {
   };
 }
 
-/** Check if localhost:<port> blocks the Tailscale hostname (e.g. Vite allowedHosts 403). Uses node:http because fetch forbids overriding Host. */
-export async function probeHostBlocked(port, tsHost) {
+const hostBlockCache = new Map(); // "port|host" -> { at, blocked }
+/** Check if localhost:<port> blocks a remote hostname (e.g. Vite allowedHosts 403). Uses node:http because fetch forbids overriding Host. */
+export async function probeHostBlocked(port, tsHost, { fresh = false } = {}) {
   if (!port || !tsHost) return false;
-  return new Promise((resolve) => {
+  const key = `${port}|${tsHost}`;
+  const cached = hostBlockCache.get(key);
+  if (!fresh && cached && Date.now() - cached.at < 15_000) return cached.blocked;
+  const blocked = await new Promise((resolve) => {
     const req = http.request({
       host: '127.0.0.1',
       port: Number(port),
@@ -533,6 +544,17 @@ export async function probeHostBlocked(port, tsHost) {
     req.on('error', () => resolve(false));
     req.end();
   });
+  hostBlockCache.set(key, { at: Date.now(), blocked });
+  return blocked;
+}
+
+async function hostBlockedForUrl(port, url, opts) {
+  if (!port || !url) return null;
+  try {
+    const h = new URL(url).hostname;
+    if (!h || h === 'localhost' || h === '127.0.0.1' || h === '::1') return null;
+    return (await probeHostBlocked(port, h, opts)) ? h : null;
+  } catch { return null; }
 }
 
 /** Ensure tailnet-only phone sharing is active for a running server and verify host acceptance. */
@@ -547,20 +569,14 @@ export async function prepareServerPhone(id) {
       const r = await shareToPhone(st.port);
       phoneUrl = r.url;
     } catch (e) {
-      shareError = e.message || tr('폰 공유를 켜지 못했어요');
+      shareError = e.message || tr('원격 접속 주소를 만들지 못했어요');
       return { ok: false, shareError, server: st };
     }
   }
   const refreshed = (await serverStatus(id)) || st;
   phoneUrl = refreshed.phoneUrl || phoneUrl;
-  let hostBlocked = null;
-  if (phoneUrl) {
-    try {
-      const h = new URL(phoneUrl).hostname;
-      if (h && await probeHostBlocked(refreshed.port, h)) hostBlocked = h;
-    } catch { /* ignore */ }
-  }
-  return { ok: Boolean(phoneUrl), phoneUrl, hostBlocked, shareError: phoneUrl ? null : tr('Tailscale 주소를 찾을 수 없어요'), server: refreshed };
+  const hostBlocked = phoneUrl ? await hostBlockedForUrl(refreshed.port, phoneUrl, { fresh: true }) : null;
+  return { ok: Boolean(phoneUrl), phoneUrl, hostBlocked, shareError: phoneUrl ? null : tr('원격 접속 주소를 찾을 수 없어요'), server: refreshed };
 }
 
 // ---------------------------------------------------------------- keep enabled servers up
