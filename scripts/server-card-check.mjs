@@ -123,7 +123,8 @@ try {
   const actualPort = probeFree.address().port;
   await new Promise((resolve) => probeFree.close(resolve));
   const proposedPort = actualPort === 49212 ? 49213 : 49212;
-  await fs.writeFile(path.join(proj, 'mini-srv.cjs'), `
+  const miniPath = path.join(await fs.realpath(proj), 'mini-srv.cjs');
+  await fs.writeFile(miniPath, `
     const http = require('http');
     http.createServer((req, res) => { res.writeHead(200, {'content-type':'text/html'}); res.end('<title>Mini</title>'); })
       .listen(${actualPort}, '127.0.0.1', () => console.log('READY_ON_${actualPort}'));
@@ -132,7 +133,7 @@ try {
     sessionCwd: proj,
     projectRoot: proj,
     cwd: '.',
-    cmd: `"${process.execPath}" mini-srv.cjs`,
+    cmd: `"${process.execPath}" "${miniPath}"`,
     port: proposedPort,
     enableOnBoot: false,
   });

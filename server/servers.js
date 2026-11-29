@@ -344,6 +344,8 @@ export async function serverLogs(id) {
 // ---------------------------------------------------------------- chat proposal cards (#134)
 const expandHome = (p) => String(p || '').trim().replace(/^~(?=$|[\\/])/, HOME);
 
+const realpathNative = (p) => (fs.realpathSync.native ? fs.realpathSync.native(p) : fs.realpathSync(p));
+
 /** Resolve a proposed cwd inside the project boundary (prevents path/symlink escape). */
 export function resolveProposalCwd(rawCwd, { sessionCwd, projectRoot: projRoot } = {}) {
   const base = expandHome(sessionCwd || projRoot || '');
@@ -353,8 +355,8 @@ export function resolveProposalCwd(rawCwd, { sessionCwd, projectRoot: projRoot }
   if (raw.includes('\0') || /[\r\n]/.test(raw)) throw new Error(tr('올바르지 않은 폴더 경로예요'));
   const resolved = raw.startsWith('~') ? expandHome(raw) : path.resolve(base, raw || '.');
   if (!fs.existsSync(resolved)) throw new Error(tr('폴더가 없어요: {dir}', { dir: shortHome(resolved) }));
-  const boundReal = fs.realpathSync(boundary);
-  const resReal = fs.realpathSync(resolved);
+  const boundReal = realpathNative(boundary);
+  const resReal = realpathNative(resolved);
   const rel = path.relative(boundReal, resReal);
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error(tr('프로젝트 폴더 밖에서는 실행할 수 없어요'));
@@ -445,8 +447,9 @@ export async function serverStatus(id) {
   // Detect actual port if framework moved to a fallback port (e.g. Vite 5173 -> 5174).
   if (!live) {
     const uName = `${unitName(s.id)}.service`;
+    const sameDir = (d) => d && (IS_WIN ? d.toLowerCase() === s.cwd.toLowerCase() : d === s.cwd);
     live = ports.find((p) => p.unit === uName && p.page && p.page.kind !== 'tcp')
-      || ports.find((p) => p.mine && !isBaton(p) && p.dir === s.cwd && p.page && p.page.kind !== 'tcp'
+      || ports.find((p) => p.mine && !isBaton(p) && sameDir(p.dir) && p.page && p.page.kind !== 'tcp'
         && s.startingAt && (!p.startedAt || p.startedAt >= s.startingAt - 4000));
     if (live && live.port !== s.port) {
       patch(s.id, (x) => { x.port = live.port; x.startingAt = null; x.lastError = null; });
