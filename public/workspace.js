@@ -329,7 +329,7 @@ export function createDesktopWorkspace(deps) {
 
     if (pane.kind === 'new') {
       pane.ctrl = mountNewChatPane(el, {
-        tool: pane.tool, cwd: pane.cwd, from: pane.from, attach: pane.attach, label: pane.label,
+        tool: pane.tool, cwd: pane.cwd, from: pane.from, attach: pane.attach, label: pane.label, prefillId: pane.prefillId, prompt: pane.prompt,
         ...callbacks,
       });
     } else {
@@ -365,7 +365,7 @@ export function createDesktopWorkspace(deps) {
   function replacePane(pane, spec) {
     try { pane.ctrl?.destroy?.(); } catch { /* ignore */ }
     pane.el.innerHTML = '';
-    Object.assign(pane, { kind: spec.kind, tool: spec.tool, id: spec.id, cwd: spec.cwd, from: spec.from, attach: spec.attach, label: spec.label });
+    Object.assign(pane, { kind: spec.kind, tool: spec.tool, id: spec.id, cwd: spec.cwd, from: spec.from, attach: spec.attach, label: spec.label, prefillId: spec.prefillId, prompt: spec.prompt });
     const callbacks = {
       isPrimary: panes[0]?.uid === pane.uid,
       splitMode: panes.length > 1,
@@ -389,7 +389,7 @@ export function createDesktopWorkspace(deps) {
       onPromotedToChat: (tool, sid) => replacePane(pane, { kind: 'chat', tool, id: sid }),
     };
     pane.ctrl = pane.kind === 'new'
-      ? mountNewChatPane(pane.el, { tool: pane.tool, cwd: pane.cwd, from: pane.from, attach: pane.attach, label: pane.label, ...callbacks })
+      ? mountNewChatPane(pane.el, { tool: pane.tool, cwd: pane.cwd, from: pane.from, attach: pane.attach, label: pane.label, prefillId: pane.prefillId, prompt: pane.prompt, ...callbacks })
       : mountChatPane(pane.el, { tool: pane.tool, id: pane.id, ...callbacks });
     focusPane(pane.uid);
   }

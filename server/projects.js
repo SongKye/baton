@@ -101,30 +101,252 @@ export function groupProjects(sessions, metaMap) {
 }
 
 const gitCache = new Map();
-export async function gitInfo(root) {
+const MAX_DIFF_CHARS = 120_000;
+
+function parseNumstatZ(stdout) {
+  const map = new Map();
+  if (!stdout) return map;
+  const parts = stdout.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const token = parts[i];
+    if (!token) continue;
+    const tab1 = token.indexOf('\t');
+    if (tab1 < 0) continue;
+    const tab2 = token.indexOf('\t', tab1 + 1);
+    if (tab2 < 0) continue;
+    const addRaw = token.slice(0, tab1);
+    const delRaw = token.slice(tab1 + 1, tab2);
+    let filePath = token.slice(tab2 + 1);
+    if (!filePath && i + 2 < parts.length) {
+      // Rename/copy entry in -z mode: "<add>\t<del>\t\0<old>\0<new>\0"
+      i += 2;
+      filePath = parts[i];
+    }
+    if (!filePath) continue;
+    const binary = addRaw === '-' || delRaw === '-';
+    const prev = map.get(filePath) || { additions: 0, deletions: 0, binary: false };
+    map.set(filePath, {
+      additions: prev.additions + (binary ? 0 : Number(addRaw) || 0),
+      deletions: prev.deletions + (binary ? 0 : Number(delRaw) || 0),
+      binary: prev.binary || binary,
+    });
+  }
+  return map;
+}
+
+function parsePorcelainZ(stdout, statMap) {
+  const files = [];
+  if (!stdout) return files;
+  const parts = stdout.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (!entry || entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    const x = xy[0];
+    const y = xy[1];
+    const filePath = entry.slice(3);
+    let origPath = null;
+    if ((x === 'R' || x === 'C' || y === 'R' || y === 'C') && i + 1 < parts.length) {
+      origPath = parts[++i] || null;
+    }
+    const untracked = xy === '??';
+    let status = 'modified';
+    let code = 'M';
+    if (untracked) { status = 'untracked'; code = '?'; }
+    else if (x === 'U' || y === 'U' || xy === 'DD' || xy === 'AA') { status = 'conflict'; code = 'U'; }
+    else if (x === 'R' || y === 'R') { status = 'renamed'; code = 'R'; }
+    else if (x === 'C' || y === 'C') { status = 'copied'; code = 'C'; }
+    else if (x === 'D' || y === 'D') { status = 'deleted'; code = 'D'; }
+    else if (x === 'A') { status = 'added'; code = 'A'; }
+    const st = statMap.get(filePath);
+    files.push({
+      path: filePath,
+      origPath,
+      xy,
+      status,
+      code,
+      staged: x !== ' ' && x !== '?',
+      unstaged: y !== ' ' && y !== '?',
+      untracked,
+      additions: st ? st.additions : 0,
+      deletions: st ? st.deletions : 0,
+      binary: Boolean(st?.binary),
+    });
+  }
+  return files;
+}
+
+async function gitTopLevel(root) {
+  if (!root) return null;
+  try {
+    const { stdout } = await run('git', ['rev-parse', '--show-toplevel'], { cwd: root, timeout: 4000, maxBuffer: 1 << 20 });
+    return stdout.trim() || null;
+  } catch { return null; }
+}
+
+function safeRepoPath(top, relPath) {
+  if (typeof relPath !== 'string' || !relPath.trim() || relPath.includes('\0')) return null;
+  const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const abs = path.resolve(top, clean);
+  const rel = path.relative(top, abs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return { abs, rel: rel.replace(/\\/g, '/') };
+}
+
+function clipDiff(text) {
+  if (!text) return { diff: '', truncated: false };
+  if (text.length <= MAX_DIFF_CHARS) return { diff: text, truncated: false };
+  return { diff: text.slice(0, MAX_DIFF_CHARS), truncated: true };
+}
+
+export async function gitInfo(root, { fresh = false } = {}) {
   if (!root) return null;
   const c = gitCache.get(root);
-  if (c && Date.now() - c.at < 60_000) return c.value;
+  if (!fresh && c && Date.now() - c.at < 10_000) return c.value;
   let value = null;
   try {
-    const opts = { cwd: root, timeout: 4000, maxBuffer: 1 << 20 };
+    const opts = { cwd: root, timeout: 4000, maxBuffer: 4 << 20 };
     const [{ stdout: inside }] = await Promise.all([run('git', ['rev-parse', '--is-inside-work-tree'], opts)]);
     if (inside.trim() === 'true') {
-      const [log, status, branch] = await Promise.all([
-        run('git', ['log', '-12', '--date=unix', '--format=%h%x09%ad%x09%s'], opts).catch(() => ({ stdout: '' })),
-        run('git', ['status', '--porcelain'], opts).catch(() => ({ stdout: '' })),
+      const [log, status, branch, upstreamRes, countsRes, numUnstaged, numStaged] = await Promise.all([
+        run('git', ['log', '-15', '--date=unix', '--format=%h%x09%ad%x09%s'], opts).catch(() => ({ stdout: '' })),
+        run('git', ['status', '--porcelain=v1', '-z'], opts).catch(() => ({ stdout: '' })),
         run('git', ['branch', '--show-current'], opts).catch(() => ({ stdout: '' })),
+        run('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], opts).catch(() => ({ stdout: '' })),
+        run('git', ['rev-list', '--left-right', '--count', '@{u}...HEAD'], opts).catch(() => ({ stdout: '' })),
+        run('git', ['diff', '--numstat', '-z'], opts).catch(() => ({ stdout: '' })),
+        run('git', ['diff', '--cached', '--numstat', '-z'], opts).catch(() => ({ stdout: '' })),
       ]);
       const commits = log.stdout.trim().split('\n').filter(Boolean).map((l) => {
         const [hash, ts, ...rest] = l.split('\t');
         return { hash, ts: Number(ts) * 1000, subject: rest.join('\t') };
       });
-      const changed = status.stdout.split('\n').filter(Boolean);
-      value = { branch: branch.stdout.trim(), commits, dirty: changed.length, changed: changed.slice(0, 30) };
+      const statMap = parseNumstatZ(numUnstaged.stdout);
+      for (const [k, v] of parseNumstatZ(numStaged.stdout)) {
+        const prev = statMap.get(k) || { additions: 0, deletions: 0, binary: false };
+        statMap.set(k, { additions: prev.additions + v.additions, deletions: prev.deletions + v.deletions, binary: prev.binary || v.binary });
+      }
+      const files = parsePorcelainZ(status.stdout, statMap);
+      const changed = files.slice(0, 30).map((f) => `${f.xy} ${f.path}`);
+      const upstream = upstreamRes.stdout.trim() || null;
+      let behind = 0, ahead = 0;
+      const cm = countsRes.stdout.trim().match(/^(\d+)\s+(\d+)$/);
+      if (cm) { behind = Number(cm[1]); ahead = Number(cm[2]); }
+      value = {
+        branch: branch.stdout.trim(),
+        upstream,
+        ahead,
+        behind,
+        commits,
+        dirty: files.length,
+        changed,
+        files: files.slice(0, 80),
+      };
     }
   } catch { value = null; }
   gitCache.set(root, { at: Date.now(), value });
   return value;
+}
+
+function isInsideRealDir(topReal, targetAbs) {
+  let targetReal;
+  try { targetReal = fs.realpathSync(targetAbs); } catch { return false; }
+  const rel = path.relative(topReal, targetReal);
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function isOnlyBinaryDiff(stdout) {
+  return !/^@@ /m.test(stdout) && /^Binary files .* differ$/m.test(stdout);
+}
+
+/** Working-tree diff (staged + unstaged against HEAD, or a single file including untracked preview). */
+export async function gitWorkingDiff(root, filePath = null) {
+  const top = await gitTopLevel(root);
+  if (!top) throw new Error(tr('Git 저장소가 아니에요'));
+  const opts = { cwd: top, timeout: 8000, maxBuffer: 8 << 20 };
+  const hasHead = await run('git', ['rev-parse', '--verify', 'HEAD'], opts).then(() => true).catch(() => false);
+
+  if (filePath) {
+    const safe = safeRepoPath(top, filePath);
+    if (!safe) throw new Error(tr('올바르지 않은 파일 경로예요'));
+    const st = await run('git', ['status', '--porcelain=v1', '-z', '--', safe.rel], opts).catch(() => ({ stdout: '' }));
+    const parsed = parsePorcelainZ(st.stdout, new Map());
+    const entry = parsed[0] || null;
+    if (entry?.untracked) {
+      let stat;
+      try { stat = fs.lstatSync(safe.abs); } catch { return { file: safe.rel, untracked: true, binary: false, diff: '', truncated: false }; }
+      if (stat.isSymbolicLink()) {
+        let target = '';
+        try { target = fs.readlinkSync(safe.abs); } catch { /* ignore */ }
+        const diff = `new file mode 120000\n+++ b/${safe.rel}\n@@ -0,0 +1 @@\n+${target}`;
+        return { file: safe.rel, untracked: true, symlink: true, binary: false, diff, truncated: false };
+      }
+      let topReal = top;
+      try { topReal = fs.realpathSync(top); } catch { /* fallback */ }
+      if (!isInsideRealDir(topReal, safe.abs)) throw new Error(tr('올바르지 않은 파일 경로예요'));
+      if (stat.isDirectory()) {
+        let names = [];
+        try { names = fs.readdirSync(safe.abs).slice(0, 50); } catch { /* ignore */ }
+        const body = names.map((n) => `+${safe.rel.replace(/\/$/, '')}/${n}`).join('\n');
+        return { file: safe.rel, untracked: true, binary: false, diff: body ? `+++ b/${safe.rel}\n@@ -0,0 +1,${names.length} @@\n${body}` : '', truncated: false };
+      }
+      if (!stat.isFile()) return { file: safe.rel, untracked: true, binary: false, diff: '', truncated: false };
+      const fd = fs.openSync(safe.abs, 'r');
+      const cap = Math.min(stat.size, 65536);
+      const buf = Buffer.alloc(cap);
+      try { fs.readSync(fd, buf, 0, cap, 0); } finally { fs.closeSync(fd); }
+      if (buf.includes(0)) return { file: safe.rel, untracked: true, binary: true, diff: '', truncated: false };
+      const text = buf.toString('utf8');
+      const lines = text.split('\n');
+      const diff = `+++ b/${safe.rel}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`;
+      return { file: safe.rel, untracked: true, binary: false, ...clipDiff(diff), truncated: stat.size > cap || diff.length > MAX_DIFF_CHARS };
+    }
+    const args = hasHead
+      ? ['diff', 'HEAD', '--no-color', '--', safe.rel]
+      : ['diff', '--cached', '--no-color', '--', safe.rel];
+    const { stdout } = await run('git', args, opts).catch(() => ({ stdout: '' }));
+    return { file: safe.rel, untracked: false, binary: isOnlyBinaryDiff(stdout), ...clipDiff(stdout) };
+  }
+
+  const args = hasHead ? ['diff', 'HEAD', '--no-color'] : ['diff', '--cached', '--no-color'];
+  const { stdout } = await run('git', args, opts).catch(() => ({ stdout: '' }));
+  return { file: null, untracked: false, binary: isOnlyBinaryDiff(stdout), ...clipDiff(stdout) };
+}
+
+/** Commit details: metadata, changed file list with line stats, and patch (whole commit or single file). */
+export async function gitCommitDiff(root, hash, filePath = null) {
+  const top = await gitTopLevel(root);
+  if (!top) throw new Error(tr('Git 저장소가 아니에요'));
+  const cleanHash = String(hash || '').trim();
+  if (!/^[0-9a-f]{4,40}$/i.test(cleanHash)) throw new Error(tr('올바르지 않은 커밋 해시예요'));
+  const opts = { cwd: top, timeout: 8000, maxBuffer: 8 << 20 };
+  let safe = null;
+  if (filePath) {
+    safe = safeRepoPath(top, filePath);
+    if (!safe) throw new Error(tr('올바르지 않은 파일 경로예요'));
+  }
+  const patchArgs = ['show', '-m', '--first-parent', '--format=', '--patch', '--no-color', cleanHash];
+  if (safe) patchArgs.push('--', safe.rel);
+  const [metaRes, numRes, patchRes] = await Promise.all([
+    run('git', ['show', '--no-patch', '--format=%H%x00%h%x00%an%x00%at%x00%s%x00%b', cleanHash], opts),
+    run('git', ['show', '-m', '--first-parent', '--format=', '--numstat', '-z', cleanHash], opts).catch(() => ({ stdout: '' })),
+    run('git', patchArgs, opts).catch(() => ({ stdout: '' })),
+  ]);
+  const [fullHash, shortHash, author, tsRaw, subject, ...bodyRest] = metaRes.stdout.split('\0');
+  const files = [...parseNumstatZ(numRes.stdout).entries()].map(([p, s]) => ({ path: p, ...s }));
+  const binary = isOnlyBinaryDiff(patchRes.stdout);
+  return {
+    hash: shortHash || cleanHash,
+    fullHash: fullHash || cleanHash,
+    author: author || '',
+    ts: Number(tsRaw) ? Number(tsRaw) * 1000 : null,
+    subject: subject || '',
+    body: bodyRest.join('\0').trim(),
+    file: safe ? safe.rel : null,
+    files,
+    binary,
+    ...clipDiff(patchRes.stdout),
+  };
 }
 
 /** Readme / todo hints for a project. */
