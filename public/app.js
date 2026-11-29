@@ -3134,7 +3134,8 @@ function mountNewChatPane(root, opts = {}) {
   let comp = null;
   let tool = opts.tool || store.get('newtool', INSTALLED()[0] || 'claude');
   if (!INSTALLED().includes(tool)) tool = INSTALLED()[0] || 'claude';
-  let cwd = opts.cwd || G.state?.settings?.defaultCwd || store.get('newcwd', G.state?.defaultCwd || '~');
+  const prefillCwdKey = opts.prefillId ? `baton.prefill.cwd.${opts.prefillId}` : null;
+  let cwd = (prefillCwdKey && sessionStorage.getItem(prefillCwdKey)) || opts.cwd || G.state?.settings?.defaultCwd || store.get('newcwd', G.state?.defaultCwd || '~');
   let meta = {
     splitMode: Boolean(opts.splitMode),
     maximized: Boolean(opts.maximized),
@@ -3172,6 +3173,19 @@ function mountNewChatPane(root, opts = {}) {
     const selected = await folderPicker(cwd);
     if (!selected || destroyed) return;
     cwd = selected;
+    if (prefillCwdKey) {
+      sessionStorage.setItem(prefillCwdKey, cwd);
+      const m = location.hash.match(/^#\/new\?(.*)$/);
+      if (m) {
+        const sp = new URLSearchParams(m[1]);
+        if (sp.get('prefill') === opts.prefillId) {
+          sp.set('cwd', cwd);
+          const h = `#/new?${sp.toString()}`;
+          G.skipHash = h;
+          history.replaceState(history.state, '', h);
+        }
+      }
+    }
     store.set('newcwd', cwd); keepDraft(); render2();
   };
   const send = async (text, prefs, imgs) => {
@@ -3185,6 +3199,7 @@ function mountNewChatPane(root, opts = {}) {
         ({ run } = await api('/api/run', { body: { ...body, mkdir: true } }));
       } else { toast(e.message, true); return false; }
     }
+    if (prefillCwdKey) sessionStorage.removeItem(prefillCwdKey);
     showLive(run, text, imgs);
     return true;
   };
@@ -3637,6 +3652,11 @@ function serverState(s) {
 }
 function serverRow(s, { showProject = true } = {}) {
   const st = serverState(s);
+  const shareBadge = s.running && s.tailnetServe?.length
+    ? (s.tailnetServe.some((x) => x.funnel)
+        ? `<span class="flag warn">${t('⚠️ 인터넷 공개(Funnel)')}</span>`
+        : `<span class="flag">${t('테일넷 공유 중')}</span>`)
+    : '';
   const unshare = s.running && s.tailnetServe?.length && ![443, 8443].includes(s.tailnetServe[0].port)
     ? `<button type="button" class="btn sm ghost" data-unshare="${s.tailnetServe[0].port}">${t('공유 끄기')}</button>`
     : '';
@@ -3654,7 +3674,7 @@ function serverRow(s, { showProject = true } = {}) {
   return `<div class="srv ${st.cls}">
     <span class="srv-dot ${st.cls}" aria-hidden="true"></span>
     <div class="body">
-      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag" title="${t('예전 버전이 자동으로 등록한 서버예요. 계속 쓰려면 켜기, 아니면 삭제하세요')}">${t('예전 자동 등록')}</span>` : ''}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
+      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag" title="${t('예전 버전이 자동으로 등록한 서버예요. 계속 쓰려면 켜기, 아니면 삭제하세요')}">${t('예전 자동 등록')}</span>` : ''}${shareBadge}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
       <div class="m"><span class="st ${st.cls}">${esc(st.text)}</span> · ${esc(s.cwd)}</div>
       <div class="m"><code>${esc(s.label || s.cmd)}</code></div>
       ${s.agent ? `<div class="m"><a href="#/s/${s.agent.tool}/${encodeURIComponent(s.agent.id)}"><span class="tool-badge ${s.agent.tool}">${TOOL[s.agent.tool]?.name || s.agent.tool}</span> ${t('「{title}」 세션이 띄움', { title: esc(s.agent.title || '') })}</a></div>` : ''}
