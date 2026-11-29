@@ -281,6 +281,46 @@ try {
   assert.equal(effectiveServer('opencode', ocv2, 'fake')?.file, path.join(ocv2, 'opencode.json'), 'V2 servers are read');
   assert.equal(effectiveServer('opencode', ocv2, 'timeout'), null, 'mcp.timeout is not a server');
 
+  // ---- enhanced paste parser: flags after executable, JSON fragments, standalone commands/URLs, multi-server
+  q = mpaste.quickParse('claude mcp add playwright npx -y @playwright/mcp@latest --headless');
+  assert.deepEqual([q.form.name, q.form.target], ['playwright', 'npx -y @playwright/mcp@latest --headless'], 'flags after executable are preserved');
+  q = mpaste.quickParse('"context7": { "url": "https://mcp.context7.com/mcp" },');
+  assert.deepEqual([q.form.name, q.form.transport, q.form.target], ['context7', 'http', 'https://mcp.context7.com/mcp'], 'bare JSON property fragment');
+  q = mpaste.quickParse('npx -y @modelcontextprotocol/server-filesystem ~/workspace');
+  assert.deepEqual([q.form.name, q.form.transport, q.form.target], ['filesystem', 'stdio', 'npx -y @modelcontextprotocol/server-filesystem ~/workspace'], 'standalone npx command');
+  q = mpaste.quickParse('https://mcp.context7.com/mcp');
+  assert.deepEqual([q.form.name, q.form.transport, q.form.target], ['context7', 'http', 'https://mcp.context7.com/mcp'], 'standalone HTTP URL');
+  q = mpaste.quickParse('https://legacy.example.com/sse');
+  assert.equal(q.form.transport, 'sse', 'standalone SSE URL');
+  const multi = mpaste.quickParseAll('{"mcpServers":{"one":{"command":"npx","args":["-y","a"]},"two":{"url":"https://b.dev/mcp"}}}');
+  assert.deepEqual(multi.servers.map((x) => x.form.name), ['one', 'two'], 'quickParseAll returns every server');
+
+  // ---- edit existing MCP server: mcpSource masks secrets, probeDraft & updateMcp preserve kept secrets and support rename
+  res = await mi.writeServer('editable', { transport: 'stdio', command: process.execPath, args: [fake], env: { FAKE_TOKEN: 'good-secret-123', MODE: 'fast' } }, ['codex'], mi.parseWhere({ scope: 'global' }));
+  assert(res[0].ok);
+  invalidateMcp();
+  const { mcpReport } = await import('../server/mcp.js');
+  const repBefore = await mcpReport();
+  const editItem = repBefore.servers.find((x) => x.tool === 'codex' && x.name === 'editable');
+  assert(editItem, 'editable server in report');
+  const src = await mi.mcpSource(editItem.id);
+  assert(src, 'mcpSource returns editable metadata');
+  assert(!JSON.stringify(src).includes('good-secret-123'), 'mcpSource never leaks secret value');
+  assert(src.secretKeys.includes('FAKE_TOKEN') && src.form.pairs.includes('FAKE_TOKEN=•••') && src.form.pairs.includes('MODE=fast'), JSON.stringify(src));
+  const probed = await mc.probeDraft({ form: src.form, editId: editItem.id, keepKeys: src.secretKeys, scope: 'global' });
+  assert.equal(probed.status, 'ok', `probeDraft with kept secret succeeds: ${JSON.stringify(probed)}`);
+  assert(!JSON.stringify(probed).includes('good-secret-123'), 'probeDraft scrubs kept secret');
+  const upd = await mi.updateMcp(editItem.id, { form: { ...src.form, name: 'editable-v2', pairs: 'FAKE_TOKEN=•••\nMODE=safe' }, keepKeys: src.secretKeys });
+  assert.equal(upd.name, 'editable-v2');
+  const codexToml = read(J('.codex/config.toml'));
+  assert(!codexToml.includes('[mcp_servers.editable]'), 'old name removed on rename');
+  assert(codexToml.includes('[mcp_servers.editable-v2]') && codexToml.includes('good-secret-123') && codexToml.includes('safe'), 'renamed entry keeps secret and applies edits');
+
+  // ---- Claude Code plugin usage matching avoids ghost "unlisted" duplicates
+  const { matchesUsageServer } = await import('../server/mcp.js');
+  assert(matchesUsageServer({ name: 'computer-use-linux', scope: 'plugin', plugin: 'computer-use-linux@marketplace' }, 'plugin_computer-use-linux_computer-use-linux'));
+  assert(!matchesUsageServer({ name: 'other', scope: 'plugin', plugin: 'foo@bar' }, 'plugin_computer-use-linux_computer-use-linux'));
+
   console.log('mcp-install checks passed');
 } finally {
   srv.close();

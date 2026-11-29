@@ -104,32 +104,51 @@ function probeStdio(spec, { cwd, timeoutMs, secrets }) {
     child.stdin.on('error', () => {});
     child.stderr.on('data', (c) => { errLog = (errLog + c).slice(-8000); });
     let cursor = null, pages = 0;
+    const handleMsg = (raw) => {
+      let m;
+      try { m = JSON.parse(raw); } catch { return; }
+      if (m.id === 1) {
+        if (m.error) return finish({ status: 'fail', error: m.error.message || JSON.stringify(m.error) });
+        server = info(m.result?.serverInfo);
+        instructions = String(m.result?.instructions || '').slice(0, 400);
+        stage = 'tools';
+        send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+        send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+      } else if (typeof m.id === 'number' && m.id >= 2) {
+        if (m.error) return finish({ status: 'ok', note: m.error.message }); // connected; tools/list unsupported
+        for (const x of m.result?.tools || []) tools.push(x.name);
+        cursor = m.result?.nextCursor;
+        if (cursor && ++pages < 5) send({ jsonrpc: '2.0', id: m.id + 1, method: 'tools/list', params: { cursor } });
+        else return finish({ status: 'ok' });
+      } else if (m.method && m.id != null) {
+        // a request from the server (roots/list, ping…): answer politely so it doesn't stall
+        send({ jsonrpc: '2.0', id: m.id, result: m.method === 'roots/list' ? { roots: [] } : {} });
+      }
+    };
     child.stdout.on('data', (c) => {
       buf += c;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
+      for (;;) {
+        const trimmed = buf.trimStart();
+        if (/^content-length:/i.test(trimmed)) {
+          const hdrEnd = buf.indexOf('\r\n\r\n');
+          if (hdrEnd < 0) break;
+          const m = buf.slice(0, hdrEnd).match(/content-length:\s*(\d+)/i);
+          if (!m) { buf = buf.slice(hdrEnd + 4); continue; }
+          const len = Number(m[1]);
+          const rest = buf.slice(hdrEnd + 4);
+          if (Buffer.byteLength(rest, 'utf8') < len) break;
+          const bytes = Buffer.from(rest, 'utf8');
+          const body = bytes.subarray(0, len).toString('utf8');
+          buf = bytes.subarray(len).toString('utf8');
+          handleMsg(body);
+          continue;
+        }
+        const i = buf.indexOf('\n');
+        if (i < 0) break;
         const line = buf.slice(0, i).trim();
         buf = buf.slice(i + 1);
         if (!line.startsWith('{')) { if (line) errLog = (errLog + line + '\n').slice(-8000); continue; } // a server that logs to stdout
-        let m;
-        try { m = JSON.parse(line); } catch { continue; }
-        if (m.id === 1) {
-          if (m.error) return finish({ status: 'fail', error: m.error.message || JSON.stringify(m.error) });
-          server = info(m.result?.serverInfo);
-          instructions = String(m.result?.instructions || '').slice(0, 400);
-          stage = 'tools';
-          send({ jsonrpc: '2.0', method: 'notifications/initialized' });
-          send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
-        } else if (typeof m.id === 'number' && m.id >= 2) {
-          if (m.error) return finish({ status: 'ok', note: m.error.message }); // connected; tools/list unsupported
-          for (const x of m.result?.tools || []) tools.push(x.name);
-          cursor = m.result?.nextCursor;
-          if (cursor && ++pages < 5) send({ jsonrpc: '2.0', id: m.id + 1, method: 'tools/list', params: { cursor } });
-          else return finish({ status: 'ok' });
-        } else if (m.method && m.id != null) {
-          // a request from the server (roots/list, ping…): answer politely so it doesn't stall
-          send({ jsonrpc: '2.0', id: m.id, result: m.method === 'roots/list' ? { roots: [] } : {} });
-        }
+        handleMsg(line);
       }
     });
     send(initMsg(1));
@@ -166,7 +185,7 @@ async function readSse(body, onEvent, signal) {
 
 function authResult(res, headers, secrets) {
   const sentAuth = Object.keys(headers || {}).some((k) => /^(authorization|x-api-key|api-key)$/i.test(k) || /key|token/i.test(k));
-  if (res.status === 401 && !sentAuth) return { status: 'auth', error: tr('로그인(OAuth)이 필요한 서버예요'), hint: tr('각 CLI에서 처음 쓸 때 로그인하면 돼요') };
+  if ((res.status === 401 || (res.status === 403 && res.headers?.get?.('www-authenticate'))) && !sentAuth) return { status: 'auth', error: tr('로그인(OAuth)이 필요한 서버예요'), hint: tr('각 CLI에서 처음 쓸 때 로그인하면 돼요') };
   if (res.status === 401 || res.status === 403) return { status: 'fail', error: tr('서버가 인증을 거절했어요 (HTTP {code})', { code: res.status }), hint: tr('토큰이나 키가 맞는지, 권한(scope)이 충분한지 확인해주세요') };
   void secrets;
   return null;

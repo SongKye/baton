@@ -33,8 +33,8 @@ import { tr, lang } from './i18n.js';
 import { listBoxes, saveBox, deleteBox, boxMatcher } from './boxes.js';
 import { providersSummary, resetProviderCache } from './providers.js';
 import { connect, testConnection, probeModels, findLocalLlms } from './connect.js';
-import { presets as mcpPresets, addMcp, copyMcp, removeMcp, planInstall, previewInstall } from './mcp-install.js';
-import { startMcpDraft, startInstall, mcpJob, cancelMcpJob, testExisting } from './mcp-create.js';
+import { presets as mcpPresets, addMcp, copyMcp, removeMcp, planInstall, previewInstall, mcpSource, updateMcp } from './mcp-install.js';
+import { startMcpDraft, startInstall, mcpJob, cancelMcpJob, testExisting, probeDraft, parsePastedMcp } from './mcp-create.js';
 import { qrSvg } from './qr.js';
 import { checkUpdate, updateCached, restartSelf } from './update.js';
 import crypto from 'node:crypto';
@@ -751,6 +751,9 @@ route('POST', '/api/mcp/install', async (req) => { try { return await startInsta
 route('GET', '/api/mcp/jobs/:id', async (req, url, { id }) => mcpJob(id) || [404, { error: tr('작업을 찾을 수 없어요') }]);
 route('POST', '/api/mcp/jobs/:id/cancel', async (req, url, { id }) => ({ ok: cancelMcpJob(id) }));
 route('POST', '/api/mcp/test', async (req) => { const b = await body(req); try { return await testExisting(b.id); } catch (e) { return [400, { error: e.message }]; } });
+route('POST', '/api/mcp/probe', async (req) => { try { return await probeDraft(await body(req)); } catch (e) { return [400, { error: e.message }]; } });
+route('POST', '/api/mcp/parse', async (req) => { const b = await body(req); return parsePastedMcp(b.text || ''); });
+route('POST', '/api/mcp/update', async (req) => { const b = await body(req); try { return await updateMcp(String(b.id || ''), b); } catch (e) { return [400, { error: e.message }]; } });
 route('POST', '/api/mcp/copy', async (req) => {
   const b = await body(req);
   try { return await copyMcp(String(b.id || ''), b.tools, b.scope === 'global' ? 'global' : ''); } catch (e) { return [400, { error: e.message }]; }
@@ -759,6 +762,7 @@ route('POST', '/api/mcp/remove', async (req) => {
   const b = await body(req);
   try { return await removeMcp(String(b.id || '')); } catch (e) { return [400, { error: e.message }]; }
 });
+route('GET', '/api/mcp/:id/source', async (req, url, { id }) => (await mcpSource(id)) || [404, { error: tr('이 서버는 여기서 편집할 수 없어요') }]);
 route('GET', '/api/mcp/:id', async (req, url, { id }) => (await mcpDetail(id)) || [404, { error: tr('MCP 서버를 찾을 수 없어요') }]);
 route('GET', '/api/limits', async (req, url) => allLimits({ force: url.searchParams.get('force') === '1' }));
 route('GET', '/api/settings', async () => store.getSettings());

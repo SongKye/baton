@@ -168,7 +168,10 @@ function fromCommand(text) {
       else if (flag === '--url') raw.url = next();
       else if (flag === '--bearer-token-env-var') raw.bearer_token_env_var = next();
       else if (/^(-s|--scope|--timeout|--trust|--description|--include-tools|--exclude-tools)$/.test(flag)) { if (inline == null && w[i + 1] && !w[i + 1].startsWith('-')) i++; }
-      else if (flag.startsWith('-')) { /* unknown switch */ }
+      else if (flag.startsWith('-')) {
+        // After name + executable (not a URL), unknown flags belong to the server command (e.g. npx -y @pkg)
+        if (pos.length >= 2 && !/^https?:\/\//i.test(pos[1])) pos.push(a);
+      }
       else pos.push(a);
     }
     const [name, target, ...args] = pos;
@@ -180,24 +183,86 @@ function fromCommand(text) {
   return out;
 }
 
+/** Strip surrounding markdown code fence if the entire text is one fenced block. */
+function unfence(text) {
+  const s = String(text || '').trim();
+  const m = s.match(/^```[\w-]*\r?\n([\s\S]*?)\r?\n```$/);
+  return m ? m[1].trim() : s;
+}
+
+/** A bare JSON property fragment like `"my-server": { "command": "npx", ... }` -> [[name, raw]]. */
+function fromJsonFragment(text) {
+  const s = unfence(text).replace(/,\s*$/, '').trim();
+  if (!/^"[^"]+"\s*:\s*\{/.test(s)) return [];
+  const raw = `{${s}}`.replace(/^\s*\/\/.*$/gm, '').replace(/,(\s*[}\]])/g, '$1');
+  try { return serversIn(JSON.parse(raw)); } catch { return []; }
+}
+
+/** A standalone launcher command (`npx -y @pkg/mcp`, `uvx mcp-server-fetch`, `docker run …`) or bare MCP URL. */
+function fromDirect(text) {
+  const s = unfence(text).replace(/\\\r?\n/g, ' ').replace(/^\$\s+/, '').trim();
+  if (!s || s.includes('\n')) return [];
+  if (/^https?:\/\/[^\s]+$/i.test(s)) {
+    try {
+      const u = new URL(s);
+      return [['', { url: s, type: /\/sse\/?$/i.test(u.pathname) ? 'sse' : 'http' }]];
+    } catch { return []; }
+  }
+  const w = words(s);
+  if (w.length < 2) return [];
+  if (/^(npx|uvx|bunx|pnpx|node|python|python3|docker)$/.test(w[0])) {
+    if (w[0] === 'docker' && w[1] !== 'run') return [];
+    return [['', { command: w[0], args: w.slice(1) }]];
+  }
+  if (w[0] === 'pnpm' && w[1] === 'dlx' && w.length >= 3) return [['', { command: 'pnpm', args: w.slice(1) }]];
+  return [];
+}
+
+/**
+ * Parse every server from a config snippet (JSON/TOML/fragment), CLI install command, direct launcher command, or URL.
+ * -> { servers: [{ form, prefill }], kind } or null when the text is free-form prose (then AI reads it).
+ */
+export function quickParseAll(text) {
+  const src = String(text || '');
+  let found = fromCommand(src);
+  let kind = found.length ? 'command' : '';
+  if (!found.length) {
+    found = fromJsonFragment(src);
+    if (found.length) kind = 'json';
+  }
+  if (!found.length) {
+    for (const o of jsonObjects(src)) { found = serversIn(o); if (found.length) { kind = 'json'; break; } }
+  }
+  if (!found.length && /\[\s*mcp_servers\./.test(src)) {
+    try {
+      found = Object.entries(parseToml(src.slice(src.search(/\[\s*mcp_servers\./))).mcp_servers || {}).filter(([, v]) => serverLike(v));
+      if (found.length) kind = 'toml';
+    } catch { found = []; }
+  }
+  if (!found.length) {
+    found = fromDirect(src);
+    if (found.length) kind = found[0][1].url ? 'url' : 'direct';
+  }
+  if (!found.length) return null;
+  const servers = [];
+  for (const [name, raw] of found) {
+    const { tpl, prefill } = fromRaw(name, raw);
+    if (!name) tpl.name = guessName(tpl);
+    const form = toForm({ ...tpl, inputs: cleanInputs(tpl.inputs) });
+    if (form.target) servers.push({ form, prefill });
+  }
+  return servers.length ? { servers, kind } : null;
+}
+
 /**
  * A config snippet or an install command in `text` -> { form, prefill, notes } (the first server; others named in notes),
  * or null when there is none (then the AI reads it).
  */
 export function quickParse(text) {
-  const src = String(text || '');
-  let found = fromCommand(src);
-  if (!found.length) for (const o of jsonObjects(src)) { found = serversIn(o); if (found.length) break; }
-  if (!found.length && /\[\s*mcp_servers\./.test(src)) {
-    try { found = Object.entries(parseToml(src.slice(src.search(/\[\s*mcp_servers\./))).mcp_servers || {}).filter(([, v]) => serverLike(v)); } catch { found = []; }
-  }
-  if (!found.length) return null;
-  const [name, raw] = found[0];
-  const { tpl, prefill } = fromRaw(name, raw);
-  if (!name) tpl.name = guessName(tpl);
-  const form = toForm({ ...tpl, inputs: cleanInputs(tpl.inputs) });
-  if (!form.target) return null;
-  const notes = found.length > 1 ? [tr('붙여넣은 설정에 서버가 {n}개 있어요 ({list}). 첫 번째만 가져왔어요', { n: found.length, list: found.map(([n]) => n || '?').join(', ') })] : [];
+  const all = quickParseAll(text);
+  if (!all) return null;
+  const { form, prefill } = all.servers[0];
+  const notes = all.servers.length > 1 ? [tr('붙여넣은 설정에 서버가 {n}개 있어요 ({list}). 첫 번째만 가져왔어요', { n: all.servers.length, list: all.servers.map((x) => x.form.name || '?').join(', ') })] : [];
   return { form, prefill, notes };
 }
 

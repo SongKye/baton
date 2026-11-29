@@ -402,12 +402,21 @@ function builtinFor(tool, server) {
   return null;
 }
 
+export function matchesUsageServer(s, uServer) {
+  if (normName(s.name) === uServer || s.name === uServer) return true;
+  if (s.scope === 'plugin' && s.plugin) {
+    const p = s.plugin.split('@')[0];
+    if (uServer === `plugin_${normName(p)}_${normName(s.name)}` || uServer === `plugin_${p}_${s.name}` || uServer === `${normName(p)}_${normName(s.name)}`) return true;
+  }
+  return false;
+}
+
 function attachUses(servers, uses) {
   const list = servers.map((s) => ({ ...s, id: sid(s), uses: 0, lastUsed: null, tools: {}, sessions: [] }));
   const extra = new Map();
   for (const u of uses) {
     // u: { tool, server, name (tool name), ts, cwd, session }
-    const cands = list.filter((s) => s.tool === u.tool && (normName(s.name) === u.server || s.name === u.server));
+    const cands = list.filter((s) => s.tool === u.tool && matchesUsageServer(s, u.server));
     let s = cands.find((x) => x.project && under(u.cwd, x.project) && x.scope === 'local')
       || cands.find((x) => x.project && under(u.cwd, x.project))
       || cands.find((x) => !x.project);
