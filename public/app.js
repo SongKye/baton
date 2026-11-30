@@ -283,22 +283,30 @@ function searchPick(title, { placeholder = '', load, current } = {}) {
     body: `<input type="text" data-search placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" autocomplete="off" style="margin-bottom:8px"><div data-opts aria-live="polite"></div>`,
     onMount: (el, close) => {
       const search = $('[data-search]', el), list = $('[data-opts]', el);
-      let serial = 0, timer, rows = [];
+      // rowsFor = the query the visible rows belong to; Enter only opens a result of the current query
+      let serial = 0, timer, rows = [], rowsFor = null, enterPending = false;
       const draw = async () => {
-        const id = ++serial;
+        const id = ++serial, q = search.value.trim();
         let next;
-        try { next = await load(search.value.trim()); } catch (e) { if (id === serial) list.innerHTML = `<p class="small muted">${esc(e.message)}</p>`; return; }
+        try { next = await load(q); } catch (e) {
+          if (id === serial) { enterPending = false; list.innerHTML = `<p class="small muted">${esc(e.message || t('불러오지 못했어요'))}</p>`; }
+          return;
+        }
         if (id !== serial) return;
-        rows = next;
+        rows = next; rowsFor = q;
         list.innerHTML = rows.map((o, i) => `<button class="opt-row" data-i="${i}">${o.icon ? `<span class="oi">${o.icon}</span>` : ''}<div class="l"><b>${esc(o.label)}</b>${o.desc ? `<span>${esc(o.desc)}</span>` : ''}</div>${current !== undefined && o.value === current ? `<span class="check">${ICON.check}</span>` : ''}</button>`).join('')
           || `<p class="small muted">${t('검색 결과가 없어요')}</p>`;
         $$('[data-i]', list).forEach((b) => (b.onclick = () => close(rows[+b.dataset.i].value)));
+        if (enterPending) { enterPending = false; if (rows[0]) close(rows[0].value); }
       };
-      search.oninput = () => { clearTimeout(timer); timer = setTimeout(draw, 160); };
+      search.oninput = () => { rowsFor = null; enterPending = false; clearTimeout(timer); timer = setTimeout(draw, 160); };
       search.onkeydown = (e) => {
         if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
-        if (rows[0]) close(rows[0].value);
+        if (rowsFor === search.value.trim()) { if (rows[0]) close(rows[0].value); return; }
+        enterPending = true; // this query's results are still loading: open the first one once they arrive
+        clearTimeout(timer);
+        draw();
       };
       list.innerHTML = `<p class="small muted">${t('불러오는 중…')}</p>`;
       draw();
@@ -6831,7 +6839,7 @@ async function viewScheduled() {
 
 // ---------------------------------------------------------------- boot
 WS = createDesktopWorkspace({
-  app, G, TOOL, ICON, glyph, t, esc, ago, projectName, api, toast, sheet, pick, searchPick, store,
+  app, G, TOOL, ICON, glyph, t, esc, ago, projectName, api, toast, sheet, pick, searchPick, folderPicker, store,
   mountChatPane, mountNewChatPane, mountProjectDrawer, drawRunPill, render, isKeyboardField,
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
