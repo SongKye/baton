@@ -410,6 +410,13 @@ body.kb-open .composer { padding-bottom: 8px; }
 .sheet.show { transform: none; }
 .sheet .grab { width: 38px; height: 5px; border-radius: 3px; background: var(--surface-3); margin: 0 auto 8px; flex: none; }
 .sheet .sh { padding: 4px 20px 10px; font-weight: 750; font-size: 16px; flex: none; }
+.sheet .sh.has-close { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-right: 12px; }
+.sheet .sh-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-close { flex: none; width: 32px; height: 32px; border-radius: 10px; border: 0; background: transparent; color: var(--text-3); display: grid; place-items: center; cursor: pointer; transition: background .12s, color .12s; }
+.sheet-close:hover, .sheet-close:focus-visible { background: var(--surface-2); color: var(--text); }
+.sheet-close svg.i { width: 18px; height: 18px; }
+.sheet.sheet-diff { max-height: 92dvh; max-width: none; }
+.sheet.sheet-diff .sb { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .sheet .sb { overflow-y: auto; overscroll-behavior: contain; padding: 0 12px; }
 .sheet .opt-row { width: 100%; text-align: left; padding: 12px; border-radius: 12px; display: flex; gap: 12px; align-items: center; }
 .sheet .opt-row:active { background: var(--surface-2); }
@@ -861,10 +868,17 @@ code.copy { display: inline-block; font-size: 12.5px; background: var(--code-bg)
 .gfile-ask .i { width: 17px; height: 17px; }
 .gfile-ask:hover, .gfile-ask:focus-visible { background: var(--surface-2); color: var(--accent); }
 .gfile-ask:disabled { opacity: .45; cursor: default; }
-.gdiff-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: -4px 0 10px; }
-.gdiff-path { min-width: 0; word-break: break-all; }
-.gask-btn { flex: none; }
-.gask-btn svg.i { width: 15px; height: 15px; }
+.gdiff-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 2px 10px; }
+.gdiff-path { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.gdiff-path-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gdiff-sep { opacity: .5; }
+.gdiff-acts { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.gdiff-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.gdiff-note { flex: none; margin: 0 2px 8px; }
+.gdiff-trunc { flex: none; margin: 0 0 8px; }
+.gask-btn, .gwrap-btn { flex: none; }
+.gask-btn svg.i, .gwrap-btn svg.i { width: 15px; height: 15px; }
+.gwrap-btn.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 36%, transparent); }
 .gstat { flex: none; width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font: 750 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2); color: var(--text-2); }
 .gstat-modified { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
 .gstat-added, .gstat-untracked { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
@@ -880,18 +894,39 @@ code.copy { display: inline-block; font-size: 12.5px; background: var(--code-bg)
 .commit-btn { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 9px 14px; cursor: pointer; align-items: baseline; transition: background .12s; }
 .commit-btn:hover { background: var(--surface-2); }
 .commit-btn .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gcommit-msg { margin: 0 0 10px; padding: 9px 11px; border-radius: 10px; background: var(--surface-2); font: 12.5px/1.5 inherit; color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
-.gcommit-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.diffview { border: 1px solid var(--border); border-radius: 10px; background: var(--bg); overflow: auto; max-height: 62vh; }
-.diffview code { display: block; min-width: 100%; width: max-content; font: 12px/1.52 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 6px 0; }
-.dl { padding: 0 12px; white-space: pre; }
-.dl.file { margin-top: 6px; padding: 6px 12px; font-weight: 700; color: var(--text); background: var(--surface-2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.gcommit-details { flex: none; margin: 0 0 8px; }
+.gcommit-details summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-3); user-select: none; list-style: none; display: inline-flex; align-items: center; gap: 5px; padding: 2px 2px; }
+.gcommit-details summary::-webkit-details-marker { display: none; }
+.gcommit-details summary::before { content: '▸'; font-size: 11px; transition: transform .15s; }
+.gcommit-details[open] summary::before { transform: rotate(90deg); }
+.gcommit-details summary:hover { color: var(--text-2); }
+.gcommit-msg { flex: none; margin: 0 0 8px; padding: 9px 11px; border-radius: 10px; background: var(--surface-2); font: 12.5px/1.5 inherit; color: var(--text-2); white-space: pre-wrap; word-break: break-word; max-height: 22vh; overflow-y: auto; }
+.gcommit-details .gcommit-msg { margin: 6px 0 0; }
+.gcommit-files { flex: none; display: flex; flex-wrap: nowrap; gap: 6px; margin-bottom: 8px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; }
+.gcommit-files .chip { flex: none; }
+.diffview { flex: 1; min-height: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); overflow: auto; overscroll-behavior: contain; }
+.diffview code { display: block; min-width: 100%; width: max-content; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 4px 0; }
+.diffview.wrap code { width: 100%; min-width: 0; }
+.dl { display: flex; align-items: stretch; padding-right: 12px; }
+.dln { flex: none; display: inline-flex; align-items: flex-start; gap: 6px; padding: 0 8px 0 10px; margin-right: 8px; border-right: 1px solid color-mix(in srgb, var(--border) 70%, transparent); color: var(--text-3); opacity: .7; font-size: 11px; user-select: none; -webkit-user-select: none; font-variant-numeric: tabular-nums; }
+.dln i { font-style: normal; min-width: 4.5ch; text-align: right; white-space: nowrap; }
+.dlc { flex: 1; min-width: 0; white-space: pre; }
+.diffview.wrap .dlc { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dl.file { position: sticky; top: 0; z-index: 1; display: block; margin-top: 6px; padding: 6px 12px; font-weight: 700; color: var(--text); background: var(--surface-2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.dl.file span { position: sticky; left: 12px; }
 .dl.file:first-child { margin-top: 0; border-top: 0; }
-.dl.meta { color: var(--text-3); font-size: 11px; }
+.dl.meta { color: var(--text-3); font-size: 11.5px; }
 .dl.hunk { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); padding-block: 2px; }
 .dl.add { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--text); }
 .dl.del { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--text); }
 .dl.ctx { color: var(--text-2); }
+@media (max-width: 560px) {
+  .dln { padding: 0 6px; margin-right: 6px; gap: 0; }
+  .dln i { min-width: 4ch; }
+  .dln-o { display: none; }
+  .dl.del .dln-o { display: inline; }
+  .dl.del .dln-n { display: none; }
+}
 .chk { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--text-2); cursor: pointer; }
 .srv-ai-box { margin: 12px 0 14px; }
 .srv-adv { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px; }

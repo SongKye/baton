@@ -196,7 +196,15 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   .sheet.show { transform: translate(-50%, -50%) scale(1); opacity: 1; }
   .sheet .grab { display: none; }
   .sheet .sh { padding: 4px 20px 12px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+  .sheet .sh.has-close { padding-right: 14px; }
   .sheet .sb { padding: 4px 14px; }
+  .sheet.sheet-diff {
+    width: min(1040px, calc(100vw - var(--side-w) - 48px));
+    max-height: min(90dvh, 920px);
+  }
+  .sheet.sheet-diff .sb { padding: 6px 18px 4px; }
+  .sheet.sheet-diff .gcommit-files { flex-wrap: wrap; max-height: 76px; overflow-y: auto; overflow-x: hidden; }
+  .sheet.sheet-diff .diffview code { font-size: 12.5px; line-height: 1.58; }
   .sheet .opt-row { transition: background var(--dur-fast) ease; }
   .sheet .opt-row:hover { background: var(--surface-2); }
 

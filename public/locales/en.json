@@ -1573,5 +1573,9 @@
  "새 대화에서 요청": "Ask in a new chat",
  "어느 대화에 보낼까요?": "Which chat should get this?",
  "입력창에 변경 내용을 넣었어요. 요청을 한 줄 적어 보내세요": "Added the change to the message box. Add your request and send it",
- "이 파일 변경에 대해 AI에게 요청": "Ask AI about this file’s changes"
+ "이 파일 변경에 대해 AI에게 요청": "Ask AI about this file’s changes",
+ "긴 줄 자동 줄바꿈": "Wrap long lines",
+ "줄바꿈": "Wrap",
+ "바뀐 파일 {n}개": "{n} changed files",
+ "커밋 설명 보기": "Show commit description"
 }

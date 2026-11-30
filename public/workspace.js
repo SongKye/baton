@@ -516,6 +516,8 @@ export function createDesktopWorkspace(deps) {
     return panes.map((p) => ({
       uid: p.uid, kind: p.kind, tool: p.tool, id: p.id, active: p.uid === activeUid,
       title: p.ctrl?.getSession?.()?.title || '',
+      projectId: p.ctrl?.getProjectId?.() || p.projectId || null,
+      cwd: p.ctrl?.getSession?.()?.cwd || p.cwd || '',
     }));
   }
 

@@ -101,6 +101,7 @@ const GLYPH = {
   eye: '<path d="M2.5 12c1.7-3.6 5.2-6 9.5-6s7.8 2.4 9.5 6c-1.7 3.6-5.2 6-9.5 6s-7.8-2.4-9.5-6z"/><circle cx="12" cy="12" r="2.6"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/>',
   helpCircle: '<circle cx="12" cy="12" r="8.5"/><path d="M9.5 9.5a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2-2.5 3.6M12 17h.01"/>',
+  wrapText: '<path d="M4 6h16M4 12h13a3 3 0 0 1 0 6h-4M15 16l-2 2 2 2M4 18h5"/>',
 };
 const glyph = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${GLYPH[name] || GLYPH.plug}</svg>`;
 const TOOL_ICON = {
@@ -200,11 +201,14 @@ function toast(msg, err = false) {
 // ---------------------------------------------------------------- bottom sheets
 // Open sheets, oldest first: Escape closes only the topmost one.
 const sheetStack = [];
-function sheet({ title, body, footer, onMount }) {
+function sheet({ title, body, footer, className = '', closable = false, onMount }) {
   return new Promise((resolve) => {
     const scrim = document.createElement('div'); scrim.className = 'scrim';
-    const el = document.createElement('div'); el.className = 'sheet';
-    el.innerHTML = `<div class="grab"></div>${title ? `<div class="sh">${esc(title)}</div>` : ''}<div class="sb">${body || ''}</div>${footer ? `<div class="sf">${footer}</div>` : ''}`;
+    const el = document.createElement('div'); el.className = className ? `sheet ${className}` : 'sheet';
+    const headHtml = title || closable
+      ? `<div class="sh${closable ? ' has-close' : ''}">${title ? `<span class="sh-t">${esc(title)}</span>` : '<span></span>'}${closable ? `<button type="button" class="sheet-close" data-sheet-close aria-label="${t('닫기')}" title="${t('닫기')}">${ICON.x}</button>` : ''}</div>`
+      : '';
+    el.innerHTML = `<div class="grab"></div>${headHtml}<div class="sb">${body || ''}</div>${footer ? `<div class="sf">${footer}</div>` : ''}`;
     document.body.append(scrim, el);
     requestAnimationFrame(() => { scrim.classList.add('show'); el.classList.add('show'); });
     let done = false;
@@ -225,9 +229,10 @@ function sheet({ title, body, footer, onMount }) {
     sheetStack.push(close);
     document.addEventListener('keydown', onKey, true);
     scrim.onclick = () => close(undefined);
+    $('[data-sheet-close]', el)?.addEventListener('click', () => close(undefined));
     // swipe down to dismiss — but never from inside a text field (selecting / scrolling text) or a scrolled area.
     // touchmove is non-passive so a drag on the sheet (or scrim) never scroll-chains into the page behind it.
-    let y0 = null, yLast = 0, dragging = false;
+    let x0 = 0, y0 = null, yLast = 0, dragging = false;
     const field = (t) => t.closest?.('input, textarea, select, [contenteditable]');
     const scrolled = (t) => { for (let n = t; n && n !== el; n = n.parentElement) if (n.scrollTop > 0) return true; return false; };
     const canScroll = (t, up) => {
@@ -237,18 +242,25 @@ function sheet({ title, body, footer, onMount }) {
       }
       return false;
     };
+    const canScrollX = (t) => {
+      for (let n = t; n && n !== el; n = n.parentElement) {
+        if (n.scrollWidth > n.clientWidth + 1 && /(auto|scroll)/.test(getComputedStyle(n).overflowX)) return true;
+      }
+      return false;
+    };
     scrim.addEventListener('touchmove', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
     el.addEventListener('touchstart', (e) => {
       const tg = e.target;
+      x0 = e.touches[0].clientX;
       yLast = e.touches[0].clientY;
       y0 = field(tg) || scrolled(tg) ? null : yLast;
       dragging = false;
     }, { passive: true });
     el.addEventListener('touchmove', (e) => {
-      const y = e.touches[0].clientY, step = y - yLast; yLast = y;
+      const x = e.touches[0].clientX, y = e.touches[0].clientY, step = y - yLast; yLast = y;
       if (y0 != null) {
-        const dy = y - y0;
-        if (!dragging && dy < -6) y0 = null; // moved up first → it's a content scroll, not a dismiss
+        const dx = Math.abs(x - x0), dy = y - y0;
+        if (!dragging && (dy < -6 || (dx > Math.abs(dy) && dx > 6))) y0 = null; // vertical scroll or horizontal swipe
         else if (dragging || dy > 12) {
           if (!dragging) { dragging = true; el.style.transition = 'none'; }
           if (e.cancelable) e.preventDefault();
@@ -257,7 +269,7 @@ function sheet({ title, body, footer, onMount }) {
         }
       }
       // not dragging: let inner scrollers / text fields scroll, but never chain the gesture to the page behind
-      if (e.cancelable && !field(e.target) && !canScroll(e.target, step < 0)) e.preventDefault();
+      if (e.cancelable && !field(e.target) && !canScroll(e.target, step < 0) && !canScrollX(e.target)) e.preventDefault();
     }, { passive: false });
     const endDrag = (e) => {
       if (y0 != null && dragging) {
@@ -1235,54 +1247,130 @@ async function viewProjects(_, params) {
 }
 
 // ---------------------------------------------------------------- GIT PANEL & DIFF VIEWER
-function renderUnifiedDiff(diffText, { binary = false, truncated = false } = {}) {
+const diffWrapPref = () => Boolean(store.get('diffWrap', false));
+const diffWrapBtn = (on) => `<button type="button" class="btn sm ghost gwrap-btn${on ? ' on' : ''}" data-gwrap aria-pressed="${on ? 'true' : 'false'}" title="${t('긴 줄 자동 줄바꿈')}">${glyph('wrapText')}${t('줄바꿈')}</button>`;
+function bindDiffWrap(sh) {
+  const btn = $('[data-gwrap]', sh);
+  if (!btn) return () => diffWrapPref();
+  let wrap = diffWrapPref();
+  btn.onclick = () => {
+    wrap = !wrap;
+    store.set('diffWrap', wrap);
+    btn.classList.toggle('on', wrap);
+    btn.setAttribute('aria-pressed', wrap ? 'true' : 'false');
+    $('.diffview', sh)?.classList.toggle('wrap', wrap);
+  };
+  return () => wrap;
+}
+
+function diffFileChips(files, activeFile) {
+  if (!files?.length) return '';
+  return `<div class="gcommit-files">
+    <button type="button" class="chip${!activeFile ? ' on' : ''}" data-gc-file="">${t('전체')} <span class="n">${files.length}</span></button>
+    ${files.map((f) => {
+      const { base } = splitFilePath(f.path);
+      const stat = f.binary ? 'bin' : `${f.additions ? `+${f.additions}` : ''}${f.deletions ? ` -${f.deletions}` : ''}`.trim();
+      return `<button type="button" class="chip${activeFile === f.path ? ' on' : ''}" data-gc-file="${esc(f.path)}" title="${esc(f.path)}">${esc(base)}${stat ? ` <span class="n">${esc(stat)}</span>` : ''}</button>`;
+    }).join('')}
+  </div>`;
+}
+
+function diffStatHtml(meta) {
+  if (!meta || meta.binary || (!meta.additions && !meta.deletions)) return '';
+  return `<span class="gnum">${meta.additions ? `<span class="gadd">+${meta.additions}</span>` : ''}${meta.deletions ? `<span class="gdel">-${meta.deletions}</span>` : ''}</span>`;
+}
+
+function renderUnifiedDiff(diffText, { binary = false, truncated = false, wrap = false } = {}) {
   if (binary) return `<div class="empty">${t('바이너리 파일은 diff를 표시할 수 없어요')}</div>`;
   if (!diffText || !diffText.trim()) return `<div class="empty">${t('표시할 변경 내용이 없어요')}</div>`;
-  const lines = diffText.split('\n');
+  const lines = diffText.replace(/\n$/, '').split('\n');
   const html = [];
+  let oldLn = 0, newLn = 0, inHunk = false, seenGitHeader = false;
+  const row = (cls, o, n, text) => `<div class="dl ${cls}"><span class="dln" aria-hidden="true"><i class="dln-o">${o}</i><i class="dln-n">${n}</i></span><span class="dlc">${esc(text)}</span></div>`;
   for (const line of lines) {
     if (line.startsWith('diff --git ')) {
       const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
-      html.push(`<div class="dl file">${esc(m ? m[2] : line)}</div>`);
+      inHunk = false; seenGitHeader = true;
+      html.push(`<div class="dl file"><span>${esc(m ? m[2] : line)}</span></div>`);
     } else if (line.startsWith('@@')) {
-      html.push(`<div class="dl hunk">${esc(line)}</div>`);
-    } else if (line.startsWith('+++ ') || line.startsWith('--- ') || line.startsWith('index ') || line.startsWith('new file mode') || line.startsWith('deleted file mode') || line.startsWith('rename ') || line.startsWith('similarity ') || /^Binary files .* differ$/.test(line)) {
-      html.push(`<div class="dl meta">${esc(line)}</div>`);
+      const m = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (m) { oldLn = Number(m[1]); newLn = Number(m[2]); inHunk = true; }
+      html.push(row('hunk', '', '', line));
+    } else if (line.startsWith('index ')) {
+      continue;
+    } else if (seenGitHeader && ((line.startsWith('--- a/') && !line.endsWith('/dev/null')) || (line.startsWith('+++ b/') && !line.endsWith('/dev/null')))) {
+      continue;
+    } else if (line.startsWith('+++ ') || line.startsWith('--- ') || line.startsWith('new file mode') || line.startsWith('deleted file mode') || line.startsWith('rename ') || line.startsWith('similarity ') || /^Binary files .* differ$/.test(line)) {
+      inHunk = false;
+      html.push(row('meta', '', '', line));
     } else if (line.startsWith('+')) {
-      html.push(`<div class="dl add">${esc(line)}</div>`);
+      html.push(row('add', '', inHunk ? newLn++ : '', line));
     } else if (line.startsWith('-')) {
-      html.push(`<div class="dl del">${esc(line)}</div>`);
+      html.push(row('del', inHunk ? oldLn++ : '', '', line));
+    } else if (line.startsWith('\\ ')) {
+      html.push(row('meta', '', '', line));
     } else {
-      html.push(`<div class="dl ctx">${esc(line || ' ')}</div>`);
+      const o = inHunk ? oldLn++ : '';
+      const n = inHunk ? newLn++ : '';
+      html.push(row('ctx', o, n, line || ' '));
     }
   }
-  return `${truncated ? `<div class="banner small" style="margin-bottom:10px">${t('내용이 길어 앞부분만 표시해요')}</div>` : ''}<div class="diffview"><code>${html.join('')}</code></div>`;
+  return `${truncated ? `<div class="banner small gdiff-trunc">${t('내용이 길어 앞부분만 표시해요')}</div>` : ''}<div class="diffview${wrap ? ' wrap' : ''}"><code>${html.join('')}</code></div>`;
 }
 
 function splitFilePath(filePath) {
-  const idx = filePath.lastIndexOf('/');
+  const trail = filePath.endsWith('/') ? '/' : '';
+  const trimmed = trail ? filePath.slice(0, -1) : filePath;
+  const idx = trimmed.lastIndexOf('/');
   if (idx < 0) return { dir: '', base: filePath };
-  return { dir: filePath.slice(0, idx + 1), base: filePath.slice(idx + 1) };
+  return { dir: trimmed.slice(0, idx + 1), base: trimmed.slice(idx + 1) + trail };
 }
 
-function openGitDiffSheet(ctx, filePath = null) {
-  const title = filePath ? splitFilePath(filePath).base : t('전체 변경 내용');
+function openGitDiffSheet(ctx, initialFile = null) {
+  const title = initialFile ? splitFilePath(initialFile).base : t('전체 변경 내용');
+  const allFiles = ctx.git?.files || [];
+  const showChips = !initialFile && allFiles.length > 1;
   sheet({
     title,
-    body: `<div class="gdiff-bar">${filePath ? `<span class="small muted gdiff-path">${esc(filePath)}</span>` : '<span></span>'}${gitAskBtn()}</div><div data-gdiff-body><div class="skeleton" style="height:180px"></div></div>`,
+    className: 'sheet-diff',
+    closable: true,
+    body: `<div class="gdiff-bar"><div class="small muted gdiff-path" data-gdiff-meta></div><div class="gdiff-acts">${diffWrapBtn(diffWrapPref())}${gitAskBtn()}</div></div><div class="gdiff-body" data-gdiff-body><div class="skeleton" style="height:220px"></div></div>`,
     onMount: async (sh, close) => {
       const box = $('[data-gdiff-body]', sh);
+      const metaEl = $('[data-gdiff-meta]', sh);
       const askBtn = $('[data-gask]', sh);
-      try {
-        const qs = filePath ? `?file=${encodeURIComponent(filePath)}` : '';
-        const res = await api(`/api/projects/${encodeURIComponent(ctx.projectId)}/git/diff${qs}`);
-        const badge = res.untracked ? `<div class="small muted" style="margin-bottom:8px">${t('아직 Git에 추가되지 않은 새 파일이에요')}</div>` : '';
-        box.innerHTML = badge + renderUnifiedDiff(res.diff, res);
-        askBtn.disabled = false;
-        askBtn.onclick = () => askAiAboutDiff(ctx, gitAskText({ file: filePath, files: ctx.git?.files, res }), close);
-      } catch (e) {
-        box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
-      }
+      const getWrap = bindDiffWrap(sh);
+      let activeFile = initialFile;
+      const updateMeta = (file) => {
+        if (file) {
+          const m = allFiles.find((f) => f.path === file);
+          metaEl.innerHTML = `<span class="gdiff-path-txt">${esc(file)}</span>${diffStatHtml(m)}`;
+        } else {
+          metaEl.textContent = allFiles.length ? t('바뀐 파일 {n}개', { n: allFiles.length }) : '';
+        }
+      };
+      const loadDiff = async (file) => {
+        activeFile = file;
+        askBtn.disabled = true;
+        updateMeta(file);
+        try {
+          const qs = file ? `?file=${encodeURIComponent(file)}` : '';
+          const res = await api(`/api/projects/${encodeURIComponent(ctx.projectId)}/git/diff${qs}`);
+          if (activeFile !== file) return;
+          const badge = res.untracked ? `<div class="small muted gdiff-note">${t('아직 Git에 추가되지 않은 새 파일이에요')}</div>` : '';
+          const chipsHtml = showChips ? diffFileChips(allFiles, activeFile) : '';
+          box.innerHTML = chipsHtml + badge + renderUnifiedDiff(res.diff, { ...res, wrap: getWrap() });
+          $$('[data-gc-file]', box).forEach((b) => {
+            b.onclick = () => loadDiff(b.dataset.gcFile || null);
+          });
+          askBtn.disabled = false;
+          askBtn.onclick = () => askAiAboutDiff(ctx, gitAskText({ file, files: allFiles, res }), close);
+        } catch (e) {
+          if (activeFile !== file) return;
+          box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+        }
+      };
+      loadDiff(initialFile);
     },
   });
 }
@@ -1290,10 +1378,14 @@ function openGitDiffSheet(ctx, filePath = null) {
 function openGitCommitSheet(ctx, commit) {
   sheet({
     title: `${commit.hash} · ${commit.subject || ''}`,
-    body: `<div class="gdiff-bar"><span></span>${gitAskBtn()}</div><div data-gcommit-body><div class="skeleton" style="height:200px"></div></div>`,
+    className: 'sheet-diff',
+    closable: true,
+    body: `<div class="gdiff-bar"><div class="small muted gdiff-path" data-gdiff-meta></div><div class="gdiff-acts">${diffWrapBtn(diffWrapPref())}${gitAskBtn()}</div></div><div class="gdiff-body" data-gcommit-body><div class="skeleton" style="height:220px"></div></div>`,
     onMount: async (sh, close) => {
       const box = $('[data-gcommit-body]', sh);
+      const metaEl = $('[data-gdiff-meta]', sh);
       const askBtn = $('[data-gask]', sh);
+      const getWrap = bindDiffWrap(sh);
       let activeFile = null;
       const loadCommit = async (file = null) => {
         activeFile = file;
@@ -1305,22 +1397,24 @@ function openGitCommitSheet(ctx, commit) {
           askBtn.disabled = false;
           askBtn.onclick = () => askAiAboutDiff(ctx, gitAskText({ file, files: res.files, res, commit: { hash: res.hash || commit.hash, subject: res.subject || commit.subject } }), close);
           const metaLine = [res.author, res.ts ? ago(res.ts) : ''].filter(Boolean).join(' · ');
-          const filesHtml = res.files?.length ? `<div class="gcommit-files">
-            <button type="button" class="chip${!activeFile ? ' on' : ''}" data-gc-file="">${t('전체')} <span class="n">${res.files.length}</span></button>
-            ${res.files.map((f) => {
-              const { base } = splitFilePath(f.path);
-              const stat = f.binary ? 'bin' : `${f.additions ? `+${f.additions}` : ''}${f.deletions ? ` -${f.deletions}` : ''}`.trim();
-              return `<button type="button" class="chip${activeFile === f.path ? ' on' : ''}" data-gc-file="${esc(f.path)}" title="${esc(f.path)}">${esc(base)}${stat ? ` <span class="n">${esc(stat)}</span>` : ''}</button>`;
-            }).join('')}
-          </div>` : '';
-          box.innerHTML = `${metaLine ? `<div class="small muted" style="margin:-4px 0 8px">${esc(metaLine)}</div>` : ''}
-            ${res.body ? `<pre class="gcommit-msg">${esc(res.body)}</pre>` : ''}
-            ${filesHtml}
-            ${renderUnifiedDiff(res.diff, res)}`;
+          if (file) {
+            const fm = (res.files || []).find((f) => f.path === file);
+            metaEl.innerHTML = `<span class="gdiff-path-txt">${esc(file)}</span>${diffStatHtml(fm)}${metaLine ? `<span class="gdiff-sep">·</span><span>${esc(metaLine)}</span>` : ''}`;
+          } else {
+            metaEl.textContent = metaLine;
+          }
+          const longBody = res.body && (res.body.split('\n').length > 2 || res.body.length > 140);
+          const bodyHtml = res.body
+            ? (longBody
+              ? `<details class="gcommit-details"><summary>${t('커밋 설명 보기')}</summary><pre class="gcommit-msg">${esc(res.body)}</pre></details>`
+              : `<pre class="gcommit-msg">${esc(res.body)}</pre>`)
+            : '';
+          box.innerHTML = `${bodyHtml}${diffFileChips(res.files, activeFile)}${renderUnifiedDiff(res.diff, { ...res, wrap: getWrap() })}`;
           $$('[data-gc-file]', box).forEach((b) => {
             b.onclick = () => loadCommit(b.dataset.gcFile || null);
           });
         } catch (e) {
+          if (activeFile !== file) return;
           box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
         }
       };
@@ -1351,7 +1445,7 @@ function gitAskText({ file = null, files = [], res = {}, commit = null }) {
   }
   const body = String(res.diff || '').split('\n').filter((l) => !l.startsWith('index ')).join('\n').trim();
   const cmd = commit
-    ? `git show ${commit.hash}${file ? ` -- ${shellArg(file)}` : ''}`
+    ? `git show -m --first-parent ${commit.hash}${file ? ` -- ${shellArg(file)}` : ''}`
     : res.untracked ? '' : `git diff HEAD${file ? ` -- ${shellArg(file)}` : ''}`;
   if (res.binary) lines.push(t('바이너리 파일이라 내용은 붙이지 않았어요.'));
   else if (body && body.length <= ASK_DIFF_MAX && !res.truncated) {
@@ -1367,7 +1461,17 @@ function gitAskText({ file = null, files = [], res = {}, commit = null }) {
 /** Pick where the context goes (an open pane, a recent chat of this project, or a new chat) and put it in that input. */
 async function askAiAboutDiff(ctx, text, closeSheet) {
   const cwd = ctx.path || ctx.projectId;
-  const panes = WS?.isMounted?.() ? WS.listPanes() : [];
+  const norm = (s) => String(s || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const projPath = norm(ctx.path);
+  const projSessionKeys = new Set((ctx.sessions || []).map((s) => `${s.tool}:${s.id}`));
+  const sameProjectPane = (p) => {
+    if (p.projectId && ctx.projectId) return p.projectId === ctx.projectId;
+    if (p.kind === 'chat' && projSessionKeys.has(`${p.tool}:${p.id}`)) return true;
+    const pCwd = norm(p.cwd);
+    if (pCwd && projPath) return pCwd === projPath || pCwd.startsWith(`${projPath}/`);
+    return false;
+  };
+  const panes = (WS?.isMounted?.() ? WS.listPanes() : []).filter(sameProjectPane);
   const open = new Set(panes.filter((p) => p.kind === 'chat').map((p) => `${p.tool}:${p.id}`));
   const options = panes.map((p) => ({
     value: { pane: p.uid },
