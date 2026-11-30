@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Added
+- **Ask the AI about a change straight from the Git tab.** The diff viewer (one file, all changes, or a commit) has an **Ask AI** button, and each changed file in the Git tab has a small chat icon. Pick an open pane, a recent chat in the project, or a new chat, and Baton puts the file path and a short diff excerpt in that chat's message box, so you only type the request ("undo this", "explain why"). Long diffs are not pasted; the AI gets the `git diff` / `git show` command to read them itself. In the desktop split view, open panes are listed first and the text goes into their message box without replacing anything.
 - **"Needs you" inbox on Home.** Conversations waiting on you (a question, a blocked permission, a usage limit or a failed run) are gathered at the top of Home, with a count on the Home tab, so you can jump straight to them when several AIs run at once. It updates while Home is open; blocked, limited and failed runs leave the list once you've opened that chat, and questions stay until you answer or dismiss them.
 
 ### Changed

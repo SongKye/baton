@@ -510,6 +510,36 @@ export function createDesktopWorkspace(deps) {
     G.cleanup = () => destroy();
   }
 
+  /** Open panes for pickers that want to drop text into a composer that is already on screen. */
+  function listPanes() {
+    if (!mounted) return [];
+    return panes.map((p) => ({
+      uid: p.uid, kind: p.kind, tool: p.tool, id: p.id, active: p.uid === activeUid,
+      title: p.ctrl?.getSession?.()?.title || '',
+    }));
+  }
+
+  /** Append text to an open pane's input (keeps whatever was already typed there). */
+  function insertIntoPane(uid, text) {
+    const p = panes.find((x) => x.uid === uid);
+    if (!p?.ctrl?.insertPrompt) return false;
+    focusPane(uid);
+    p.ctrl.insertPrompt(text);
+    return true;
+  }
+
+  /** Open a chat/new pane next to the others when there is room (else in the active pane); returns its uid. */
+  function openPane(spec) {
+    if (!mounted) return null;
+    const k = specKey(spec);
+    const existing = k ? panes.find((p) => specKey(p) === k) : null;
+    if (existing || panes.length < MAX_PANES()) return addPane(spec, { focus: true })?.uid || null;
+    const cur = activePane();
+    if (!cur) return null;
+    replacePane(cur, spec);
+    return cur.uid;
+  }
+
   function destroy() {
     if (!mounted) return;
     for (const p of panes) {
@@ -770,6 +800,9 @@ export function createDesktopWorkspace(deps) {
     openSplitFromAnywhere,
     openProjectDrawer,
     toggleProjectDrawer,
+    listPanes,
+    insertIntoPane,
+    openPane,
     openCommandPalette,
     destroy,
   };

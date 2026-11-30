@@ -853,8 +853,18 @@ code.copy { display: inline-block; font-size: 12.5px; background: var(--code-bg)
 .gcard-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--border); font-size: 12.5px; font-weight: 700; color: var(--text-2); }
 .gfile-list, .gcommit-list { display: flex; flex-direction: column; }
 .gfile { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; display: flex; align-items: center; gap: 9px; padding: 9px 14px; cursor: pointer; transition: background .12s; }
-.gfile + .gfile { border-top: 1px solid var(--border); }
+.gfile-row { display: flex; align-items: stretch; }
+.gfile-row + .gfile-row { border-top: 1px solid var(--border); }
+.gfile-row .gfile { flex: 1; min-width: 0; padding-right: 6px; }
 .gfile:hover { background: var(--surface-2); }
+.gfile-ask { flex: none; width: 42px; border: 0; background: transparent; color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background .12s, color .12s; }
+.gfile-ask .i { width: 17px; height: 17px; }
+.gfile-ask:hover, .gfile-ask:focus-visible { background: var(--surface-2); color: var(--accent); }
+.gfile-ask:disabled { opacity: .45; cursor: default; }
+.gdiff-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: -4px 0 10px; }
+.gdiff-path { min-width: 0; word-break: break-all; }
+.gask-btn { flex: none; }
+.gask-btn svg.i { width: 15px; height: 15px; }
 .gstat { flex: none; width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font: 750 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2); color: var(--text-2); }
 .gstat-modified { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
 .gstat-added, .gstat-untracked { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
