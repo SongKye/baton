@@ -1436,6 +1436,25 @@ svg.i.inl { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right:
 .chat-jump:hover { border-color: var(--accent); color: var(--accent); }
 .chat-jump svg.i { width: 14px; height: 14px; }
 
+/* "Needs you" attention inbox */
+.section-h h2 svg.i.inl { width: 17px; height: 17px; vertical-align: -3px; margin-right: 6px; stroke: var(--warn); }
+.section-h .count.attn-count { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); font-size: 12px; font-weight: 700; }
+.card.attn-card { border-color: color-mix(in srgb, var(--warn) 36%, var(--border)); }
+.srow .flag.attn { display: inline-flex; align-items: center; gap: 3px; }
+.srow .flag.attn svg.i.inl { width: 12px; height: 12px; flex: none; margin-right: 0; vertical-align: 0; }
+.srow .flag.ask { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.srow.srow-attn { position: relative; }
+.srow.srow-attn::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 2px 2px 0; background: var(--warn); }
+.srow.srow-attn.ask::before { background: var(--accent); }
+.srow.srow-attn.err::before { background: var(--danger); }
+.srow .p.attn-p { color: var(--text); font-weight: 500; }
+.srow .p.attn-p.err { color: var(--danger); }
+.attn-extra[hidden] { display: none; }
+.attn-extra > .srow { border-top: 1px solid var(--border); }
+.attn-more-btn { width: 100%; padding: 10px 14px; border: 0; border-top: 1px solid var(--border); background: transparent; color: var(--text-2); font-size: 13px; font-weight: 650; text-align: center; cursor: pointer; }
+.attn-more-btn:hover { background: var(--surface-2); color: var(--text); }
+.tabbar .tab-badge.attn-badge { background: var(--warn); color: #fff; font-weight: 700; }
+
 @media (hover: hover) and (pointer: fine) {
   .icon-btn:hover { background: var(--surface-2); color: var(--text); }
   .card.prow, .card.tool-card, .card.boxrow { transition: border-color var(--dur-fast) ease, box-shadow var(--dur-med) var(--ease-out), transform var(--dur-fast) var(--ease-out); }

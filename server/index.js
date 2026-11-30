@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { ROOT, HOME, DAY, clip, shortHome } from './util.js';
 import * as store from './store.js';
-import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh } from './indexer.js';
+import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh, compareAttention, attentionCount, continuedOutside } from './indexer.js';
 import { gitInfo, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
 import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
 import { catalogs, fromLine } from './models.js';
@@ -76,6 +76,7 @@ function sessionView(s) {
     lastPrompt: s.lastPrompt, lastReply: s.lastReply, firstPrompt: s.firstPrompt, model: s.model, automated: s.automated, delegated: s.delegated, background: Boolean(s.background),
     origCwd: s.moved ? shortHome(s.origCwd) : null, moved: Boolean(s.moved),
     pinned: s.pinned, hidden: s.hidden, terminal: s.terminal, running: s.running, live: s.live, unseen: s.unseen, agentName: s.agentName, notify: s.notify || 0,
+    attention: s.attention || null,
   };
 }
 function matches(s, q, projectNames) {
@@ -109,6 +110,7 @@ route('GET', '/api/state', async () => ({
   catalogs: catalogs(),
   vapidPublicKey,
   unread: store.unreadCount(),
+  attentionCount: await attentionCount(),
   lastEventId: store.lastEventId(),
   runs: listRuns().filter((r) => r.status === 'running'),
   home: shortHome(HOME),
@@ -193,11 +195,12 @@ route('POST', '/api/setup/jobs/:id/stop', async (req, url, { id }) => ({ ok: sto
 route('GET', '/api/home', async () => {
   const sessions = await decoratedSessions();
   const projects = await projectsList();
-  const live = sessions.filter((s) => s.live).slice(0, 12);
+  const attention = sessions.filter((s) => s.attention).sort(compareAttention);
+  const live = sessions.filter((s) => s.live && !s.attention).slice(0, 12);
   // Runs the user didn't start themselves (automated, external runs) are not "where I left off": they get
   // their own Home widget instead of crowding "Continue". Live and pinned ones still show at the top.
   const unattended = (s) => s.automated || s.delegated;
-  const recent = sessions.filter((s) => !s.live && !unattended(s)).slice(0, 10);
+  const recent = sessions.filter((s) => !s.live && !s.attention && !unattended(s)).slice(0, 10);
   const bg = sessions.filter((s) => !s.live && unattended(s));
   const dayStart = new Date().setHours(0, 0, 0, 0);
   const pinned = sessions.filter((s) => s.pinned).slice(0, 10);
@@ -205,6 +208,7 @@ route('GET', '/api/home', async () => {
   const activeProjects = [...visibleProjects].sort((a, b) => b.lastActivity - a.lastActivity).slice(0, 6);
   const week = sessions.filter((s) => !unattended(s) && Date.now() - s.updated < 7 * DAY);
   return {
+    attention: attention.map(sessionView),
     live: live.map(sessionView), recent: recent.map(sessionView), pinned: pinned.map(sessionView),
     activeProjects,
     unattended: { items: bg.slice(0, 4).map(sessionView), total: bg.length, today: bg.filter((s) => s.updated >= dayStart).length },
@@ -273,21 +277,25 @@ route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
   const lk = linksOf(s.key);
   const describe = (l) => { const x = byKey.get(l.key); const [tool, ...rest] = l.key.split(':'); return { key: l.key, tool, id: rest.join(':'), title: x?.title || null, created: l.created }; };
   const links = { from: lk.from.map(describe), to: lk.to.map(describe) };
-  const continuedOutside = (at) => Boolean(s.updated && at && s.updated > at + 5000);
   let pendingAsk = run ? null : store.getPendingAsk(s.key);
-  // If the session was continued outside Baton (e.g. PC terminal) after the ask turn ended, expire the stale card.
-  if (pendingAsk && continuedOutside(pendingAsk.at)) {
+  // If the session was continued outside Baton (e.g. PC terminal) after the ask/outcome turn ended, expire the stale card.
+  if (pendingAsk && continuedOutside(s.updated, pendingAsk.at)) {
     store.clearPendingAsk(s.key, pendingAsk.requestId);
     pendingAsk = null;
+  }
+  let outcome = run ? null : store.getRunOutcome(s.key);
+  if (outcome && continuedOutside(s.updated, outcome.at)) {
+    store.clearRunOutcome(s.key);
+    outcome = null;
   }
   const metaRow = store.getSessionMeta(s.key);
   // Runs where Baton verified structured ask tooling (Claude AskUserQuestion or loaded MCP ask_user) use strict plain-text fallback
   // unless the session was later continued outside Baton (e.g. PC terminal).
-  const askMcpStrict = Boolean(metaRow?.ask_mcp_at && !continuedOutside(metaRow.ask_mcp_at));
+  const askMcpStrict = Boolean(metaRow?.ask_mcp_at && !continuedOutside(s.updated, metaRow.ask_mcp_at));
   return { session: sessionView(view), ...page, messages: page.messages.map((message) => {
     const { imageRefs, ...m } = slimMessage(message);
     return { ...m, ...(imageRefs?.length ? { imageUrls: imageRefs.map((ref) => `/api/sessions/claude/${encodeURIComponent(s.id)}/images/${ref}`) } : {}) };
-  }), run: run ? publicRun(run) : null, outcome: run ? null : store.getRunOutcome(s.key), pendingAsk, askMcpStrict, links };
+  }), run: run ? publicRun(run) : null, outcome, pendingAsk, askMcpStrict, links };
 });
 
 // dismiss the "last run hit the limit / was blocked / failed" card in a chat

@@ -79,12 +79,13 @@ function renderSideRuns(runs = []) {
   if (!enabled() || !runs.length) { runsDock.innerHTML = ''; return; }
   const rows = runs.slice(0, 6).map((r) => {
     const title = r.title || r.prompt || copy('응답 중', 'Running');
+    const tip = r.waiting ? `${title} · ${copy('답변 대기 중', 'Waiting for your reply')}` : title;
     const href = r.sessionId ? `#/s/${r.tool}/${encodeURIComponent(r.sessionId)}` : '#/';
     const splitBtn = r.sessionId
       ? `<button type="button" class="sr-split" data-split-tool="${escHtml(r.tool)}" data-split-id="${escHtml(r.sessionId)}" title="${copy('옆 창에 분할 열기', 'Open in split pane')}" aria-label="${copy('옆 창에 분할 열기', 'Open in split pane')}">${ICON_SPLIT}</button>`
       : '';
-    return `<div class="side-run" data-href="${escHtml(href)}" data-tip="${escHtml(title)}" role="button" tabindex="0">
-      <i class="sr-dot" aria-hidden="true"></i>
+    return `<div class="side-run${r.waiting ? ' waiting' : ''}" data-href="${escHtml(href)}" data-tip="${escHtml(tip)}" role="button" tabindex="0">
+      <i class="sr-dot${r.waiting ? ' warn' : ''}" aria-hidden="true"></i>
       <span class="sr-title">${escHtml(title)}</span>
       ${splitBtn}
     </div>`;

@@ -65,6 +65,7 @@ export function publicRun(r) {
   return {
     id: r.id, tool: r.tool, sessionId: r.sessionId, cwd: r.cwd, status: r.status, startedAt: r.startedAt,
     endedAt: r.endedAt, prompt: clip(r.prompt, 200), model: r.model, perm: r.perm, error: r.error, title: r.title,
+    waiting: Boolean(r.pendingAsk?.input?.questions?.length || r.deferredAsk?.questions?.length),
   };
 }
 

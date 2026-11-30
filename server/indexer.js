@@ -7,10 +7,63 @@ import { listOpencode, readOpencode } from './sources/opencode.js';
 import { listCursor, readCursor, noteCursorDirs } from './sources/cursor.js';
 import { liveSessions } from './live.js';
 import { projectRoot, groupProjects } from './projects.js';
-import { allSessionMeta, allProjectMeta, cwdOverrides } from './store.js';
-import { activeRunFor, childPids } from './runner.js';
+import { allSessionMeta, allProjectMeta, allPendingAsks, allRunOutcomes, clearPendingAsk, clearRunOutcome, cwdOverrides } from './store.js';
+import { activeRunFor, childPids, listRuns } from './runner.js';
 import { trashedKeys } from './trash.js';
-import { isInternalCwd } from './util.js';
+import { isInternalCwd, clip } from './util.js';
+
+export const ATTENTION_PRIORITY = { question: 0, permission: 1, limit: 2, error: 3 };
+
+export function continuedOutside(updated, at) {
+  return Boolean(updated && at && updated > at + 5000);
+}
+
+/**
+ * Derive the highest-priority "Needs you" attention state for a session.
+ * Priority: question > permission > limit > error.
+ * Automatically expires persisted ask/outcome records if the session was later continued outside Baton.
+ */
+export function attentionOf(s, { run = null, pendingAsk = null, outcome = null, onExpireAsk = null, onExpireOutcome = null } = {}) {
+  if (run) {
+    const qs = run.pendingAsk?.input?.questions || run.deferredAsk?.questions;
+    if (Array.isArray(qs) && qs.length) {
+      const q = String(qs[0]?.question || '').replace(/\s+/g, ' ').trim();
+      return { kind: 'question', detail: q ? clip(q, 140) : null, at: run.startedAt || Date.now(), live: true };
+    }
+    return null;
+  }
+  if (pendingAsk?.questions?.length) {
+    if (continuedOutside(s.updated, pendingAsk.at)) {
+      onExpireAsk?.(pendingAsk);
+    } else {
+      const q = String(pendingAsk.questions[0]?.question || '').replace(/\s+/g, ' ').trim();
+      return { kind: 'question', detail: q ? clip(q, 140) : null, at: pendingAsk.at || s.updated || Date.now(), live: false };
+    }
+  }
+  if (outcome?.kind) {
+    if (continuedOutside(s.updated, outcome.at)) {
+      onExpireOutcome?.(outcome);
+    } else if (outcome.kind === 'denied') {
+      const tools = (outcome.denied || []).map((d) => (typeof d === 'string' ? d : d?.tool || d?.name || '')).filter(Boolean).slice(0, 4).join(', ');
+      const detail = tools || String(outcome.error || '').replace(/\s+/g, ' ').trim();
+      return { kind: 'permission', detail: detail ? clip(detail, 140) : null, at: outcome.at || s.updated || Date.now(), live: false };
+    } else if (outcome.kind === 'limited') {
+      const detail = String(outcome.error || '').replace(/\s+/g, ' ').trim();
+      return { kind: 'limit', detail: detail ? clip(detail, 140) : null, at: outcome.at || s.updated || Date.now(), live: false };
+    } else if (outcome.kind === 'error') {
+      const detail = String(outcome.error || '').replace(/\s+/g, ' ').trim();
+      return { kind: 'error', detail: detail ? clip(detail, 140) : null, at: outcome.at || s.updated || Date.now(), live: false };
+    }
+  }
+  return null;
+}
+
+export function compareAttention(a, b) {
+  const pa = ATTENTION_PRIORITY[a.attention?.kind] ?? 99;
+  const pb = ATTENTION_PRIORITY[b.attention?.kind] ?? 99;
+  if (pa !== pb) return pa - pb;
+  return (b.attention?.at || b.updated || 0) - (a.attention?.at || a.updated || 0);
+}
 
 let snapshot = { at: 0, sessions: [], byKey: new Map(), byFile: new Map() };
 let refreshing = null;
@@ -56,6 +109,8 @@ export async function forceRefresh() {
 export async function decoratedSessions({ includeHidden } = {}) {
   const snap = await getSnapshot();
   const meta = allSessionMeta();
+  const asks = allPendingAsks();
+  const outcomes = allRunOutcomes();
   const liveMap = await liveSessions(snap.byFile);
   const trashed = trashedKeys();
   const out = [];
@@ -69,6 +124,13 @@ export async function decoratedSessions({ includeHidden } = {}) {
     const lv = liveMap.get(s.key);
     const run = activeRunFor(s.key);
     const terminal = lv && !run && !childPids.has(lv.pid) ? lv : null; // Baton's own child processes are shown as runs instead
+    const attention = !hidden ? attentionOf(s, {
+      run,
+      pendingAsk: asks.get(s.key) || null,
+      outcome: outcomes.get(s.key) || null,
+      onExpireAsk: (a) => clearPendingAsk(s.key, a.requestId),
+      onExpireOutcome: () => clearRunOutcome(s.key),
+    }) : null;
     out.push({
       ...s,
       file: undefined,
@@ -82,10 +144,40 @@ export async function decoratedSessions({ includeHidden } = {}) {
       running: run ? run.id : null,
       live: Boolean(terminal || run || (s.tool === 'agy' && s.busy && Date.now() - s.updated < 10 * 60_000)),
       unseen: Boolean(m?.last_seen && s.updated > m.last_seen + 2000),
+      attention,
     });
   }
   out.sort((a, b) => b.updated - a.updated);
   return out;
+}
+
+/** Fast attention count for /api/state polling (avoids spawning liveSessions process scans). */
+export async function attentionCount() {
+  const snap = await getSnapshot();
+  const meta = allSessionMeta();
+  const asks = allPendingAsks();
+  const outcomes = allRunOutcomes();
+  const trashed = trashedKeys();
+  let count = 0;
+  for (const s of snap.sessions) {
+    if (trashed.has(s.key)) continue;
+    if (meta.get(s.key)?.hidden) continue;
+    const run = activeRunFor(s.key);
+    const att = attentionOf(s, {
+      run,
+      pendingAsk: asks.get(s.key) || null,
+      outcome: outcomes.get(s.key) || null,
+      onExpireAsk: (a) => clearPendingAsk(s.key, a.requestId),
+      onExpireOutcome: () => clearRunOutcome(s.key),
+    });
+    if (att) count++;
+  }
+  for (const r of listRuns()) {
+    if (r.status !== 'running' || !r.waiting) continue;
+    const key = r.sessionId ? `${r.tool}:${r.sessionId}` : null;
+    if (!key || !snap.byKey.has(key)) count++;
+  }
+  return count;
 }
 
 export async function projectsList() {
