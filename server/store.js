@@ -131,12 +131,19 @@ export function patchSessionMeta(key, patch) {
 }
 
 // ---------- how the last run of a session ended (so the chat can keep showing it) ----------
-export function getRunOutcome(key) {
-  const r = q('SELECT * FROM run_outcome WHERE key = ?').get(key);
-  if (!r) return null;
+function parseRunOutcomeRow(r) {
   let denied = [];
   try { denied = JSON.parse(r.denied || '[]'); } catch { /* keep empty */ }
   return { kind: r.kind, error: r.error || null, denied, at: r.at };
+}
+export function allRunOutcomes() {
+  const map = new Map();
+  for (const r of q('SELECT * FROM run_outcome').all()) map.set(r.key, parseRunOutcomeRow(r));
+  return map;
+}
+export function getRunOutcome(key) {
+  const r = q('SELECT * FROM run_outcome WHERE key = ?').get(key);
+  return r ? parseRunOutcomeRow(r) : null;
 }
 export function setRunOutcome(key, { kind, error = null, denied = [] }) {
   q('INSERT OR REPLACE INTO run_outcome (key, kind, error, denied, at) VALUES (?, ?, ?, ?, ?)').run(key, kind, error, JSON.stringify(denied || []), Date.now());
@@ -144,14 +151,24 @@ export function setRunOutcome(key, { kind, error = null, denied = [] }) {
 export function clearRunOutcome(key) { q('DELETE FROM run_outcome WHERE key = ?').run(key); }
 
 // ---------- pending structured questions from non-blocking MCP ask_user (until user replies or dismisses) ----------
-export function getPendingAsk(key) {
-  const r = q('SELECT * FROM pending_ask WHERE key = ?').get(key);
-  if (!r) return null;
+function parsePendingAskRow(r) {
   try {
     const questions = JSON.parse(r.questions || '[]');
     if (!Array.isArray(questions) || !questions.length) return null;
     return { requestId: r.request_id, questions, at: r.at };
   } catch { return null; }
+}
+export function allPendingAsks() {
+  const map = new Map();
+  for (const r of q('SELECT * FROM pending_ask').all()) {
+    const parsed = parsePendingAskRow(r);
+    if (parsed) map.set(r.key, parsed);
+  }
+  return map;
+}
+export function getPendingAsk(key) {
+  const r = q('SELECT * FROM pending_ask WHERE key = ?').get(key);
+  return r ? parsePendingAskRow(r) : null;
 }
 export function setPendingAsk(key, { requestId, questions }) {
   q('INSERT OR REPLACE INTO pending_ask (key, request_id, questions, at) VALUES (?, ?, ?, ?)').run(key, String(requestId || ''), JSON.stringify(questions || []), Date.now());

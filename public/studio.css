@@ -107,6 +107,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   }
   .side-run:hover { background: #ffffff18; color: #fff; }
   .side-run .sr-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); animation: pulse 1.8s infinite; }
+  .side-run .sr-dot.warn { background: var(--warn); box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 60%, transparent); }
   .side-run .sr-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
   .side-run .sr-split {
     width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; flex: none;

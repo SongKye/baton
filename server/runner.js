@@ -65,6 +65,7 @@ export function publicRun(r) {
   return {
     id: r.id, tool: r.tool, sessionId: r.sessionId, cwd: r.cwd, status: r.status, startedAt: r.startedAt,
     endedAt: r.endedAt, prompt: clip(r.prompt, 200), model: r.model, perm: r.perm, error: r.error, title: r.title,
+    waiting: Boolean(r.pendingAsk?.input?.questions?.length || r.deferredAsk?.questions?.length),
   };
 }
 
@@ -255,7 +256,7 @@ function claudeParser(run) {
       const r = e.request || {};
       if (r.subtype === 'can_use_tool' && r.tool_name === 'AskUserQuestion' && Array.isArray(r.input?.questions)) {
         // the agent asks the user to choose — show it in the chat and wait for the answer (answerRun)
-        run.pendingAsk = { requestId: e.request_id, input: r.input };
+        run.pendingAsk = { requestId: e.request_id, input: r.input, at: Date.now() };
         run.emit({ t: 'ask', requestId: e.request_id, questions: r.input.questions.map((q) => ({
           question: String(q.question || ''), header: q.header || '', multiSelect: Boolean(q.multiSelect),
           options: (q.options || []).map((o) => ({ label: String(o.label || ''), description: o.description || '' })),

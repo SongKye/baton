@@ -121,6 +121,27 @@ if (!process.argv.includes('--child')) {
     assert(text.includes(answer ? 'updatedInput' : 'deny'));
     assert.equal(runner.answerRun(run.id, 'question-1', answer), false);
   }
+  {
+    // "Needs you": a brand-new run asks before its session file exists — the badge, the Home list and the chat must agree.
+    const indexer = await import('../server/indexer.js');
+    let askEv = null, gotAsk;
+    const asked = new Promise((r) => { gotAsk = r; });
+    const run = start('claude', 'ask');
+    const ended = finished(run, (ev) => { if (ev.t === 'ask') { askEv = ev; gotAsk(); } });
+    await asked;
+    const summary = await indexer.attentionSummary();
+    const list = await indexer.attentionList();
+    const row = list.find((s) => s.key === `claude:${run.sessionId}`);
+    assert.equal(summary.count, list.length, 'badge count matches the Home list');
+    assert.equal(summary.sig, indexer.attentionSig(list), 'badge and Home list describe the same items');
+    assert.ok(row?.runOnly, 'unindexed waiting run is listed');
+    assert.equal(row.attention.kind, 'question');
+    assert.equal(row.attention.detail, 'Pick?');
+    assert.ok(row.attention.at >= run.startedAt, 'question time is when it was asked');
+    assert.equal(runner.answerRun(run.id, askEv.requestId, { 'Pick?': 'Yes' }), true);
+    assert((await ended).ok);
+    assert.equal((await indexer.attentionList()).some((s) => s.key === `claude:${run.sessionId}`), false, 'answered run leaves the list');
+  }
   const denied = start('claude', 'deny');
   assert((await finished(denied)).ok);
   assert(denied.events.some((e) => e.t === 'text' && e.text.includes('deny')));

@@ -100,6 +100,7 @@ const GLYPH = {
   layers: '<path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/>',
   eye: '<path d="M2.5 12c1.7-3.6 5.2-6 9.5-6s7.8 2.4 9.5 6c-1.7 3.6-5.2 6-9.5 6s-7.8-2.4-9.5-6z"/><circle cx="12" cy="12" r="2.6"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/>',
+  helpCircle: '<circle cx="12" cy="12" r="8.5"/><path d="M9.5 9.5a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2-2.5 3.6M12 17h.01"/>',
 };
 const glyph = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${GLYPH[name] || GLYPH.plug}</svg>`;
 const TOOL_ICON = {
@@ -404,8 +405,25 @@ async function loadState() {
     normalizeAgyCatalog(G.state.catalogs?.agy);
     for (const x of G.state.tools || []) if (TOOL[x.id]) TOOL[x.id].installed = x.installed;
     updateRunPill(G.state.runs);
+    updateAttentionBadge(G.state.attention?.count || 0);
+    refreshHomeAttention(G.state.attention?.sig);
     deskNotifyPoll(G.state.lastEventId);
   } catch (e) { /* offline */ }
+}
+
+function updateAttentionBadge(count) {
+  const n = Math.max(0, Number(count) || 0);
+  const tab = $('#tabbar a[data-tab="home"]');
+  if (!tab) return;
+  let b = $('.attn-badge', tab);
+  if (!n) { b?.remove(); return; }
+  if (!b) {
+    b = document.createElement('span');
+    b.className = 'tab-badge attn-badge';
+    tab.append(b);
+  }
+  b.textContent = n > 9 ? '9+' : String(n);
+  b.setAttribute('aria-label', `${t('답변 필요')} ${n}`);
 }
 
 // ---------------------------------------------------------------- desktop system notifications
@@ -851,21 +869,40 @@ function shell({ title, sub = '', right = '', fab = true }) {
 }
 
 // ---------------------------------------------------------------- shared row renderers
-function sessionRow(s, { showProject = true } = {}) {
+function attentionInfo(att) {
+  if (!att?.kind) return null;
+  if (att.kind === 'question') return { label: t('질문 대기'), glyph: 'helpCircle', cls: 'ask', fallback: t('AI가 답변을 기다리고 있어요') };
+  if (att.kind === 'permission') return { label: t('권한 필요'), glyph: 'lock', cls: 'warn', fallback: t('권한이 없어 실행하지 못한 작업이 있어요') };
+  if (att.kind === 'limit') return { label: t('한도 도달'), glyph: 'hourglass', cls: 'warn', fallback: t('사용 한도에 도달했어요') };
+  if (att.kind === 'error') return { label: t('확인 필요'), glyph: 'alert', cls: 'err', fallback: t('지난 실행에서 오류가 발생했어요') };
+  return null;
+}
+function attentionFlag(att) {
+  const info = attentionInfo(att);
+  if (!info) return '';
+  return `<span class="flag attn ${info.cls}">${glyph(info.glyph, 'inl')}${info.label}</span>`;
+}
+function sessionRow(s, { showProject = true, focusAttention = false } = {}) {
   const flags = [];
-  if (s.running) flags.push(`<span class="flag run">${t('응답 중')}</span>`);
-  else if (s.terminal && s.background) flags.push(`<span class="flag warn">${t('백그라운드에서 작업 중')}</span>`);
-  else if (s.terminal) flags.push(`<span class="flag warn">${s.terminal === 'busy' ? t('PC에서 작업 중') : t('PC에서 열림')}</span>`);
+  const attInfo = attentionInfo(s.attention);
+  if (attInfo) flags.push(attentionFlag(s.attention));
+  if (s.running && s.attention?.kind !== 'question') flags.push(`<span class="flag run">${t('응답 중')}</span>`);
+  else if (!s.running && s.terminal && s.background) flags.push(`<span class="flag warn">${t('백그라운드에서 작업 중')}</span>`);
+  else if (!s.running && s.terminal) flags.push(`<span class="flag warn">${s.terminal === 'busy' ? t('PC에서 작업 중') : t('PC에서 열림')}</span>`);
   if (s.automated) flags.push(`<span class="flag">${t('자동')}</span>`);
   else if (s.delegated) flags.push(`<span class="flag" title="${t('Baton 밖에서 다른 도구가 실행해 실제로 작업한 세션')}">${t('외부 실행')}</span>`);
   if (s.notify < 0) flags.push(`<span class="flag bell" title="${t('알림 꺼짐')}">🔕</span>`);
-  const preview = s.lastReply || s.lastPrompt || s.firstPrompt || '';
-  return `<a class="srow" href="#/s/${s.tool}/${encodeURIComponent(s.id)}">
+  const preview = focusAttention && attInfo
+    ? (s.attention.detail || attInfo.fallback)
+    : (s.lastReply || s.lastPrompt || s.firstPrompt || '');
+  const rowCls = focusAttention && attInfo ? `srow srow-attn ${attInfo.cls}` : 'srow';
+  const previewCls = focusAttention && attInfo ? `p attn-p ${attInfo.cls}` : 'p';
+  return `<a class="${rowCls}" href="#/s/${s.tool}/${encodeURIComponent(s.id)}">
     <div class="tool-avatar ${s.tool}">${TOOL[s.tool].short}${s.live ? `<i class="live-dot ${s.running || s.terminal === 'busy' ? 'busy' : ''}"></i>` : ''}</div>
     <div class="body">
       <div class="t">${s.pinned ? '<span>📌</span>' : ''}<span class="tt">${esc(s.title)}</span>${s.unseen ? '<i class="unseen"></i>' : ''}</div>
-      <div class="m"><span>${TOOL[s.tool].name}</span>${showProject && s.project ? `<span>· ${esc(projectName(s.project))}</span>` : ''}<span>· ${ago(s.updated)}</span>${flags.join('')}</div>
-      ${preview ? `<div class="p">${esc(preview)}</div>` : ''}
+      <div class="m"><span>${TOOL[s.tool].name}</span>${showProject && s.project ? `<span>· ${esc(projectName(s.project))}</span>` : ''}<span>· ${ago(focusAttention && s.attention?.at ? s.attention.at : s.updated)}</span>${flags.join('')}</div>
+      ${preview ? `<div class="${previewCls}">${esc(preview)}</div>` : ''}
     </div><span class="srow-acts"><span class="srow-split" role="button" tabindex="0" title="${t('옆 창에 분할 열기')}" aria-label="${t('옆 창에 분할 열기')}">${WS_ICON.split}</span><span class="srow-more" role="button" tabindex="0" aria-label="${t('세션 메뉴')}">${ICON.more}</span></span></a>`;
 }
 /** Session rows have a ⋯ button (and a desktop split-open icon): act directly from the list. */
@@ -944,7 +981,32 @@ async function viewHome(_, params) {
   $('.topbar h1').insertAdjacentHTML('afterbegin', '<span class="baton-mark" aria-hidden="true"></span>');
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:70px"></div></div><div class="section"><div class="skeleton" style="height:200px"></div></div>';
   const d = await api('/api/home');
+  G.homeAttnPolled = null;
+  drawHome(v, d);
+  if (params?.get('update')) updateSheet();
+}
+
+const isHomeRoute = () => /^#?\/?$/.test((location.hash || '#/').split('?')[0]);
+const ATTN_LIMIT = 5;
+function attentionSection(attn, expanded) {
+  if (!attn.length) return '';
+  const head = attn.slice(0, ATTN_LIMIT).map((s) => sessionRow(s, { focusAttention: true })).join('');
+  const rest = attn.length - ATTN_LIMIT;
+  const extra = rest > 0
+    ? `<div class="attn-extra"${expanded ? '' : ' hidden'}>${attn.slice(ATTN_LIMIT).map((s) => sessionRow(s, { focusAttention: true })).join('')}</div>
+      <button type="button" class="attn-more-btn" data-attn-more>${expanded ? t('접기') : t('{n}개 더 보기', { n: rest })}</button>`
+    : '';
+  return `<div class="section" data-section="attention"><div class="section-h"><h2>${glyph('helpCircle', 'inl')}${t('답변 필요')}</h2><span class="count attn-count">${attn.length}</span></div>
+    <div class="card list attn-card">${head}${extra}</div></div>`;
+}
+/** Draws Home from /api/home. `keepUsage` reuses the already-loaded usage card on a quiet refresh. */
+function drawHome(v, d, { keepUsage = null, expanded = false } = {}) {
+  const attn = d.attention || [];
+  G.homeAttnSig = d.attentionSig ?? null;
+  updateAttentionBadge(attn.length);
   const parts = [];
+  // Waiting conversations go first: on a phone they're visible the moment Home opens.
+  parts.push(attentionSection(attn, expanded));
   parts.push(`<div class="stats">
     <div class="card stat"><div class="v">${d.stats.week}</div><div class="l">${t('이번 주 세션')}</div></div>
     <div class="card stat"><div class="v">${d.stats.weekProjects}</div><div class="l">${t('이번 주 프로젝트')}</div></div>
@@ -971,8 +1033,32 @@ async function viewHome(_, params) {
       <div class="list">${d.activeProjects.slice(0, 4).map(projectRow).join('')}</div></div>`);
   }
   v.innerHTML = parts.join('');
-  if (params?.get('update')) updateSheet();
-  homeUsageCard();
+  const attnMore = $('[data-attn-more]', v);
+  if (attnMore) {
+    attnMore.onclick = () => {
+      const box = $('.attn-extra', v);
+      if (!box) return;
+      box.hidden = !box.hidden;
+      attnMore.textContent = box.hidden ? t('{n}개 더 보기', { n: attn.length - ATTN_LIMIT }) : t('접기');
+    };
+  }
+  if (keepUsage) $('#home-usage', v)?.replaceWith(keepUsage);
+  else homeUsageCard();
+}
+/** Home is open and the "Needs you" items changed (answered in another tab, a new question…): redraw in place. */
+async function refreshHomeAttention(sig) {
+  if (sig == null || G.homeAttnSig == null || sig === G.homeAttnSig || sig === G.homeAttnPolled || G.homeRefreshing) return;
+  if (!isHomeRoute() || document.body.classList.contains('chat-mode')) return;
+  const v = $('#view');
+  if (!v) return;
+  G.homeAttnPolled = sig; // ask once per change even if the two snapshots briefly disagree
+  G.homeRefreshing = true;
+  try {
+    const d = await api('/api/home');
+    if (!isHomeRoute() || $('#view') !== v) { G.homeAttnPolled = null; return; }
+    drawHome(v, d, { keepUsage: $('#home-usage', v), expanded: $('.attn-extra', v)?.hidden === false });
+    if (G.homeAttnSig === sig) G.homeAttnPolled = null;
+  } catch { G.homeAttnPolled = null; /* offline: the next poll retries */ } finally { G.homeRefreshing = false; }
 }
 
 /** "What's new" + update in place (git installs) or download link (zip installs). */
@@ -2760,7 +2846,7 @@ function mountChatPane(root, opts = {}) {
     $$('[data-retryfull]', alertsEl).forEach((b) => (b.onclick = () => send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...composerPrefs(tool), perm: 'full' })));
     $$('[data-oc-close]', alertsEl).forEach((b) => (b.onclick = () => {
       outcome = null; renderAlerts();
-      api(`/api/sessions/${tool}/${encodeURIComponent(id)}/outcome`, { method: 'DELETE' }).catch(() => {});
+      api(`/api/sessions/${tool}/${encodeURIComponent(id)}/outcome`, { method: 'DELETE' }).then(() => loadState()).catch(() => {});
     }));
     if (stick) scroll.scrollTop = scroll.scrollHeight;
   };
@@ -2806,6 +2892,7 @@ function mountChatPane(root, opts = {}) {
           try {
             const qs = reqId ? `?requestId=${encodeURIComponent(reqId)}` : '';
             await api(`/api/sessions/${tool}/${encodeURIComponent(id)}/ask${qs}`, { method: 'DELETE' });
+            loadState();
             return true;
           } catch (e) {
             toast(e.message, true);

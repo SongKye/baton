@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **"Needs you" inbox on Home.** Conversations waiting on you (a question, a blocked permission, a usage limit or a failed run) are gathered at the top of Home, with a count on the Home tab, so you can jump straight to them when several AIs run at once. It updates while Home is open; blocked, limited and failed runs leave the list once you've opened that chat, and questions stay until you answer or dismiss them.
+
 ### Changed
 - **Easier split-pane session picking.** "Open session in split pane" now lists the newest sessions first (pinned sessions no longer crowd the top), adds a search box, and offers a new session in another project.
 - **Switch projects from the project panel.** Click the project name at the top of the side panel to show another project's sessions, memory and environment, even when none of its sessions are open.
