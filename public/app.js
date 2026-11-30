@@ -276,6 +276,36 @@ function pick(title, options, current) {
   const body = options.map((o, i) => `<button class="opt-row ${o.danger ? 'danger' : ''}" data-i="${i}">${o.icon ? `<span class="oi">${o.icon}</span>` : ''}<div class="l"><b>${esc(o.label)}</b>${o.desc ? `<span>${esc(o.desc)}</span>` : ''}</div>${current !== undefined && o.value === current ? `<span class="check">${ICON.check}</span>` : ''}</button>`).join('');
   return sheet({ title, body, onMount: (el, close) => $$('.opt-row', el).forEach((b) => (b.onclick = () => close(options[+b.dataset.i].value))) });
 }
+/** Like pick(), with a search box on top. load(q) returns the options for that query (async ok). */
+function searchPick(title, { placeholder = '', load, current } = {}) {
+  return sheet({
+    title,
+    body: `<input type="text" data-search placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" autocomplete="off" style="margin-bottom:8px"><div data-opts aria-live="polite"></div>`,
+    onMount: (el, close) => {
+      const search = $('[data-search]', el), list = $('[data-opts]', el);
+      let serial = 0, timer, rows = [];
+      const draw = async () => {
+        const id = ++serial;
+        let next;
+        try { next = await load(search.value.trim()); } catch (e) { if (id === serial) list.innerHTML = `<p class="small muted">${esc(e.message)}</p>`; return; }
+        if (id !== serial) return;
+        rows = next;
+        list.innerHTML = rows.map((o, i) => `<button class="opt-row" data-i="${i}">${o.icon ? `<span class="oi">${o.icon}</span>` : ''}<div class="l"><b>${esc(o.label)}</b>${o.desc ? `<span>${esc(o.desc)}</span>` : ''}</div>${current !== undefined && o.value === current ? `<span class="check">${ICON.check}</span>` : ''}</button>`).join('')
+          || `<p class="small muted">${t('검색 결과가 없어요')}</p>`;
+        $$('[data-i]', list).forEach((b) => (b.onclick = () => close(rows[+b.dataset.i].value)));
+      };
+      search.oninput = () => { clearTimeout(timer); timer = setTimeout(draw, 160); };
+      search.onkeydown = (e) => {
+        if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        if (rows[0]) close(rows[0].value);
+      };
+      list.innerHTML = `<p class="small muted">${t('불러오는 중…')}</p>`;
+      draw();
+      if (matchMedia('(hover: hover)').matches) setTimeout(() => search.focus(), 30); // no surprise keyboard pop-up on phones
+    },
+  });
+}
 function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
   return sheet({
     title: t('작업 폴더 선택'),
@@ -1554,7 +1584,7 @@ function mountProjectDrawer(root, projectId, opts = {}) {
   let data = null;
 
   root.innerHTML = `<div class="ctx-head">
-      <div class="ctx-head-t"><b data-ctx-name>${esc(projectName(projectId))}</b><span data-ctx-path>${esc(shortPath(projectId))}</span></div>
+      <button type="button" class="ctx-head-t ctx-switch" data-ctx-switch title="${t('다른 프로젝트 보기')}" aria-label="${t('다른 프로젝트 보기')}"><span class="ctx-switch-l"><b data-ctx-name>${esc(projectName(projectId))}</b><span data-ctx-path>${esc(shortPath(projectId))}</span></span><svg class="i ctx-switch-c" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
       <a class="pane-btn" href="#/p/${encodeURIComponent(projectId)}" title="${t('프로젝트 전체 화면으로 열기')}" aria-label="${t('프로젝트 전체 화면으로 열기')}">${WS_ICON.maximize}</a>
       <button type="button" class="pane-btn" data-ctx-close title="${t('패널 닫기')}" aria-label="${t('패널 닫기')}">${WS_ICON.close}</button>
     </div>
@@ -1572,6 +1602,22 @@ function mountProjectDrawer(root, projectId, opts = {}) {
     root.querySelectorAll('[data-ctx-tab]').forEach((x) => x.classList.toggle('on', x.dataset.ctxTab === activeTab));
   };
   root.querySelector('[data-ctx-close]').onclick = () => opts.onClose?.();
+  // Switch the panel to another project without needing an open session there
+  root.querySelector('[data-ctx-switch]').onclick = async () => {
+    let all = null;
+    const pid = await searchPick(t('프로젝트 선택'), {
+      placeholder: t('프로젝트 이름·경로 검색'),
+      current: projectId,
+      load: async (q) => {
+        all ||= (await api('/api/projects')).items || [];
+        const needle = q.toLowerCase();
+        return all
+          .filter((x) => (needle ? `${x.name} ${x.path || ''}`.toLowerCase().includes(needle) : !x.archived || x.id === projectId))
+          .map((x) => ({ value: x.id, icon: glyph(x.pinned ? 'pin' : 'folder'), label: x.name, desc: `${x.path || ''}${x.lastActivity ? ` · ${ago(x.lastActivity)}` : ''}` }));
+      },
+    });
+    if (pid && pid !== projectId && !destroyed) opts.onSwitchProject?.(pid);
+  };
   root.querySelectorAll('[data-ctx-tab]').forEach((b) => {
     b.onclick = () => {
       activeTab = b.dataset.ctxTab;
@@ -6785,7 +6831,7 @@ async function viewScheduled() {
 
 // ---------------------------------------------------------------- boot
 WS = createDesktopWorkspace({
-  app, G, TOOL, ICON, glyph, t, esc, ago, projectName, api, toast, sheet, pick, store,
+  app, G, TOOL, ICON, glyph, t, esc, ago, projectName, api, toast, sheet, pick, searchPick, store,
   mountChatPane, mountNewChatPane, mountProjectDrawer, drawRunPill, render, isKeyboardField,
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

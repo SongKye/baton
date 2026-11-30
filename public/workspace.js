@@ -22,7 +22,7 @@ export const WS_ICON = {
 
 export function createDesktopWorkspace(deps) {
   const {
-    app, G, TOOL, ICON, glyph, t, esc, ago, projectName, api, toast, sheet, pick, store,
+    app, G, TOOL, ICON, glyph, t, esc, ago, projectName, api, toast, sheet, pick, searchPick, store,
     mountChatPane, mountNewChatPane, mountProjectDrawer, drawRunPill, render, isKeyboardField,
   } = deps;
 
@@ -37,7 +37,7 @@ export function createDesktopWorkspace(deps) {
   let drawerResizerEl = null;
   let drawerCtrl = null;
 
-  /** @type {Array<{uid:string, kind:'chat'|'new', tool:string, id?:string, cwd?:string, from?:string, attach?:string, label?:string, flex:number, el?:HTMLElement, ctrl?:any}>} */
+  /** @type {Array<{uid:string, kind:'chat'|'new', tool:string, id?:string, cwd?:string, projectId?:string|null, from?:string, attach?:string, label?:string, flex:number, el?:HTMLElement, ctrl?:any}>} */
   let panes = [];
   let activeUid = null;
   let maximizedUid = null;
@@ -248,33 +248,28 @@ export function createDesktopWorkspace(deps) {
     }
     const curSession = fromPane?.ctrl?.getSession?.();
     const openKeys = openSessionKeys();
-    const opts = [
-      { value: { kind: 'new', cwd: curSession?.cwd || curSession?.project || '' }, icon: glyph('plus'), label: t('새 세션 옆에 열기'), desc: curSession?.project ? projectName(curSession.project) : t('새 대화를 바로 옆 창에서 시작해요') },
-    ];
-    for (const r of (G.runs || [])) {
-      if (!r.sessionId) continue;
-      const k = `${r.tool}:${r.sessionId}`;
-      if (openKeys.has(k)) continue;
-      opts.push({
-        value: { kind: 'chat', tool: r.tool, id: r.sessionId },
-        icon: '<i class="live-dot busy"></i>',
-        label: r.title || r.prompt || t('응답 중'),
-        desc: `${TOOL[r.tool]?.name || r.tool} · ${t('지금 응답 중')}`,
-      });
-    }
-    try {
-      const d = await api('/api/sessions?limit=14');
-      for (const s of (d.items || [])) {
-        if (openKeys.has(`${s.tool}:${s.id}`) || opts.some((o) => o.value?.tool === s.tool && o.value?.id === s.id)) continue;
-        opts.push({
-          value: { kind: 'chat', tool: s.tool, id: s.id },
-          icon: `<span class="tool-badge ${s.tool}">${TOOL[s.tool]?.short || '?'}</span>`,
-          label: s.title,
-          desc: `${TOOL[s.tool]?.name || s.tool}${s.project ? ` · ${projectName(s.project)}` : ''} · ${ago(s.updated)}`,
-        });
+    const curProject = curSession?.project || '';
+    const sessionOpt = (tool, id, label, desc, icon) => ({ value: { kind: 'chat', tool, id }, icon, label, desc });
+    const load = async (q) => {
+      const opts = [];
+      const seen = (tool, id) => openKeys.has(`${tool}:${id}`) || opts.some((o) => o.value?.tool === tool && o.value?.id === id);
+      if (!q) {
+        opts.push({ value: { kind: 'new', cwd: curSession?.cwd || curProject }, icon: glyph('plus'), label: t('새 세션 옆에 열기'), desc: curProject ? projectName(curProject) : t('새 대화를 바로 옆 창에서 시작해요') });
+        opts.push({ value: { kind: 'new', cwd: '' }, icon: glyph('folder'), label: t('다른 프로젝트에서 새 세션'), desc: t('폴더를 골라 옆 창에서 시작해요') });
+        for (const r of (G.runs || [])) {
+          if (!r.sessionId || seen(r.tool, r.sessionId)) continue;
+          opts.push(sessionOpt(r.tool, r.sessionId, r.title || r.prompt || t('응답 중'), `${TOOL[r.tool]?.name || r.tool} · ${t('지금 응답 중')}`, '<i class="live-dot busy"></i>'));
+        }
       }
-    } catch { /* fallback to new + live */ }
-    const chosen = await pick(t('옆 창에 열 세션'), opts);
+      // Newest first (not pinned-first like the session list), so the session you just used is at the top
+      const d = await api(`/api/sessions?sort=recent&limit=${q ? 40 : 25}${q ? `&q=${encodeURIComponent(q)}` : ''}`).catch(() => ({ items: [] }));
+      for (const s of (d.items || [])) {
+        if (seen(s.tool, s.id)) continue;
+        opts.push(sessionOpt(s.tool, s.id, s.title, `${TOOL[s.tool]?.name || s.tool}${s.project ? ` · ${projectName(s.project)}` : ''} · ${ago(s.updated)}`, `<span class="tool-badge ${s.tool}">${TOOL[s.tool]?.short || '?'}</span>`));
+      }
+      return opts;
+    };
+    const chosen = await searchPick(t('옆 창에 열 세션'), { placeholder: t('세션 제목·프로젝트 검색'), load });
     if (!chosen) return;
     addPane(chosen);
   }
@@ -300,6 +295,10 @@ export function createDesktopWorkspace(deps) {
       onMaximize: () => toggleMaximize(pane.uid),
       onToggleProject: (pid) => toggleProjectDrawer(pid),
       onProjectLoaded: (pid) => {
+        // Chat panes reload on every new message; only follow when this pane's project actually changes,
+        // so a project the user picked in the panel's switcher is not replaced on the next reply.
+        if (pid === pane.projectId) return;
+        pane.projectId = pid;
         if (drawer.open && activeUid === pane.uid && pid && pid !== drawer.projectId) {
           openProjectDrawer(pid, { tab: drawer.tab });
         }
@@ -365,7 +364,7 @@ export function createDesktopWorkspace(deps) {
   function replacePane(pane, spec) {
     try { pane.ctrl?.destroy?.(); } catch { /* ignore */ }
     pane.el.innerHTML = '';
-    Object.assign(pane, { kind: spec.kind, tool: spec.tool, id: spec.id, cwd: spec.cwd, from: spec.from, attach: spec.attach, label: spec.label, prefillId: spec.prefillId, prompt: spec.prompt });
+    Object.assign(pane, { projectId: undefined, kind: spec.kind, tool: spec.tool, id: spec.id, cwd: spec.cwd, from: spec.from, attach: spec.attach, label: spec.label, prefillId: spec.prefillId, prompt: spec.prompt });
     const callbacks = {
       isPrimary: panes[0]?.uid === pane.uid,
       splitMode: panes.length > 1,
@@ -377,6 +376,10 @@ export function createDesktopWorkspace(deps) {
       onMaximize: () => toggleMaximize(pane.uid),
       onToggleProject: (pid) => toggleProjectDrawer(pid),
       onProjectLoaded: (pid) => {
+        // Chat panes reload on every new message; only follow when this pane's project actually changes,
+        // so a project the user picked in the panel's switcher is not replaced on the next reply.
+        if (pid === pane.projectId) return;
+        pane.projectId = pid;
         if (drawer.open && activeUid === pane.uid && pid && pid !== drawer.projectId) {
           openProjectDrawer(pid, { tab: drawer.tab });
         }
@@ -405,6 +408,7 @@ export function createDesktopWorkspace(deps) {
       openKeys: openSessionKeys(),
       onTabChange: (nextTab) => { drawer.tab = nextTab; store.set('drawerTab', nextTab); },
       onClose: () => closeProjectDrawer(),
+      onSwitchProject: (pid) => openProjectDrawer(pid, { tab: drawer.tab }),
       onOpenSession: (tool, id) => {
         const existing = panes.find((p) => p.kind === 'chat' && p.tool === tool && p.id === id);
         if (existing) { focusPane(existing.uid, { focusInput: true }); return; }

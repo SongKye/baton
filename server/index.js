@@ -247,7 +247,9 @@ route('GET', '/api/sessions', async (req, url) => {
   if (sp.get('automated') === '1') list = list.filter((s) => s.automated || s.delegated); // Home widget's "all"
   const q = sp.get('q');
   if (q) list = list.filter((s) => matches(s, q));
-  list.sort((a, b) => (b.pinned - a.pinned) || (b.live - a.live) || (b.updated - a.updated));
+  // sort=recent: plain newest-first (pickers); default keeps pinned and live sessions on top (session list)
+  if (sp.get('sort') === 'recent') list.sort((a, b) => b.updated - a.updated);
+  else list.sort((a, b) => (b.pinned - a.pinned) || (b.live - a.live) || (b.updated - a.updated));
   const offset = Number(sp.get('offset') || 0), limit = Math.min(200, Number(sp.get('limit') || 60));
   return { total: list.length, items: list.slice(offset, offset + limit).map(sessionView) };
 });

@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Changed
+- **Easier split-pane session picking.** "Open session in split pane" now lists the newest sessions first (pinned sessions no longer crowd the top), adds a search box, and offers a new session in another project.
+- **Switch projects from the project panel.** Click the project name at the top of the side panel to show another project's sessions, memory and environment, even when none of its sessions are open.
+
 ## [0.15.0] - 2026-11-29
 
 ### Added
