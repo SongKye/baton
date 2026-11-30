@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { ROOT, HOME, DAY, clip, shortHome } from './util.js';
 import * as store from './store.js';
-import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh, compareAttention, attentionCount, continuedOutside } from './indexer.js';
+import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
 import { gitInfo, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
 import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
 import { catalogs, fromLine } from './models.js';
@@ -106,11 +106,11 @@ const routes = [];
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn });
 
 route('GET', '/api/state', async () => ({
+  attention: await attentionSummary(), // { count, sig } — same items as Home's "Needs you" list
   settings: store.getSettings(),
   catalogs: catalogs(),
   vapidPublicKey,
   unread: store.unreadCount(),
-  attentionCount: await attentionCount(),
   lastEventId: store.lastEventId(),
   runs: listRuns().filter((r) => r.status === 'running'),
   home: shortHome(HOME),
@@ -195,7 +195,7 @@ route('POST', '/api/setup/jobs/:id/stop', async (req, url, { id }) => ({ ok: sto
 route('GET', '/api/home', async () => {
   const sessions = await decoratedSessions();
   const projects = await projectsList();
-  const attention = sessions.filter((s) => s.attention).sort(compareAttention);
+  const attention = await attentionList(sessions);
   const live = sessions.filter((s) => s.live && !s.attention).slice(0, 12);
   // Runs the user didn't start themselves (automated, external runs) are not "where I left off": they get
   // their own Home widget instead of crowding "Continue". Live and pinned ones still show at the top.
@@ -208,7 +208,7 @@ route('GET', '/api/home', async () => {
   const activeProjects = [...visibleProjects].sort((a, b) => b.lastActivity - a.lastActivity).slice(0, 6);
   const week = sessions.filter((s) => !unattended(s) && Date.now() - s.updated < 7 * DAY);
   return {
-    attention: attention.map(sessionView),
+    attention: attention.map(sessionView), attentionSig: attentionSig(attention),
     live: live.map(sessionView), recent: recent.map(sessionView), pinned: pinned.map(sessionView),
     activeProjects,
     unattended: { items: bg.slice(0, 4).map(sessionView), total: bg.length, today: bg.filter((s) => s.updated >= dayStart).length },
@@ -265,7 +265,13 @@ route('GET', '/api/sessions', async (req, url) => {
 
 route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
   const s = await findSession(tool, decodeURIComponent(id));
-  if (!s) return [404, { error: tr('세션을 찾을 수 없어요') }];
+  if (!s) {
+    // A brand-new Baton run can ask before its session file is indexed: open it from the run so the question shows.
+    const run = activeRunFor(`${tool}:${decodeURIComponent(id)}`);
+    const row = run && runOnlySession(run);
+    if (!row) return [404, { error: tr('세션을 찾을 수 없어요') }];
+    return { session: sessionView(row), ...pageMessages([], null, 80), messages: [], run: publicRun(run), outcome: null, pendingAsk: null, askMcpStrict: false, links: { from: [], to: [] } };
+  }
   const before = url.searchParams.has('before') ? Number(url.searchParams.get('before')) : null;
   const msgs = await readMessages(s);
   const page = pageMessages(msgs, before, Number(url.searchParams.get('limit') || 80));
@@ -279,19 +285,19 @@ route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
   const links = { from: lk.from.map(describe), to: lk.to.map(describe) };
   let pendingAsk = run ? null : store.getPendingAsk(s.key);
   // If the session was continued outside Baton (e.g. PC terminal) after the ask/outcome turn ended, expire the stale card.
-  if (pendingAsk && continuedOutside(s.updated, pendingAsk.at)) {
+  if (pendingAsk && continuedOutside(s, pendingAsk.at)) {
     store.clearPendingAsk(s.key, pendingAsk.requestId);
     pendingAsk = null;
   }
   let outcome = run ? null : store.getRunOutcome(s.key);
-  if (outcome && continuedOutside(s.updated, outcome.at)) {
+  if (outcome && continuedOutside(s, outcome.at)) {
     store.clearRunOutcome(s.key);
     outcome = null;
   }
   const metaRow = store.getSessionMeta(s.key);
   // Runs where Baton verified structured ask tooling (Claude AskUserQuestion or loaded MCP ask_user) use strict plain-text fallback
   // unless the session was later continued outside Baton (e.g. PC terminal).
-  const askMcpStrict = Boolean(metaRow?.ask_mcp_at && !continuedOutside(s.updated, metaRow.ask_mcp_at));
+  const askMcpStrict = Boolean(metaRow?.ask_mcp_at && !continuedOutside(s, metaRow.ask_mcp_at));
   return { session: sessionView(view), ...page, messages: page.messages.map((message) => {
     const { imageRefs, ...m } = slimMessage(message);
     return { ...m, ...(imageRefs?.length ? { imageUrls: imageRefs.map((ref) => `/api/sessions/claude/${encodeURIComponent(s.id)}/images/${ref}`) } : {}) };

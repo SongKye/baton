@@ -405,7 +405,8 @@ async function loadState() {
     normalizeAgyCatalog(G.state.catalogs?.agy);
     for (const x of G.state.tools || []) if (TOOL[x.id]) TOOL[x.id].installed = x.installed;
     updateRunPill(G.state.runs);
-    updateAttentionBadge(G.state.attentionCount || 0);
+    updateAttentionBadge(G.state.attention?.count || 0);
+    refreshHomeAttention(G.state.attention?.sig);
     deskNotifyPoll(G.state.lastEventId);
   } catch (e) { /* offline */ }
 }
@@ -980,25 +981,37 @@ async function viewHome(_, params) {
   $('.topbar h1').insertAdjacentHTML('afterbegin', '<span class="baton-mark" aria-hidden="true"></span>');
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:70px"></div></div><div class="section"><div class="skeleton" style="height:200px"></div></div>';
   const d = await api('/api/home');
+  drawHome(v, d);
+  if (params?.get('update')) updateSheet();
+}
+
+const isHomeRoute = () => /^#?\/?$/.test((location.hash || '#/').split('?')[0]);
+const ATTN_LIMIT = 5;
+function attentionSection(attn, expanded) {
+  if (!attn.length) return '';
+  const head = attn.slice(0, ATTN_LIMIT).map((s) => sessionRow(s, { focusAttention: true })).join('');
+  const rest = attn.length - ATTN_LIMIT;
+  const extra = rest > 0
+    ? `<div class="attn-extra"${expanded ? '' : ' hidden'}>${attn.slice(ATTN_LIMIT).map((s) => sessionRow(s, { focusAttention: true })).join('')}</div>
+      <button type="button" class="attn-more-btn" data-attn-more>${expanded ? t('접기') : t('{n}개 더 보기', { n: rest })}</button>`
+    : '';
+  return `<div class="section" data-section="attention"><div class="section-h"><h2>${glyph('helpCircle', 'inl')}${t('답변 필요')}</h2><span class="count attn-count">${attn.length}</span></div>
+    <div class="card list attn-card">${head}${extra}</div></div>`;
+}
+/** Draws Home from /api/home. `keepUsage` reuses the already-loaded usage card on a quiet refresh. */
+function drawHome(v, d, { keepUsage = null, expanded = false } = {}) {
+  const attn = d.attention || [];
+  G.homeAttnSig = d.attentionSig ?? null;
+  updateAttentionBadge(attn.length);
   const parts = [];
+  // Waiting conversations go first: on a phone they're visible the moment Home opens.
+  parts.push(attentionSection(attn, expanded));
   parts.push(`<div class="stats">
     <div class="card stat"><div class="v">${d.stats.week}</div><div class="l">${t('이번 주 세션')}</div></div>
     <div class="card stat"><div class="v">${d.stats.weekProjects}</div><div class="l">${t('이번 주 프로젝트')}</div></div>
     <div class="card stat"><div class="v">${d.stats.projects}</div><div class="l">${t('전체 프로젝트')}</div></div>
   </div>`);
   parts.push('<div class="section" id="home-usage"><div class="skeleton" style="height:84px"></div></div>');
-  const attn = d.attention || [];
-  updateAttentionBadge(attn.length);
-  const ATTN_LIMIT = 5;
-  if (attn.length) {
-    const head = attn.slice(0, ATTN_LIMIT).map((s) => sessionRow(s, { focusAttention: true })).join('');
-    const extra = attn.length > ATTN_LIMIT
-      ? `<div class="attn-extra" hidden>${attn.slice(ATTN_LIMIT).map((s) => sessionRow(s, { focusAttention: true })).join('')}</div>
-        <button type="button" class="attn-more-btn" data-attn-more>${t('{n}개 더 보기', { n: attn.length - ATTN_LIMIT })}</button>`
-      : '';
-    parts.push(`<div class="section" data-section="attention"><div class="section-h"><h2>${glyph('helpCircle', 'inl')}${t('답변 필요')}</h2><span class="count attn-count">${attn.length}</span></div>
-      <div class="card list attn-card">${head}${extra}</div></div>`);
-  }
   if (d.live.length) {
     parts.push(`<div class="section"><div class="section-h"><h2>${t('지금 진행 중')}</h2><span class="count">${d.live.length}</span></div>
       <div class="card list">${d.live.map((s) => sessionRow(s)).join('')}</div></div>`);
@@ -1021,16 +1034,29 @@ async function viewHome(_, params) {
   v.innerHTML = parts.join('');
   const attnMore = $('[data-attn-more]', v);
   if (attnMore) {
-    const rest = attn.length - ATTN_LIMIT;
     attnMore.onclick = () => {
       const box = $('.attn-extra', v);
       if (!box) return;
       box.hidden = !box.hidden;
-      attnMore.textContent = box.hidden ? t('{n}개 더 보기', { n: rest }) : t('접기');
+      attnMore.textContent = box.hidden ? t('{n}개 더 보기', { n: attn.length - ATTN_LIMIT }) : t('접기');
     };
   }
-  if (params?.get('update')) updateSheet();
-  homeUsageCard();
+  if (keepUsage) $('#home-usage', v)?.replaceWith(keepUsage);
+  else homeUsageCard();
+}
+/** Home is open and the "Needs you" items changed (answered in another tab, a new question…): redraw in place. */
+async function refreshHomeAttention(sig) {
+  if (sig == null || G.homeAttnSig == null || sig === G.homeAttnSig || sig === G.homeAttnPolled || G.homeRefreshing) return;
+  if (!isHomeRoute() || document.body.classList.contains('chat-mode')) return;
+  const v = $('#view');
+  if (!v) return;
+  G.homeAttnPolled = sig; // ask once per change even if the two snapshots briefly disagree
+  G.homeRefreshing = true;
+  try {
+    const d = await api('/api/home');
+    if (!isHomeRoute() || $('#view') !== v) return;
+    drawHome(v, d, { keepUsage: $('#home-usage', v), expanded: $('.attn-extra', v)?.hidden === false });
+  } catch { /* offline: the next poll retries */ } finally { G.homeRefreshing = false; }
 }
 
 /** "What's new" + update in place (git installs) or download link (zip installs). */

@@ -11,49 +11,58 @@ import { allSessionMeta, allProjectMeta, allPendingAsks, allRunOutcomes, clearPe
 import { activeRunFor, childPids, listRuns } from './runner.js';
 import { trashedKeys } from './trash.js';
 import { isInternalCwd, clip } from './util.js';
+import { tr } from './i18n.js';
 
 export const ATTENTION_PRIORITY = { question: 0, permission: 1, limit: 2, error: 3 };
 
-export function continuedOutside(updated, at) {
-  return Boolean(updated && at && updated > at + 5000);
+/**
+ * When the conversation itself last moved. Claude and Codex record a per-message timestamp (`progress`) that
+ * bookkeeping records (title changes, snapshots, token counts) don't bump; the other sources only expose a
+ * whole-session modification time.
+ */
+function lastActivityAt(s) {
+  if (s?.tool === 'claude' || s?.tool === 'codex') return s.progress || 0;
+  return s?.updated || 0;
 }
+
+/** Was the conversation continued outside Baton (e.g. a PC terminal) after `at` (an ask / outcome / marker)? */
+export function continuedOutside(s, at) {
+  const t = lastActivityAt(s);
+  return Boolean(t && at && t > at + 5000);
+}
+
+const oneLineClip = (v) => { const x = String(v || '').replace(/\s+/g, ' ').trim(); return x ? clip(x, 140) : null; };
 
 /**
  * Derive the highest-priority "Needs you" attention state for a session.
  * Priority: question > permission > limit > error.
- * Automatically expires persisted ask/outcome records if the session was later continued outside Baton.
+ * Questions stay until answered or dismissed. A blocked / limited / failed run stops asking for attention once
+ * the user has opened that chat after it happened (the card stays in the chat until closed).
+ * Persisted ask/outcome records expire when the conversation was later continued outside Baton.
  */
-export function attentionOf(s, { run = null, pendingAsk = null, outcome = null, onExpireAsk = null, onExpireOutcome = null } = {}) {
+export function attentionOf(s, { run = null, pendingAsk = null, outcome = null, lastSeen = null, onExpireAsk = null, onExpireOutcome = null } = {}) {
   if (run) {
     const qs = run.pendingAsk?.input?.questions || run.deferredAsk?.questions;
     if (Array.isArray(qs) && qs.length) {
-      const q = String(qs[0]?.question || '').replace(/\s+/g, ' ').trim();
-      return { kind: 'question', detail: q ? clip(q, 140) : null, at: run.startedAt || Date.now(), live: true };
+      const at = run.pendingAsk?.at || run.deferredAsk?.at || run.startedAt || Date.now();
+      return { kind: 'question', detail: oneLineClip(qs[0]?.question), at, live: true };
     }
     return null;
   }
   if (pendingAsk?.questions?.length) {
-    if (continuedOutside(s.updated, pendingAsk.at)) {
-      onExpireAsk?.(pendingAsk);
-    } else {
-      const q = String(pendingAsk.questions[0]?.question || '').replace(/\s+/g, ' ').trim();
-      return { kind: 'question', detail: q ? clip(q, 140) : null, at: pendingAsk.at || s.updated || Date.now(), live: false };
-    }
+    if (continuedOutside(s, pendingAsk.at)) onExpireAsk?.(pendingAsk);
+    else return { kind: 'question', detail: oneLineClip(pendingAsk.questions[0]?.question), at: pendingAsk.at || s.updated || Date.now(), live: false };
   }
   if (outcome?.kind) {
-    if (continuedOutside(s.updated, outcome.at)) {
-      onExpireOutcome?.(outcome);
-    } else if (outcome.kind === 'denied') {
+    const at = outcome.at || s.updated || Date.now();
+    if (continuedOutside(s, outcome.at)) { onExpireOutcome?.(outcome); return null; }
+    if (lastSeen && lastSeen > at) return null; // already looked at in the chat
+    if (outcome.kind === 'denied') {
       const tools = (outcome.denied || []).map((d) => (typeof d === 'string' ? d : d?.tool || d?.name || '')).filter(Boolean).slice(0, 4).join(', ');
-      const detail = tools || String(outcome.error || '').replace(/\s+/g, ' ').trim();
-      return { kind: 'permission', detail: detail ? clip(detail, 140) : null, at: outcome.at || s.updated || Date.now(), live: false };
-    } else if (outcome.kind === 'limited') {
-      const detail = String(outcome.error || '').replace(/\s+/g, ' ').trim();
-      return { kind: 'limit', detail: detail ? clip(detail, 140) : null, at: outcome.at || s.updated || Date.now(), live: false };
-    } else if (outcome.kind === 'error') {
-      const detail = String(outcome.error || '').replace(/\s+/g, ' ').trim();
-      return { kind: 'error', detail: detail ? clip(detail, 140) : null, at: outcome.at || s.updated || Date.now(), live: false };
+      return { kind: 'permission', detail: oneLineClip(tools || outcome.error), at, live: false };
     }
+    if (outcome.kind === 'limited') return { kind: 'limit', detail: oneLineClip(outcome.error), at, live: false };
+    if (outcome.kind === 'error') return { kind: 'error', detail: oneLineClip(outcome.error), at, live: false };
   }
   return null;
 }
@@ -63,6 +72,42 @@ export function compareAttention(a, b) {
   const pb = ATTENTION_PRIORITY[b.attention?.kind] ?? 99;
   if (pa !== pb) return pa - pb;
   return (b.attention?.at || b.updated || 0) - (a.attention?.at || a.updated || 0);
+}
+
+/** Session-like row for a Baton run that is waiting on the user but whose session file isn't indexed yet. */
+export function runOnlySession(run) {
+  if (!run?.sessionId) return null;
+  const key = `${run.tool}:${run.sessionId}`;
+  const title = run.title || clip(String(run.prompt || '').replace(/\s+/g, ' ').trim(), 80) || tr('(제목 없음)');
+  return {
+    key, tool: run.tool, id: run.sessionId, title, cwd: run.cwd, project: run.cwd ? projectRoot(run.cwd) : null,
+    created: run.startedAt, updated: run.startedAt, progress: 0, lastPrompt: clip(String(run.prompt || ''), 240), firstPrompt: clip(String(run.prompt || ''), 240),
+    model: run.model || null, pinned: false, hidden: false, running: run.id, live: true, runOnly: true,
+  };
+}
+
+/** Waiting runs whose session isn't in `knownKeys` (too new for the index), as attention rows. */
+function waitingRunRows(knownKeys) {
+  const meta = allSessionMeta();
+  const trashed = trashedKeys();
+  const out = [];
+  for (const pr of listRuns()) {
+    if (pr.status !== 'running' || !pr.waiting || !pr.sessionId) continue;
+    const key = `${pr.tool}:${pr.sessionId}`;
+    if (knownKeys.has(key) || trashed.has(key) || meta.get(key)?.hidden) continue;
+    const run = activeRunFor(key);
+    const row = run && runOnlySession(run);
+    const attention = row && attentionOf(row, { run });
+    if (attention) out.push({ ...row, attention });
+  }
+  return out;
+}
+
+/** Everything on the "Needs you" list, highest priority first. `sessions` = decoratedSessions() when already loaded. */
+export async function attentionList(sessions = null) {
+  const list = sessions || await decoratedSessions();
+  const snap = await getSnapshot();
+  return [...list.filter((s) => s.attention), ...waitingRunRows(snap.byKey)].sort(compareAttention);
 }
 
 let snapshot = { at: 0, sessions: [], byKey: new Map(), byFile: new Map() };
@@ -128,6 +173,7 @@ export async function decoratedSessions({ includeHidden } = {}) {
       run,
       pendingAsk: asks.get(s.key) || null,
       outcome: outcomes.get(s.key) || null,
+      lastSeen: m?.last_seen || null,
       onExpireAsk: (a) => clearPendingAsk(s.key, a.requestId),
       onExpireOutcome: () => clearRunOutcome(s.key),
     }) : null;
@@ -151,33 +197,38 @@ export async function decoratedSessions({ includeHidden } = {}) {
   return out;
 }
 
-/** Fast attention count for /api/state polling (avoids spawning liveSessions process scans). */
-export async function attentionCount() {
-  const snap = await getSnapshot();
+/**
+ * "Needs you" count for the 5-second /api/state poll. Reads the session list already in memory (no folder scan,
+ * no process scan) plus the DB and the in-memory runs, and returns the same items /api/home lists, so the tab
+ * badge and the Home inbox never disagree. `sig` changes whenever an item appears, goes or changes.
+ */
+export async function attentionSummary() {
+  const snap = snapshot.at ? snapshot : await getSnapshot();
   const meta = allSessionMeta();
   const asks = allPendingAsks();
   const outcomes = allRunOutcomes();
   const trashed = trashedKeys();
-  let count = 0;
+  const items = [];
   for (const s of snap.sessions) {
     if (trashed.has(s.key)) continue;
-    if (meta.get(s.key)?.hidden) continue;
-    const run = activeRunFor(s.key);
+    const m = meta.get(s.key);
+    if (m?.hidden) continue;
     const att = attentionOf(s, {
-      run,
+      run: activeRunFor(s.key),
       pendingAsk: asks.get(s.key) || null,
       outcome: outcomes.get(s.key) || null,
+      lastSeen: m?.last_seen || null,
       onExpireAsk: (a) => clearPendingAsk(s.key, a.requestId),
       onExpireOutcome: () => clearRunOutcome(s.key),
     });
-    if (att) count++;
+    if (att) items.push({ key: s.key, attention: att });
   }
-  for (const r of listRuns()) {
-    if (r.status !== 'running' || !r.waiting) continue;
-    const key = r.sessionId ? `${r.tool}:${r.sessionId}` : null;
-    if (!key || !snap.byKey.has(key)) count++;
-  }
-  return count;
+  items.push(...waitingRunRows(snap.byKey));
+  return { count: items.length, sig: attentionSig(items) };
+}
+
+export function attentionSig(items) {
+  return items.map((x) => `${x.key}|${x.attention.kind}|${x.attention.at}`).sort().join(',');
 }
 
 export async function projectsList() {

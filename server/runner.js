@@ -256,7 +256,7 @@ function claudeParser(run) {
       const r = e.request || {};
       if (r.subtype === 'can_use_tool' && r.tool_name === 'AskUserQuestion' && Array.isArray(r.input?.questions)) {
         // the agent asks the user to choose — show it in the chat and wait for the answer (answerRun)
-        run.pendingAsk = { requestId: e.request_id, input: r.input };
+        run.pendingAsk = { requestId: e.request_id, input: r.input, at: Date.now() };
         run.emit({ t: 'ask', requestId: e.request_id, questions: r.input.questions.map((q) => ({
           question: String(q.question || ''), header: q.header || '', multiSelect: Boolean(q.multiSelect),
           options: (q.options || []).map((o) => ({ label: String(o.label || ''), description: o.description || '' })),

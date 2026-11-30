@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { attentionOf, compareAttention } from '../server/indexer.js';
+import { attentionOf, compareAttention, continuedOutside } from '../server/indexer.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -62,9 +62,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   assert.equal(err?.kind, 'error');
   assert.equal(err?.detail, 'Network error');
 
-  // Stale expiry when session was updated outside Baton (> 5s after ask/outcome)
+  // Stale expiry when the conversation was continued outside Baton (> 5s after ask/outcome)
   let expiredAsk = false, expiredOutcome = false;
-  const stale = attentionOf({ key: 'codex:s', updated: now + 10_000 }, {
+  const stale = attentionOf({ key: 'opencode:s', tool: 'opencode', updated: now + 10_000 }, {
     pendingAsk: { requestId: 'r-old', questions: [{ question: 'Old Q' }], at: now },
     outcome: { kind: 'error', error: 'Old err', at: now },
     onExpireAsk: () => { expiredAsk = true; },
@@ -73,6 +73,26 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   assert.equal(stale, null, 'stale ask and outcome must expire');
   assert.equal(expiredAsk, true);
   assert.equal(expiredOutcome, true);
+
+  // Claude/Codex: only new conversation messages count — a title change (file updated, no new message) keeps the cards
+  for (const tool of ['claude', 'codex']) {
+    const renamed = { key: `${tool}:r`, tool, updated: now + 60_000, progress: now - 2000 };
+    const never = () => assert.fail(`${tool}: a metadata-only update must not expire cards`);
+    assert.equal(attentionOf(renamed, { pendingAsk: { requestId: 'r', questions: [{ question: 'Q?' }], at: now }, onExpireAsk: never })?.kind, 'question');
+    assert.equal(attentionOf(renamed, { outcome: { kind: 'error', error: 'x', at: now }, onExpireOutcome: never })?.kind, 'error');
+    assert.equal(continuedOutside(renamed, now), false);
+    assert.equal(continuedOutside({ ...renamed, progress: now + 60_000 }, now), true, `${tool}: a real follow-up expires them`);
+  }
+
+  // Opened in the chat after it happened: blocked / limited / failed runs leave the inbox, questions stay
+  for (const kind of ['denied', 'limited', 'error']) {
+    assert.equal(attentionOf(base, { outcome: { kind, error: 'x', denied: ['Bash'], at: now - 1000 }, lastSeen: now }), null, `${kind} seen`);
+    assert.ok(attentionOf(base, { outcome: { kind, error: 'x', denied: ['Bash'], at: now - 1000 }, lastSeen: now - 5000 }), `${kind} not yet seen`);
+  }
+  assert.equal(attentionOf(base, { pendingAsk: { requestId: 'r', questions: [{ question: 'Q?' }], at: now - 1000 }, lastSeen: now })?.kind, 'question');
+
+  // A live question is dated when it was asked, not when the run started
+  assert.equal(attentionOf(base, { run: { startedAt: now - 600_000, pendingAsk: { at: now - 1000, input: { questions: [{ question: 'Q?' }] } } } })?.at, now - 1000);
 
   // Priority & recency sorting
   const rows = [
@@ -110,12 +130,15 @@ try {
   const codexDir = path.join(home, '.codex', 'sessions', '2026', '11', '30');
   await fs.mkdir(codexDir, { recursive: true });
   const now = Date.now();
-  const seedSession = async (id, prompt, mtimeMs = now, extraMeta = {}) => {
+  const seedSession = async (id, prompt, mtimeMs = now, extraMeta = {}, { metaOnlyAt = null } = {}) => {
     const file = path.join(codexDir, `rollout-2026-11-30T10-00-00-${id}.jsonl`);
+    const ts = new Date(mtimeMs).toISOString();
     const lines = [
-      JSON.stringify({ type: 'session_meta', payload: { id, cwd: proj, timestamp: new Date(mtimeMs - 1000).toISOString(), ...extraMeta } }),
-      JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: prompt } }),
-      JSON.stringify({ type: 'event_msg', payload: { type: 'agent_message', message: 'Working on it.' } }),
+      JSON.stringify({ timestamp: new Date(mtimeMs - 1000).toISOString(), type: 'session_meta', payload: { id, cwd: proj, timestamp: new Date(mtimeMs - 1000).toISOString(), ...extraMeta } }),
+      JSON.stringify({ timestamp: ts, type: 'event_msg', payload: { type: 'user_message', message: prompt } }),
+      JSON.stringify({ timestamp: ts, type: 'event_msg', payload: { type: 'agent_message', message: 'Working on it.' } }),
+      // bookkeeping only (token counts): the file changes but the conversation doesn't
+      ...(metaOnlyAt ? [JSON.stringify({ timestamp: new Date(metaOnlyAt).toISOString(), type: 'event_msg', payload: { type: 'token_count', info: null } })] : []),
     ];
     await fs.writeFile(file, lines.join('\n') + '\n');
     const sec = mtimeMs / 1000;
@@ -129,6 +152,8 @@ try {
   await seedSession('s-hidden', 'Hidden error session', now - 1000);
   await seedSession('s-normal', 'Normal recent session', now - 500);
   await seedSession('s-stale', 'Continued outside session', now + 20_000);
+  await seedSession('s-meta', 'Bookkeeping-only update session', now - 1500, {}, { metaOnlyAt: now + 20_000 });
+  await seedSession('s-seen', 'Already opened error session', now - 1200);
   await seedSession('s-auto', 'External script session', now - 400, { source: 'exec' });
 
   // Seed Baton DB records directly inside isolated app copy
@@ -137,7 +162,7 @@ try {
 
   const seedScript = `
     import * as store from './server/store.js';
-    store.setKV('baton_codex_ids', ['s-ask', 's-perm', 's-limit', 's-err', 's-hidden', 's-normal', 's-stale']);
+    store.setKV('baton_codex_ids', ['s-ask', 's-perm', 's-limit', 's-err', 's-hidden', 's-normal', 's-stale', 's-meta', 's-seen']);
     store.setPendingAsk('codex:s-ask', { requestId: 'req-1', questions: [{ question: 'Use SQLite or Postgres?' }] });
     store.setRunOutcome('codex:s-perm', { kind: 'denied', denied: ['Bash'] });
     store.setRunOutcome('codex:s-limit', { kind: 'limited', error: 'Quota exceeded' });
@@ -145,6 +170,9 @@ try {
     store.setRunOutcome('codex:s-hidden', { kind: 'error', error: 'Should stay hidden' });
     store.patchSessionMeta('codex:s-hidden', { hidden: true });
     store.setRunOutcome('codex:s-stale', { kind: 'error', error: 'Old error' });
+    store.setRunOutcome('codex:s-meta', { kind: 'error', error: 'Still unresolved' });
+    store.setRunOutcome('codex:s-seen', { kind: 'error', error: 'Seen already' });
+    store.patchSessionMeta('codex:s-seen', { last_seen: Date.now() + 60_000 });
   `;
   await new Promise((resolve, reject) => {
     const p = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', seedScript], { cwd: app, env, stdio: 'inherit' });
@@ -171,14 +199,15 @@ try {
   assert.ok(ready, `isolated server failed to boot:\n${log.slice(-1000)}`);
 
   const st1 = await (await fetch(`${base}/api/state`)).json();
-  assert.equal(st1.attentionCount, 4, `expected 4 attention sessions, got ${st1.attentionCount}`);
+  assert.equal(st1.attention.count, 5, `expected 5 attention sessions, got ${st1.attention.count}`);
 
   const home1 = await (await fetch(`${base}/api/home`)).json();
   assert.deepEqual(
     home1.attention.map((s) => `${s.id}:${s.attention.kind}`),
-    ['s-ask:question', 's-perm:permission', 's-limit:limit', 's-err:error'],
-    'home.attention must be ordered by priority and exclude hidden/stale sessions',
+    ['s-ask:question', 's-perm:permission', 's-limit:limit', 's-meta:error', 's-err:error'],
+    'home.attention must be ordered by priority and exclude hidden/stale/already-seen sessions',
   );
+  assert.equal(home1.attentionSig, st1.attention.sig, 'badge and Home list describe the same items');
   assert.equal(home1.attention[0].attention.detail, 'Use SQLite or Postgres?');
   assert.equal(home1.attention[1].attention.detail, 'Bash');
 
@@ -194,10 +223,16 @@ try {
   assert.equal((await fetch(`${base}/api/sessions/codex/s-perm/outcome`, { method: 'DELETE' })).status, 200);
 
   const st2 = await (await fetch(`${base}/api/state`)).json();
-  assert.equal(st2.attentionCount, 2, 'attentionCount drops immediately after dismiss');
+  assert.equal(st2.attention.count, 3, 'attention count drops immediately after dismiss');
+  assert.notEqual(st2.attention.sig, st1.attention.sig, 'signature changes so an open Home redraws');
 
   const home2 = await (await fetch(`${base}/api/home`)).json();
-  assert.deepEqual(home2.attention.map((s) => s.id), ['s-limit', 's-err']);
+  assert.deepEqual(home2.attention.map((s) => s.id), ['s-limit', 's-meta', 's-err']);
+  assert.equal(home2.attentionSig, st2.attention.sig);
+
+  // A bookkeeping-only update must not delete the card when the chat is opened
+  const metaDetail = await (await fetch(`${base}/api/sessions/codex/s-meta?seen=0`)).json();
+  assert.equal(metaDetail.outcome?.kind, 'error', 'metadata-only update keeps the outcome card');
 
   // Stale session's outcome was also expired cleanly on GET /api/sessions/codex/s-stale
   const staleDetail = await (await fetch(`${base}/api/sessions/codex/s-stale`)).json();
@@ -209,5 +244,5 @@ try {
     child.kill('SIGTERM');
     await new Promise((r) => child.once('exit', r));
   }
-  await fs.rm(tmp, { recursive: true, force: true });
+  await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
 }
