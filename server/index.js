@@ -78,9 +78,11 @@ function sessionView(s) {
     pinned: s.pinned, hidden: s.hidden, terminal: s.terminal, running: s.running, live: s.live, unseen: s.unseen, agentName: s.agentName, notify: s.notify || 0,
   };
 }
-function matches(s, q) {
+function matches(s, q, projectNames) {
   if (!q) return true;
-  const hay = `${s.title}\n${s.firstPrompt}\n${s.lastPrompt}\n${s.lastReply}\n${s.cwd}`.toLowerCase();
+  // Also match what the UI shows: the project's display name and ~-shortened paths
+  const extra = projectNames ? `\n${projectNames.get(s.project) || ''}\n${shortHome(s.cwd || '')}\n${s.project ? shortHome(s.project) : ''}` : '';
+  const hay = `${s.title}\n${s.firstPrompt}\n${s.lastPrompt}\n${s.lastReply}\n${s.cwd}${extra}`.toLowerCase();
   return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
 }
 function resolveCwd(p) {
@@ -246,8 +248,13 @@ route('GET', '/api/sessions', async (req, url) => {
   if (sp.get('hidden') === '1') list = list.filter((s) => s.hidden);
   if (sp.get('automated') === '1') list = list.filter((s) => s.automated || s.delegated); // Home widget's "all"
   const q = sp.get('q');
-  if (q) list = list.filter((s) => matches(s, q));
-  list.sort((a, b) => (b.pinned - a.pinned) || (b.live - a.live) || (b.updated - a.updated));
+  if (q) {
+    const projectNames = new Map((await projectsList()).map((p) => [p.id, p.name]));
+    list = list.filter((s) => matches(s, q, projectNames));
+  }
+  // sort=recent: plain newest-first (pickers); default keeps pinned and live sessions on top (session list)
+  if (sp.get('sort') === 'recent') list.sort((a, b) => b.updated - a.updated);
+  else list.sort((a, b) => (b.pinned - a.pinned) || (b.live - a.live) || (b.updated - a.updated));
   const offset = Number(sp.get('offset') || 0), limit = Math.min(200, Number(sp.get('limit') || 60));
   return { total: list.length, items: list.slice(offset, offset + limit).map(sessionView) };
 });

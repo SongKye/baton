@@ -297,7 +297,15 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   }
   .ctx-head-t { flex: 1; min-width: 0; }
   .ctx-head-t b { display: block; font-size: 14.5px; font-weight: 720; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ctx-head-t span { display: block; font-size: 11px; color: var(--text-3); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ctx-head-t [data-ctx-path] { display: block; font-size: 11px; color: var(--text-3); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ctx-switch {
+    display: flex; align-items: center; gap: 6px; text-align: left; color: inherit; font: inherit;
+    background: none; border: 0; margin: -4px -6px; padding: 4px 6px; border-radius: 9px; cursor: pointer;
+  }
+  .ctx-switch:hover, .ctx-switch:focus-visible { background: var(--surface-2); }
+  .ctx-switch-l { flex: 1; min-width: 0; display: block; }
+  .ctx-switch-c { flex: none; width: 16px; height: 16px; color: var(--text-3); }
+  .ctx-switch:hover .ctx-switch-c { color: var(--text-2); }
   .ctx-tabs {
     flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px;
     padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg);

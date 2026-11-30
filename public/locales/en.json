@@ -1541,5 +1541,10 @@
  "새로 바뀐 기억": "Updated memories",
  "더 이상 유효하지 않은 기억": "No longer applies",
  "이번에 AI에게 전달한 내용": "What was sent to the AI this turn",
- "전체 메모리 보기": "View all memory"
+ "전체 메모리 보기": "View all memory",
+ "다른 프로젝트 보기": "Switch project",
+ "프로젝트 선택": "Choose a project",
+ "다른 프로젝트에서 새 세션": "New session in another project",
+ "폴더를 골라 옆 창에서 시작해요": "Pick a folder and start in the side pane",
+ "세션 제목·프로젝트 검색": "Search session title or project"
 }
