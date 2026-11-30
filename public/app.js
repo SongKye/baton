@@ -981,6 +981,7 @@ async function viewHome(_, params) {
   $('.topbar h1').insertAdjacentHTML('afterbegin', '<span class="baton-mark" aria-hidden="true"></span>');
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:70px"></div></div><div class="section"><div class="skeleton" style="height:200px"></div></div>';
   const d = await api('/api/home');
+  G.homeAttnPolled = null;
   drawHome(v, d);
   if (params?.get('update')) updateSheet();
 }
@@ -1054,9 +1055,10 @@ async function refreshHomeAttention(sig) {
   G.homeRefreshing = true;
   try {
     const d = await api('/api/home');
-    if (!isHomeRoute() || $('#view') !== v) return;
+    if (!isHomeRoute() || $('#view') !== v) { G.homeAttnPolled = null; return; }
     drawHome(v, d, { keepUsage: $('#home-usage', v), expanded: $('.attn-extra', v)?.hidden === false });
-  } catch { /* offline: the next poll retries */ } finally { G.homeRefreshing = false; }
+    if (G.homeAttnSig === sig) G.homeAttnPolled = null;
+  } catch { G.homeAttnPolled = null; /* offline: the next poll retries */ } finally { G.homeRefreshing = false; }
 }
 
 /** "What's new" + update in place (git installs) or download link (zip installs). */
