@@ -1649,7 +1649,7 @@ function removeWorkspaceSheet(area, onRemoved) {
         } else if (check.pr?.state === 'OPEN') {
           notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('PR #{n}이 아직 열려 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
         }
-        if (check.gitCheckFailed) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('Git 상태를 정확히 확인하지 못했어요. 커밋되지 않은 변경이나 머지되지 않은 커밋이 있을 수 있어요.')}</span></div>`);
+        if (check.gitCheckFailed) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('Git 상태를 확인하지 못했어요. 정리하면 폴더의 변경 사항은 사라질 수 있어요. 로컬 브랜치는 보존해요.')}</span></div>`);
         if (check.moved) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
         else if (check.ambiguousOwner && !check.detached) notes.push(`<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('임시 브랜치({placeholder})에서 전환된 브랜치({branch})는 로컬 브랜치를 남기고 폴더만 정리해요.', { placeholder: esc(check.placeholder || ''), branch: esc(check.branch) })}</span></div>`);
         if (check.dirty > 0) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('커밋하지 않은 변경 {n}개가 사라져요.', { n: check.dirty })}</span></div>`);
@@ -1662,14 +1662,12 @@ function removeWorkspaceSheet(area, onRemoved) {
               : `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('푸시도 머지도 안 된 커밋 {n}개가 있어요. 로컬 브랜치를 남겨두면 커밋은 그대로 보존돼요.', { n: check.unmergedCommits })}</span></div>`);
         }
         if (check.uniqueEnvFiles?.length) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에만 있거나 바뀐 설정 파일({files})도 함께 지워져요.', { files: esc(check.uniqueEnvFiles.slice(0, 4).join(', ')) })}</span></div>`);
-        if (check.envScanIncomplete) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('폴더가 커서 설정 파일(.env) 전체를 확인하지 못했어요. 중요한 설정 파일이 없는지 확인해주세요.')}</span></div>`);
+        if (check.envScanIncomplete) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('설정 파일을 전부 확인하지 못했어요. 정리하기 전에 중요한 설정을 따로 보관해주세요.')}</span></div>`);
         if (check.runningServers?.length) notes.push(`<div class="banner">${glyph('alert', 'inl')}<span class="bt">${t('실행 중인 개발 서버({ports})도 함께 중지해요.', { ports: check.runningServers.map((s) => `:${s.port}`).join(', ') })}</span></div>`);
 
         canDelBranch = Boolean(check.canDeleteBranch); // the server's rule (owned branch, not the default/base branch)
         const brRisk = !branchRisky ? ''
-          : `<span class="wsrm-risk">${check.gitCheckFailed
-            ? t('Git 상태를 확인하지 못해서, Git이 머지됐다고 확인한 경우에만 지워요.')
-            : t('켜면 푸시도 머지도 안 된 커밋 {n}개가 함께 사라져요.', { n: check.unmergedCommits ?? 0 })}</span>`;
+          : `<span class="wsrm-risk">${t('켜면 푸시도 머지도 안 된 커밋 {n}개가 함께 사라져요.', { n: check.unmergedCommits ?? 0 })}</span>`;
         const heading = check.name && check.name !== check.branch ? `${check.name} · ${check.branch}` : (check.branch || area.current || area.branch);
         box.innerHTML = `<div class="wsrm-head">${glyph('branch', 'inl')}<b>${esc(heading)}</b><span class="small muted">${esc(check.path)}</span></div>
           ${notes.join('')}

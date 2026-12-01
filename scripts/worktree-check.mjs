@@ -563,15 +563,18 @@ try {
   assert.equal(pushedRemoved.branchDeleted, true);
   assert.ok(git(appDir, 'rev-parse', `refs/remotes/origin/${pushedWs.branch}`), 'the remote copy remains');
 
-  // gitCheckFailed: even an explicit forceDeleteBranch falls back to -d
+  // Failed inspection must preserve the ref even if its cached upstream would allow git branch -d.
   const gcf = await wt.createWorkspace({ cwd: appDir, name: 'gcf-branch', copySettings: false });
   write(path.join(gcf.rawPath, 'g.txt'), 'g\n');
   git(gcf.rawPath, 'add', 'g.txt');
   git(gcf.rawPath, 'commit', '-qm', 'gcf work');
+  const gcfTip = git(gcf.rawPath, 'rev-parse', 'HEAD');
+  git(gcf.rawPath, 'push', '-qu', 'origin', gcf.branch);
+  git(other, 'push', '-q', 'origin', `:${gcf.branch}`);
   const branchCmds = [];
   wt.setGitFn(async (cwd, args, opts, runGit) => {
     if (args[0] === 'rev-list' && args.includes('--not') && !args.includes('--remotes')) throw new Error('simulated rev-list failure');
-    if (args[0] === 'branch' && args[1] !== '--show-current') branchCmds.push(args[1]);
+    if (args[0] === 'update-ref' || (args[0] === 'branch' && ['-d', '-D'].includes(args[1]))) branchCmds.push(args);
     return runGit(cwd, args, opts);
   });
   try {
@@ -579,7 +582,9 @@ try {
     assert.equal(checkGcf.gitCheckFailed, true);
     assert.equal(checkGcf.branchDeleteSafe, false);
     const gcfRemoved = await wt.removeWorkspace(gcf.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true, confirmToken: checkGcf.confirmToken });
-    assert.deepEqual(branchCmds, ['-d'], 'never -D when git could not be checked');
+    assert.equal(checkGcf.canDeleteBranch, false);
+    assert.deepEqual(branchCmds, [], 'no branch deletion attempted');
+    assert.equal(git(appDir, 'rev-parse', gcf.branch), gcfTip);
     assert.equal(gcfRemoved.branchDeleted, false);
   } finally {
     wt.setGitFn(null);
@@ -720,6 +725,107 @@ try {
   } finally {
     releaseRace();
   }
+
+  wt.setPrStatusFn(async () => null);
+
+  // An originally copied file or directory stays covered even after editing the source include list.
+  fs.appendFileSync(path.join(appDir, '.git', 'info', 'exclude'), '\nsettings.local.json\nprivate-settings/\n');
+  write(path.join(appDir, '.worktreeinclude'), 'settings.local.json\nprivate-settings\n');
+  write(path.join(appDir, 'settings.local.json'), 'original');
+  write(path.join(appDir, 'private-settings', 'nested', 'settings.ini'), 'original');
+  const configWs = await wt.createWorkspace({ cwd: appDir, name: 'copied-config', base: 'current' });
+  assert.deepEqual(configWs.copied.sort(), ['private-settings', 'settings.local.json']);
+  fs.unlinkSync(path.join(appDir, '.worktreeinclude'));
+  assert.equal((await wt.inspectWorkspaceForRemoval(configWs.rawPath)).safe, true);
+  write(path.join(configWs.rawPath, 'settings.local.json'), 'modified');
+  write(path.join(configWs.rawPath, 'private-settings', 'nested', 'new.ini'), 'new');
+  const configCheck = await wt.inspectWorkspaceForRemoval(configWs.rawPath);
+  assert.deepEqual(configCheck.uniqueEnvFiles.sort(), ['private-settings/nested/new.ini', 'settings.local.json']);
+  assert.equal(configCheck.dirty, 0);
+  await assert.rejects(wt.removeWorkspace(configWs.rawPath), { code: 'NEEDS_CONFIRM' });
+  assert.equal(fs.readFileSync(path.join(configWs.rawPath, 'settings.local.json'), 'utf8'), 'modified');
+
+  db.prepare('UPDATE worktrees SET copied_paths = NULL WHERE path = ?').run(configWs.rawPath);
+  wt.reloadWorkspaces();
+  const legacyConfig = await wt.inspectWorkspaceForRemoval(configWs.rawPath);
+  assert.equal(legacyConfig.safe, false, 'old rows retain settings protection after the include file is removed');
+  assert.deepEqual(legacyConfig.uniqueEnvFiles.sort(), configCheck.uniqueEnvFiles);
+
+  // Renaming the placeholder then switching to a different existing branch does not transfer ownership.
+  git(appDir, 'branch', 'existing-unrelated');
+  const renamed = await wt.createWorkspace({ cwd: appDir, name: '이름 변경 후 전환', copySettings: false });
+  git(renamed.rawPath, 'branch', '-m', 'fix/intended-name');
+  git(renamed.rawPath, 'checkout', '-q', 'existing-unrelated');
+  const switched = await wt.inspectWorkspaceForRemoval(renamed.rawPath);
+  assert.equal(switched.moved, true);
+  assert.equal(switched.canDeleteBranch, false);
+  await wt.removeWorkspace(renamed.rawPath, { force: true, forceDeleteBranch: true, confirmToken: switched.confirmToken });
+  assert.ok(git(appDir, 'rev-parse', '--verify', 'refs/heads/existing-unrelated'));
+  assert.ok(git(appDir, 'rev-parse', '--verify', 'refs/heads/fix/intended-name'));
+
+  // A shutdown hook creates a clean commit after the user confirmed the previous HEAD.
+  const stopping = await wt.createWorkspace({ cwd: appDir, name: 'stop-commit', base: 'current', copySettings: false });
+  const runningServers = [{ running: true, rawCwd: stopping.rawPath, port: 4323 }];
+  const beforeStop = await wt.inspectWorkspaceForRemoval(stopping.rawPath, { runningServers });
+  assert.equal(beforeStop.safe, true);
+  await assert.rejects(wt.removeWorkspace(stopping.rawPath, {
+    confirmToken: beforeStop.confirmToken, runningServers,
+    stopServersFn: async () => {
+      git(stopping.rawPath, 'commit', '--allow-empty', '-qm', 'during shutdown');
+      return { failed: [] };
+    },
+  }), (e) => e.code === 'STATE_CHANGED' && e.check.unmergedCommits === 1 && e.check.runningServers.length === 0);
+  assert.equal(git(stopping.rawPath, 'log', '-1', '--format=%s'), 'during shutdown');
+
+  // Also protect the very last interval after folder removal by comparing the ref within Git's own transaction.
+  const late = await wt.createWorkspace({ cwd: appDir, name: 'late-ref', base: 'current', copySettings: false });
+  const newTip = git(stopping.rawPath, 'rev-parse', 'HEAD');
+  wt.setGitFn(async (cwd, args, opts, runGit) => {
+    if (args[0] === 'update-ref' && args.includes(`refs/heads/${late.branch}`)) {
+      git(appDir, 'update-ref', `refs/heads/${late.branch}`, newTip);
+    }
+    return runGit(cwd, args, opts);
+  });
+  try {
+    const result = await wt.removeWorkspace(late.rawPath);
+    assert.equal(result.branchDeleted, false);
+    assert.ok(result.warnings.some((msg) => msg.includes(late.branch)));
+    assert.equal(git(appDir, 'rev-parse', late.branch), newTip);
+  } finally { wt.setGitFn(null); }
+
+  // A worktree opened after folder removal can reserve this branch for a bisect while HEAD is detached.
+  const bisect = await wt.createWorkspace({ cwd: appDir, name: 'late-bisect', base: 'current', copySettings: false });
+  const bisectPath = path.join(ws, 'bisect');
+  wt.setGitFn(async (cwd, args, opts, runGit) => {
+    const out = await runGit(cwd, args, opts);
+    if (args[0] === 'worktree' && args[1] === 'remove') {
+      git(appDir, 'worktree', 'add', '--quiet', bisectPath, bisect.branch);
+      git(bisectPath, 'bisect', 'start', 'HEAD', 'HEAD~3');
+    }
+    return out;
+  });
+  try {
+    const result = await wt.removeWorkspace(bisect.rawPath);
+    assert.equal(result.branchDeleted, false);
+    git(bisectPath, 'bisect', 'reset');
+    assert.equal(git(bisectPath, 'branch', '--show-current'), bisect.branch);
+  } finally { wt.setGitFn(null); }
+
+  // Even when the cached default ref and the original starting SHA contain the commit,
+  // rewinding the live default from another clone removes the remote guarantee.
+  git(other, 'commit', '--allow-empty', '-qm', 'temporary default tip');
+  git(other, 'push', '-q', 'origin', 'main');
+  const rewound = await wt.createWorkspace({ cwd: appDir, name: 'rewound-default', copySettings: false });
+  const formerTip = git(rewound.rawPath, 'rev-parse', 'HEAD');
+  assert.equal((await wt.inspectWorkspaceForRemoval(rewound.rawPath)).unmergedCommits, 0);
+  git(other, 'push', '-q', '--force-with-lease', 'origin', `${remoteTip}:refs/heads/main`);
+  assert.equal(git(appDir, 'rev-parse', 'refs/remotes/origin/main'), formerTip);
+  const rewindCheck = await wt.inspectWorkspaceForRemoval(rewound.rawPath);
+  assert.equal(rewindCheck.unmergedCommits, 1);
+  assert.equal(rewindCheck.branchDeleteSafe, false);
+  assert.equal(rewindCheck.safe, false);
+  await assert.rejects(wt.removeWorkspace(rewound.rawPath), { code: 'NEEDS_CONFIRM' });
+  assert.equal(git(appDir, 'rev-parse', rewound.branch), formerTip);
 
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
 } finally {
