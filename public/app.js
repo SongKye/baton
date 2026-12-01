@@ -416,6 +416,7 @@ async function loadState() {
     G.state = await api('/api/state');
     normalizeAgyCatalog(G.state.catalogs?.agy);
     for (const x of G.state.tools || []) if (TOOL[x.id]) TOOL[x.id].installed = x.installed;
+    window.dispatchEvent(new CustomEvent('baton:tools', { detail: { tools: G.state.tools || [] } }));
     updateRunPill(G.state.runs);
     updateAttentionBadge(G.state.attention?.count || 0);
     refreshHomeAttention(G.state.attention?.sig);
@@ -3691,7 +3692,7 @@ function mountChatPane(root, opts = {}) {
       box.innerHTML = scheduledBanner(sd.items || []);
       $$('[data-sched-cancel]', box).forEach((b) => (b.onclick = async () => { await api(`/api/scheduled/${b.dataset.schedCancel}/cancel`, { method: 'POST' }); toast(t('예약을 취소했어요')); load({ keepScroll: true }); }));
     }).catch(() => {});
-    api('/api/limits').catch(() => ({})).then((l) => { if (!destroyed) { lim = l; renderAlerts(); } });
+    api('/api/limits').catch(() => ({})).then((l) => { window.dispatchEvent(new CustomEvent('baton:usage', { detail: { limits: l } })); if (!destroyed) { lim = l; renderAlerts(); } });
     if (!d.messages.length) msgsEl.insertAdjacentHTML('beforeend', `<div class="empty">${t('표시할 대화가 없어요')}</div>`);
     const lastMsg = d.messages[d.messages.length - 1];
     const lastAi = [...$$('.msg-ai', msgsEl)].pop();
@@ -4693,6 +4694,7 @@ async function viewUsage(_, params) {
   const v = shell({ title: t('사용량'), fab: false, right: `<button class="icon-btn" id="ulrefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:220px"></div></div><div class="section"><div class="skeleton" style="height:260px"></div></div>';
   const [lim, d] = await Promise.all([api('/api/limits').catch(() => ({})), api('/api/usage')]);
+  window.dispatchEvent(new CustomEvent('baton:usage', { detail: { limits: lim, usage: d } }));
   const P = { today: t('오늘'), d7: t('7일'), d30: t('30일') };
   const parts = [];
 
@@ -4797,6 +4799,7 @@ async function homeUsageCard() {
   if (!el) return;
   try {
     const [lim, d] = await Promise.all([api('/api/limits').catch(() => ({})), api('/api/usage')]);
+    window.dispatchEvent(new CustomEvent('baton:usage', { detail: { limits: lim, usage: d } }));
     const cell = (tid) => {
       const ws = (lim[tid]?.windows || []).filter((w) => !(w.resetsAt && w.resetsAt < Date.now()));
       const top = ws.sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0))[0];
