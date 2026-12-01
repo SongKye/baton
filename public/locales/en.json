@@ -1612,5 +1612,14 @@
  "원래 프로젝트로": "Use original project",
  "새 작업 공간으로": "Use new work area",
  "{name} 외 {n}개": "{name} and {n} more",
- "브랜치는 영문 자동 이름으로 만들고, 화면에는 입력한 이름이 보여요": "The branch gets an automatic ASCII name; your name is shown in Baton"
+ "브랜치는 영문 자동 이름으로 만들고, 화면에는 입력한 이름이 보여요": "The branch gets an automatic ASCII name; your name is shown in Baton",
+ "지금 {current} 브랜치예요 (처음 만든 브랜치: {branch})": "Now on {current} (created as {branch})",
+ "원래 폴더의 변경만 보여요. 작업 공간 {n}개의 변경은 각 채팅의 브랜치에 있어요": "Shows changes in the original folder only. Changes in the {n} work area(s) are on each chat's branch",
+ "이 작업 공간은 지금 {current} 브랜치예요 (처음 만든 브랜치: {branch}). 이어서 보내면 {current}에서 작업해요.": "This work area is now on {current} (created as {branch}). If you continue, the AI works on {current}.",
+ "고른 폴더({dir})가 {base}에는 없어요. 지금 브랜치에서 시작하세요": "The folder you picked ({dir}) isn't in {base}. Start from the current branch",
+ "고른 폴더({dir})가 커밋되지 않아 새 작업 공간에 없어요. 프로젝트 최상위 폴더를 골라주세요": "The folder you picked ({dir}) isn't committed, so the new work area won't have it. Pick the project's top folder",
+ "고른 폴더({dir})가 지금 브랜치에만 있어서 지금 브랜치에서 시작해요": "The folder you picked ({dir}) only exists on the current branch, so the work area starts from it",
+ "아직 보내는 중이에요": "Still sending",
+ "{file}은(는) 링크라서 복사하지 않았어요": "{file} is a link and was not copied",
+ "고른 폴더({dir})가 {base}에는 없어요. 지금 브랜치에서 시작하거나 프로젝트 최상위 폴더를 골라주세요": "The folder you picked ({dir}) isn't in {base}. Start from the current branch, or pick the project's top folder"
 }

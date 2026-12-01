@@ -88,6 +88,8 @@ try {
   assert.equal(info.base.label, 'origin/main', 'default branch comes from origin/HEAD');
   assert.equal(info.base.remote, true);
   assert.equal(info.current.branch, 'main');
+  assert.equal(info.current.sameAsBase, false, 'an unpushed local commit makes "current branch" a different start point');
+  assert.equal(info.subdir, null);
   assert.deepEqual([...info.settings].sort(), ['.env', '.env.local', 'apps/한글 폴더/.env'], 'ignored .env files (incl. non-ASCII paths) are offered, node_modules is not');
   assert.equal(info.workspace, null);
   assert.ok(!fs.existsSync(path.join(ws, 'app-worktrees')), 'inspect creates nothing');
@@ -141,6 +143,44 @@ try {
   assert.equal(wt.baseSlug('', '버그 고쳐줘 server.js'), `task-${mmdd()}`, 'a mostly Korean message does not name the branch');
   const [p1, p2] = await Promise.all([wt.createWorkspace({ cwd: appDir, name: 'race', copySettings: false }), wt.createWorkspace({ cwd: appDir, name: 'race', copySettings: false })]);
   assert.notEqual(p1.branch, p2.branch, 'two creations at once never get the same name');
+
+  // 3b. a work area switched to another branch outside Baton shows the real branch (#137 review)
+  git(p1.rawPath, 'checkout', '-q', '-b', 'side-branch');
+  assert.deepEqual([wt.workspaceView(p1.rawPath).current, wt.workspaceView(p1.rawPath).moved], ['side-branch', true]);
+  assert.equal(wt.workspaceView(p2.rawPath).moved, false);
+
+  // 3c. the picked sub-folder must exist at the start point (never a silent move to the top folder)
+  fs.mkdirSync(path.join(appDir, 'scratch'));
+  const untracked = await wt.inspectFolder(path.join(appDir, 'scratch'));
+  assert.deepEqual(untracked.subdir, { path: 'scratch', inBase: false, inCurrent: false });
+  await assert.rejects(wt.createWorkspace({ cwd: path.join(appDir, 'scratch'), copySettings: false }), (err) => err.code === 'SUBDIR_MISSING');
+  write(path.join(appDir, 'localpkg', 'a.txt'), 'local package\n');
+  git(appDir, 'add', 'localpkg'); git(appDir, 'commit', '-qm', 'local package');
+  const localOnly = await wt.inspectFolder(path.join(appDir, 'localpkg'));
+  assert.deepEqual(localOnly.subdir, { path: 'localpkg', inBase: false, inCurrent: true });
+  await assert.rejects(wt.createWorkspace({ cwd: path.join(appDir, 'localpkg'), name: 'pkg', copySettings: false }), (err) => err.code === 'SUBDIR_MISSING', 'not in origin/main: stop before creating anything');
+  const pkg = await wt.createWorkspace({ cwd: path.join(appDir, 'localpkg'), name: 'pkg', base: 'current', copySettings: false });
+  assert.equal(pkg.branch, 'baton/pkg', 'the refused attempt left no branch behind');
+  assert.equal(pkg.cwd, path.join(pkg.rawPath, 'localpkg'));
+
+  // 3d. settings copies never follow symbolic links (they could point anywhere on the disk)
+  if (process.platform !== 'win32') {
+    const secret = path.join(HOME, 'outside-secret.txt');
+    write(secret, 'TOP SECRET\n');
+    fs.appendFileSync(path.join(appDir, '.gitignore'), 'conf/\n.env.link\n');
+    git(appDir, 'add', '.gitignore'); git(appDir, 'commit', '-qm', 'ignore conf');
+    write(path.join(appDir, 'conf', 'real.txt'), 'real\n');
+    fs.symlinkSync(secret, path.join(appDir, 'conf', 'link.txt'));
+    fs.symlinkSync(secret, path.join(appDir, '.env.link'));
+    write(path.join(appDir, '.worktreeinclude'), '.env.link\nconf\n');
+    const lk = await wt.createWorkspace({ cwd: appDir, name: 'links', base: 'current' });
+    assert.deepEqual(lk.copied, ['conf'], 'the folder is copied, the linked file is not');
+    assert.ok(fs.existsSync(path.join(lk.rawPath, 'conf', 'real.txt')));
+    assert.ok(!fs.existsSync(path.join(lk.rawPath, 'conf', 'link.txt')), 'a link inside a copied folder is skipped');
+    assert.ok(!fs.existsSync(path.join(lk.rawPath, '.env.link')));
+    assert.ok(lk.warnings.some((w) => w.includes('.env.link')));
+    fs.rmSync(path.join(appDir, '.worktreeinclude'));
+  }
 
   // 4. refusals: not git, outside home, no commit yet — never a silent fallback
   const plain = path.join(ws, 'plain'); fs.mkdirSync(plain);

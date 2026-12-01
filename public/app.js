@@ -920,6 +920,11 @@ function sessionRow(s, { showProject = true, focusAttention = false } = {}) {
 /** A separate work area (#137): its own folder and branch. Shown wherever a session or server lives in one. */
 function wsFlag(w, { branch = false } = {}) {
   if (!w) return '';
+  // switched to another branch outside Baton: show the branch the AI will really work on
+  if (w.moved && !w.gone) {
+    const tip = t('지금 {current} 브랜치예요 (처음 만든 브랜치: {branch})', { current: w.current, branch: w.branch });
+    return `<span class="flag ws moved" title="${esc(tip)}">${glyph('alert', 'inl')}<span>${esc(branch ? `${w.branch} → ${w.current}` : `${w.name || w.branch} → ${w.current}`)}</span></span>`;
+  }
   const label = branch ? w.branch : (w.name || w.branch);
   const tip = w.gone ? t('정리된 작업 공간 · {branch}', { branch: w.branch }) : `${w.branch} · ${w.path || ''}`;
   return `<span class="flag ws${w.gone ? ' gone' : ''}" title="${esc(tip)}">${glyph('branch', 'inl')}<span>${esc(label)}</span></span>`;
@@ -1548,7 +1553,7 @@ async function askAiAboutFile(ctx, filePath, btn) {
   }
 }
 
-function gitPanelHtml(git, { attr = '', repo = null } = {}) {
+function gitPanelHtml(git, { attr = '', repo = null, areas = 0 } = {}) {
   if (!git) return '';
   const syncParts = [];
   if (git.ahead) syncParts.push(`↑${git.ahead}`);
@@ -1581,6 +1586,7 @@ function gitPanelHtml(git, { attr = '', repo = null } = {}) {
     </div>`;
   return `<div class="section" id="pgit"${attr ? ` ${attr}` : ''}>
     <div class="section-h"><h2>Git</h2><span class="count">${glyph('branch', 'inl')}${esc(git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
+    ${areas ? `<div class="wshint gnote">${glyph('branch', 'inl')}${t('원래 폴더의 변경만 보여요. 작업 공간 {n}개의 변경은 각 채팅의 브랜치에 있어요', { n: areas })}</div>` : ''}
     ${filesBlock}
     ${commitsBlock}
   </div>`;
@@ -1661,7 +1667,7 @@ async function viewProject([id]) {
     const metaChips = [liveChip, siteChip, gitChip, repoChip].filter(Boolean).join('');
     const srvHtml = servers.length ? `<div class="section" id="psrv" data-m="work"><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${runningSrv}/${servers.length}</span><button type="button" class="more" data-srv-add>+ ${t('띄우기')}</button><a class="more" href="#/ports">${t('전체 ›')}</a></div>
       <div class="card list">${servers.map((x) => serverRow(x, { showProject: false })).join('')}</div></div>` : '';
-    const gitHtml = gitPanelHtml(git, { attr: 'data-m="git" data-s="git"', repo });
+    const gitHtml = gitPanelHtml(git, { attr: 'data-m="git" data-s="git"', repo, areas: d.workspaces || 0 });
     v.innerHTML = `
       ${p.archived ? `<div class="section" style="margin-top:8px"><div class="banner">${t('목록에서 숨겨둔 프로젝트예요')} <button class="btn sm" id="punarchive">${t('다시 보이기')}</button></div></div>` : ''}
       ${p.muted ? `<div class="section"${p.archived ? '' : ' style="margin-top:8px"'}><div class="banner">${glyph('bellOff', 'inl')}${t('이 프로젝트는 알림이 꺼져 있어요')} <button class="btn sm" id="punmute">${t('다시 켜기')}</button></div></div>` : ''}
@@ -1998,7 +2004,7 @@ function mountProjectDrawer(root, projectId, opts = {}) {
       renderMemoryPanel(bodyEl.querySelector('[data-dmem]'), p.id);
     } else if (activeTab === 'git') {
       const repo = (data.services || []).find((x) => REPO_KINDS.has(x.kind));
-      bodyEl.innerHTML = gitPanelHtml(data.git, { repo });
+      bodyEl.innerHTML = gitPanelHtml(data.git, { repo, areas: data.workspaces || 0 });
       bindGitPanel(bodyEl.querySelector('#pgit'), { projectId: p.id, path: p.path, sessions: data.sessions, git: data.git }, () => load({ fresh: true }));
     } else if (activeTab === 'env') {
       const srvHtml = data.servers?.length ? `<div class="section" data-dsrv><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${data.servers.filter((x) => x.running).length}/${data.servers.length}</span><button type="button" class="more" data-srv-add>+ ${t('띄우기')}</button></div>
@@ -3071,6 +3077,7 @@ function mountChatPane(root, opts = {}) {
     const parts = [];
     // Its work area (#137) was removed: readable, but Baton won't continue it in the original folder.
     if (gone) parts.push(`<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 대화의 작업 공간({branch})은 정리됐어요. 기록은 볼 수 있지만 이어서 보낼 수는 없어요.', { branch: esc(session.workspace.branch) })}</span><button type="button" class="btn sm" data-ws-gone-new>${t('새 세션')}</button></div>`);
+    if (!gone && session.workspace?.moved) parts.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간은 지금 {current} 브랜치예요 (처음 만든 브랜치: {branch}). 이어서 보내면 {current}에서 작업해요.', { current: esc(session.workspace.current), branch: esc(session.workspace.branch) })}</span></div>`);
     if (!gone && session.terminal) parts.push(session.background
       ? `<div class="banner warn">${t('⏳ 다른 도구가 백그라운드에서 이 세션을 실행 중이에요. 진행 상황은 여기서 볼 수 있고, 끝난 뒤에 보내면 이어서 작업할 수 있어요.')}</div>`
       : `<div class="banner warn">${t('⚠️ 이 세션은 PC 터미널에서도 열려 있어요. 여기서 보내면 기록이 갈라질 수 있으니 PC 쪽이 쉬고 있을 때 보내세요.')}</div>`);
@@ -3649,7 +3656,13 @@ function mountNewChatPane(root, opts = {}) {
   };
   // Separate work area (#137): offered only for a git project. "This folder" stays the default; when another AI
   // is already working in this folder, a new work area is recommended instead.
-  const area = { mode: 'here', name: '', base: 'default', copy: true, info: null, for: null, seq: 0, creating: false };
+  const area = { mode: 'here', name: '', base: 'default', copy: true, baseTouched: false, info: null, for: null, seq: 0, creating: false, sending: false, loading: null };
+  // The choice is part of the draft: after a reload the message comes back, and so must "new work area" (#137 review).
+  const areaKey = `${draftKey}:area`;
+  const saveArea = () => {
+    try { sessionStorage.setItem(areaKey, JSON.stringify({ cwd, mode: area.mode, name: area.name, base: area.base, copy: area.copy, baseTouched: area.baseTouched })); } catch { /* storage full / private mode */ }
+  };
+  const savedArea = () => { try { return JSON.parse(sessionStorage.getItem(areaKey) || 'null'); } catch { return null; } };
   const setCreating = (on) => {
     area.creating = on;
     const bar = $('.newbar', root);
@@ -3658,16 +3671,25 @@ function mountNewChatPane(root, opts = {}) {
     const busyEl = $('[data-ref="nwsbusy"]', bar);
     if (busyEl) busyEl.hidden = !on;
   };
-  const loadArea = async () => {
-    if (area.for === cwd) { renderArea(); return; }
+  const loadArea = () => {
+    if (area.for === cwd) { renderArea(); return area.loading; }
     const my = ++area.seq;
-    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = '';
+    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.baseTouched = false;
+    const saved = savedArea();
+    if (saved && saved.cwd === cwd) Object.assign(area, { mode: saved.mode === 'new' ? 'new' : 'here', name: String(saved.name || ''), base: saved.base === 'current' ? 'current' : 'default', copy: saved.copy !== false, baseTouched: Boolean(saved.baseTouched) });
     renderArea();
-    let info = null;
-    try { info = await api(`/api/workspaces/inspect?cwd=${encodeURIComponent(cwd)}`); } catch { /* not a git folder / offline */ }
-    if (destroyed || my !== area.seq) return;
-    area.info = info;
-    renderArea();
+    area.loading = (async () => {
+      let info = null;
+      try { info = await api(`/api/workspaces/inspect?cwd=${encodeURIComponent(cwd)}`); } catch { /* not a git folder / offline */ }
+      if (destroyed || my !== area.seq) return;
+      area.info = info;
+      if (!info?.git || !info.eligible) area.mode = 'here';
+      // the picked sub-folder only exists on the current branch: start there unless the user chose otherwise
+      const sub = info?.subdir;
+      if (sub && !sub.inBase && sub.inCurrent && !area.baseTouched) area.base = 'current';
+      renderArea();
+    })();
+    return area.loading;
   };
   const renderArea = () => {
     const box = $('[data-ref="nws"]', root);
@@ -3690,11 +3712,21 @@ function mountNewChatPane(root, opts = {}) {
     const cur = info.current?.branch || '';
     const baseName = info.base?.label || cur;
     const defLabel = info.base?.remote ? t('{base} 최신 상태에서 시작', { base: baseName }) : t('{base}에서 시작', { base: baseName });
-    const canCurrent = cur && cur !== baseName && !baseName.endsWith(`/${cur}`);
+    // offered unless it is literally the same start point (e.g. local main = origin/main): unpushed commits differ
+    const canCurrent = Boolean(cur) && cur !== baseName && !(baseName.endsWith(`/${cur}`) && info.current?.sameAsBase);
     if (!canCurrent && area.base === 'current') area.base = 'default';
     const baseCtl = canCurrent
       ? `<select data-ref="nwsbase" aria-label="${t('시작 기준')}"><option value="default"${area.base === 'default' ? ' selected' : ''}>${esc(defLabel)}</option><option value="current"${area.base === 'current' ? ' selected' : ''}>${esc(t('지금 브랜치({branch})에서 시작', { branch: cur }))}</option></select>`
       : `<span>${esc(defLabel)}</span>`;
+    const sub = info.subdir;
+    let subHint = '';
+    if (sub && !(area.base === 'current' ? sub.inCurrent : sub.inBase)) {
+      subHint = `<div class="wshint warn">${glyph('alert', 'inl')}${sub.inCurrent && canCurrent
+        ? t('고른 폴더({dir})가 {base}에는 없어요. 지금 브랜치에서 시작하세요', { dir: esc(sub.path), base: esc(baseName) })
+        : t('고른 폴더({dir})가 커밋되지 않아 새 작업 공간에 없어요. 프로젝트 최상위 폴더를 골라주세요', { dir: esc(sub.path) })}</div>`;
+    } else if (sub && area.base === 'current' && !sub.inBase && !area.baseTouched) {
+      subHint = `<div class="wshint">${glyph('folder', 'inl')}${t('고른 폴더({dir})가 지금 브랜치에만 있어서 지금 브랜치에서 시작해요', { dir: esc(sub.path) })}</div>`;
+    }
     let hint = '';
     if (!isNew && firstBusy) {
       hint = `<div class="wshint warn wshint-row"><span>${glyph('alert', 'inl')}${t('이 폴더에서 {name}가 작업 중이에요. 파일이 섞이지 않게 새 작업 공간을 추천해요', { name: busyWho })}</span><button type="button" class="btn sm" data-ws-switch>${t('새 작업 공간으로')}</button></div>`;
@@ -3707,6 +3739,7 @@ function mountNewChatPane(root, opts = {}) {
       </div>${hint}${isNew ? `<div class="wsnew">
         <input type="text" data-ref="nwsname" maxlength="60" autocomplete="off" placeholder="${t('작업 이름 (예: login-bug)')}" value="${esc(area.name)}">
         <div class="wsline"><span class="wsbr">${glyph('branch', 'inl')}<code data-ref="nwsslug"></code></span>${baseCtl}</div>
+        ${subHint}
         <div class="wshint" data-ref="nwslugnote" hidden>${t('브랜치는 영문 자동 이름으로 만들고, 화면에는 입력한 이름이 보여요')}</div>
         ${info.settings?.length ? `<label class="ck"><input type="checkbox" data-ref="nwscopy"${area.copy ? ' checked' : ''}><span>${t('설정 파일도 복사')} <code>${esc(info.settings.slice(0, 3).join(', '))}${info.settings.length > 3 ? ' …' : ''}</code></span></label>` : ''}
         <div class="wshint">${area.base === 'current' ? t('커밋하지 않은 변경은 새 작업 공간으로 옮겨지지 않아요.') + ' ' : ''}${t('원래 폴더는 그대로 두고, 새 폴더와 새 브랜치에서 따로 작업해요. 다른 AI와 파일이 섞이지 않아요.')}</div>
@@ -3725,6 +3758,7 @@ function mountNewChatPane(root, opts = {}) {
     const switchMode = (next) => {
       if (area.creating) return;
       area.mode = next;
+      saveArea();
       renderArea();
       if (area.mode === 'new' && DESK_KEYS.matches) $('[data-ref="nwsname"]', box)?.focus();
     };
@@ -3733,7 +3767,7 @@ function mountNewChatPane(root, opts = {}) {
     if (swBtn) swBtn.onclick = () => switchMode('new');
     const nameEl = $('[data-ref="nwsname"]', box);
     if (nameEl) {
-      nameEl.oninput = () => { area.name = nameEl.value; drawSlug(); };
+      nameEl.oninput = () => { area.name = nameEl.value; drawSlug(); saveArea(); };
       nameEl.onkeydown = (e) => {
         if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
@@ -3742,12 +3776,21 @@ function mountNewChatPane(root, opts = {}) {
       };
     }
     const baseEl = $('[data-ref="nwsbase"]', box);
-    if (baseEl) baseEl.onchange = () => { area.base = baseEl.value; renderArea(); };
+    if (baseEl) baseEl.onchange = () => { area.base = baseEl.value; area.baseTouched = true; saveArea(); renderArea(); };
     const copyEl = $('[data-ref="nwscopy"]', box);
-    if (copyEl) copyEl.onchange = () => { area.copy = copyEl.checked; };
+    if (copyEl) copyEl.onchange = () => { area.copy = copyEl.checked; saveArea(); };
     if (area.creating) setCreating(true);
   };
   const send = async (text, prefs, imgs) => {
+    // One request at a time: editing the message re-enables the send button while a work area is still being made,
+    // and a second request would make a second work area (-2) running the same task.
+    if (area.sending) { toast(t('아직 보내는 중이에요'), true); return false; }
+    area.sending = true;
+    try { return await sendOnce(text, prefs, imgs); } finally { area.sending = false; }
+  };
+  const sendOnce = async (text, prefs, imgs) => {
+    // a restored "new work area" choice must not be dropped because the folder check hasn't answered yet
+    if (area.for === cwd && area.loading) await area.loading;
     let body = { tool, cwd, prompt: text, model: prefs.model, effort: prefs.effort, perm: prefs.perm, images: imgPayload(imgs) };
     const making = area.mode === 'new' && area.info?.eligible && area.for === cwd;
     if (making) {
@@ -3765,6 +3808,7 @@ function mountNewChatPane(root, opts = {}) {
       } else { toast(e.message, true); return false; }
     }
     if (prefillCwdKey) sessionStorage.removeItem(prefillCwdKey);
+    sessionStorage.removeItem(areaKey);
     if (r.workspace) {
       toast(t('새 작업 공간에서 시작했어요 · {branch}', { branch: r.workspace.branch }));
       for (const w of r.workspace.warnings || []) toast(w, true);

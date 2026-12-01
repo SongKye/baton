@@ -425,6 +425,8 @@ body.kb-open .newbar { max-height: 40%; }
 .flag.ws > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flag.ws svg.i.inl { flex: none; margin-right: 0; }
 .flag.ws.gone { background: var(--surface-2); color: var(--text-3); }
+.flag.ws.moved { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.gnote { margin: 0 2px 8px; }
 .flag.ws.gone > span { text-decoration: line-through; }
 
 /* ---------- sheets / toasts ---------- */

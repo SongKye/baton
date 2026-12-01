@@ -114,7 +114,41 @@ export function hasWorkspaces(repo) {
 export function workspaceView(cwd) {
   const w = workspaceFor(cwd);
   if (!w) return null;
-  return { name: w.name || w.branch, branch: w.branch, path: shortHome(w.path), repo: w.repo, base: w.base || null, gone: isGone(w) };
+  const gone = isGone(w);
+  // The folder may have been switched to another branch (an IDE, a terminal, the AI itself): show what is really there.
+  const current = gone ? null : headBranch(w.path);
+  return { name: w.name || w.branch, branch: w.branch, current, moved: Boolean(current && current !== w.branch), path: shortHome(w.path), repo: w.repo, base: w.base || null, gone };
+}
+
+/**
+ * The branch checked out in a worktree, read from its HEAD file (no git process: this runs for every listed session).
+ * A detached HEAD gives the short commit id; unreadable gives null.
+ */
+const headCache = new Map(); // path -> { file, mtime, value }
+export function headBranch(wtPath) {
+  try {
+    let c = headCache.get(wtPath);
+    if (!c) {
+      const dotgit = path.join(wtPath, '.git');
+      let gitdir = dotgit;
+      if (fs.statSync(dotgit).isFile()) {
+        const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotgit, 'utf8'));
+        if (m) gitdir = path.resolve(wtPath, m[1].trim());
+      }
+      c = { file: path.join(gitdir, 'HEAD'), mtime: -1, value: null };
+      headCache.set(wtPath, c);
+    }
+    const mtime = fs.statSync(c.file).mtimeMs; // a checkout rewrites HEAD: re-read only then
+    if (mtime !== c.mtime) {
+      const head = fs.readFileSync(c.file, 'utf8').trim();
+      c.value = head.startsWith('ref: refs/heads/') ? head.slice('ref: refs/heads/'.length) : (/^[0-9a-f]{7,}$/.test(head) ? head.slice(0, 7) : null);
+      c.mtime = mtime;
+    }
+    return c.value;
+  } catch {
+    headCache.delete(wtPath);
+    return null;
+  }
 }
 
 /** Throws (code WORKSPACE_GONE) when `cwd` is in a work area whose folder is gone; returns the work area otherwise. */
@@ -188,6 +222,19 @@ async function defaultBase(top) {
   return null;
 }
 const baseLabel = (d) => (d ? (d.remote ? `${d.remote}/${d.branch}` : d.branch) : null);
+const defaultRef = (d) => (d ? (d.remote ? `refs/remotes/${d.remote}/${d.branch}` : `refs/heads/${d.branch}`) : 'HEAD');
+const commitOf = async (top, ref) => (await git(top, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { timeout: 5000 }).catch(() => '')).trim();
+
+/** The picked folder relative to the checkout root ('' at the root), with / separators for git. */
+function subdirOf(top, cwd) {
+  const rel = path.relative(top, realDir(path.resolve(cwd)));
+  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : '';
+}
+/** Does `rel` exist (tracked) in commit `sha`? */
+async function hasPath(top, sha, rel) {
+  if (!sha) return false;
+  try { await git(top, ['cat-file', '-e', `${sha}:${rel}`], { timeout: 5000 }); return true; } catch { return false; }
+}
 
 async function currentBranch(top) {
   const br = (await git(top, ['branch', '--show-current'], { timeout: 5000 }).catch(() => '')).trim();
@@ -292,7 +339,8 @@ async function ignoredSettings(top) {
 }
 
 function sizeOf(p, budget) {
-  const st = fs.statSync(p);
+  const st = fs.lstatSync(p);
+  if (st.isSymbolicLink()) return true; // links are never followed or copied (see copySettings)
   if (!st.isDirectory()) { budget.bytes -= st.size; budget.entries -= 1; return budget.bytes >= 0 && budget.entries >= 0; }
   budget.entries -= 1;
   for (const name of fs.readdirSync(p)) {
@@ -302,17 +350,25 @@ function sizeOf(p, budget) {
   return budget.bytes >= 0 && budget.entries >= 0;
 }
 
-/** Copy ignored settings into the new folder. Anything git would not ignore there is removed again. */
+/**
+ * Copy ignored settings into the new folder. Anything git would not ignore there is removed again.
+ * Symbolic links are never followed: a linked `.env` (or a link inside a copied folder) could point anywhere on the
+ * disk, and a linked parent folder in the checkout could make the copy land outside the work area.
+ */
 async function copySettings(top, dest, files) {
   const copied = [], warnings = [];
   const budget = { bytes: COPY_MAX_BYTES, entries: COPY_MAX_ENTRIES };
+  const topReal = realDir(top), destReal = realDir(dest);
   for (const rel of files) {
     const src = path.join(top, rel), dst = path.join(dest, rel);
     try {
       if (fs.existsSync(dst)) continue; // never overwrite what the checkout already has
+      if (fs.lstatSync(src).isSymbolicLink() || !isInside(realDir(src), topReal)) { warnings.push(tr('{file}은(는) 링크라서 복사하지 않았어요', { file: rel })); continue; }
       if (!sizeOf(src, budget)) { warnings.push(tr('{file}은(는) 너무 커서 복사하지 않았어요', { file: rel })); continue; }
+      // checked before mkdir: realDir() resolves the nearest existing parent, so nothing is created through a link
+      if (!isInside(realDir(path.dirname(dst)), destReal)) { warnings.push(tr('{file}은(는) 링크라서 복사하지 않았어요', { file: rel })); continue; }
       await fsp.mkdir(path.dirname(dst), { recursive: true });
-      await fsp.cp(src, dst, { recursive: true, force: false, errorOnExist: false, dereference: true });
+      await fsp.cp(src, dst, { recursive: true, force: false, errorOnExist: false, dereference: false, filter: (from) => !fs.lstatSync(from).isSymbolicLink() });
       copied.push(rel);
     } catch (e) { warnings.push(tr('{file}을(를) 복사하지 못했어요: {msg}', { file: rel, msg: oneLine(e.message).slice(0, 120) })); }
   }
@@ -342,6 +398,10 @@ export async function inspectFolder(cwd, { liveSessions = [] } = {}) {
   if (why) return { git: true, eligible: false, reason: why };
   const settingsSrc = info.workspace && fs.existsSync(info.project) ? info.project : info.top;
   const [cur, d, settings] = await Promise.all([currentBranch(info.top), defaultBase(info.top), ignoredSettings(settingsSrc)]);
+  // No fetch here: compare with what was last fetched. Local commits not pushed yet make the two start points differ.
+  const [headSha, baseSha] = await Promise.all([commitOf(info.top, 'HEAD'), commitOf(info.top, defaultRef(d))]);
+  const sub = subdirOf(info.top, cwd);
+  const [subInBase, subInCurrent] = sub ? await Promise.all([hasPath(info.top, baseSha, sub), hasPath(info.top, headSha, sub)]) : [true, true];
   const busy = liveSessions
     .filter((s) => s.live && s.cwd && isInside(realDir(s.cwd), info.top))
     .slice(0, 5)
@@ -350,8 +410,10 @@ export async function inspectFolder(cwd, { liveSessions = [] } = {}) {
     git: true,
     eligible: true,
     project: shortHome(info.project),
-    current: cur,
+    current: { ...cur, sameAsBase: Boolean(headSha && headSha === baseSha) },
     base: { label: baseLabel(d) || cur.branch, remote: Boolean(d?.remote) },
+    // the picked sub-folder (monorepo package): does it exist at each start point? (it must, or creation stops)
+    subdir: sub ? { path: sub, inBase: subInBase, inCurrent: subInCurrent } : null,
     workspace: info.workspace ? workspaceView(info.top) : null,
     settings: settings.files,
     include: settings.include,
@@ -381,13 +443,17 @@ export async function createWorkspace({ cwd, name = '', prompt = '', base = 'def
       if (d?.remote) {
         try { await git(top, ['fetch', '--quiet', '--no-tags', d.remote, d.branch], { timeout: 20000 }); }
         catch { warnings.push(tr('최신 {ref} 상태를 받아오지 못해 마지막으로 받아 둔 상태에서 시작했어요', { ref: baseLabel(d) })); }
-        ref = `refs/remotes/${d.remote}/${d.branch}`;
-      } else if (d) ref = `refs/heads/${d.branch}`;
-      else ref = 'HEAD';
+      }
+      ref = defaultRef(d);
       label = baseLabel(d) || (await currentBranch(top)).branch || 'HEAD';
     }
-    const sha = (await git(top, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { timeout: 5000 }).catch(() => '')).trim();
+    const sha = await commitOf(top, ref);
     if (!sha) throw fail(tr('시작할 커밋이 없어 작업 공간을 만들 수 없어요. 첫 커밋을 먼저 해주세요'), 'NO_COMMIT');
+    // The picked sub-folder must exist at the start point, or the AI would silently run somewhere else.
+    const sub = subdirOf(top, cwd);
+    if (sub && !(await hasPath(top, sha, sub))) {
+      throw fail(tr('고른 폴더({dir})가 {base}에는 없어요. 지금 브랜치에서 시작하거나 프로젝트 최상위 폴더를 골라주세요', { dir: sub, base: label }), 'SUBDIR_MISSING');
+    }
 
     const container = path.join(path.dirname(project), `${path.basename(project)}-worktrees`);
     const pick = await pickName(top, project, container, baseSlug(name, prompt));
@@ -413,10 +479,8 @@ export async function createWorkspace({ cwd, name = '', prompt = '', base = 'def
       warnings.push(...r.warnings);
     }
     const skipped = settings.files.filter((f) => !copied.includes(f));
-    // keep the sub-folder the user picked (a package in a monorepo)
-    let runCwd = real;
-    const rel = path.relative(top, realDir(path.resolve(cwd)));
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && fs.existsSync(path.join(real, rel))) runCwd = path.join(real, rel);
+    // keep the sub-folder the user picked (a package in a monorepo; checked above to exist at the start point)
+    const runCwd = sub && fs.existsSync(path.join(real, sub)) ? path.join(real, sub) : real;
     return { ...workspaceView(real), cwd: runCwd, rawPath: real, copied, skipped, warnings };
   });
 }

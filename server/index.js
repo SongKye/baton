@@ -466,7 +466,9 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const all = await decoratedSessions();
   const sessions = all.filter((s) => s.project === id).map(sessionView);
   const [git, services, servers] = await Promise.all([gitInfo(id, { fresh }), projectServices(id).catch(() => []), listServers({ project: id }).catch(() => [])]);
-  return { project: p, sessions, git, services, servers };
+  // separate work areas (#137): the Git card shows the original folder only, so the UI says so when there are any
+  const workspaces = workspacesOf(id).filter((w) => !isGone(w)).length;
+  return { project: p, sessions, git, services, servers, workspaces };
 });
 
 route('GET', '/api/projects/:pid/git/diff', async (req, url, { pid }) => {
