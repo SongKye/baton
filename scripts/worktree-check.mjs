@@ -33,8 +33,10 @@ if (process.env.BATON_WT_TEST_ISOLATED !== '1' && !ROOT.startsWith(os.tmpdir()))
 }
 
 const { HOME, cleanPrompt, shortHome } = await import('../server/util.js');
-const { db } = await import('../server/store.js');
+const { db, getSessionMeta, getKV } = await import('../server/store.js');
 const wt = await import('../server/worktrees.js');
+const { moveSession } = await import('../server/move.js');
+const { CLAUDE_HOME } = await import('../server/env.js');
 const { memoryProject, configureMemory, addMemoryItem, withMemory, projectServersFrom } = await import('../server/memory.js');
 const { resolveProposalCwd } = await import('../server/servers.js');
 const { forceRefresh, findSession } = await import('../server/indexer.js');
@@ -991,7 +993,9 @@ try {
     },
   });
   assert.equal(splitRes.movedChanges, true);
-  assert.ok(splitRes.movedFilesCount >= 5);
+  assert.ok(splitRes.movedFilesCount >= 4, 'cleaned tracked changes counted in movedFilesCount');
+  assert.equal(splitRes.keptInOriginalCount, 1, 'concurrently edited untracked file counted in keptInOriginalCount');
+  assert.equal(splitRes.originalCleaned, false);
   assert.equal(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'README.md'), 'utf8'), '# edited for split\n');
   assert.equal(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'staged-new.txt'), 'utf8'), 'staged content\n');
   assert.ok(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'staged.bin')).equals(binBytes), 'binary staged file transferred intact');
@@ -1012,11 +1016,66 @@ try {
       write(path.join(syncClone, 'README.md'), '# tracked edited mid-split\n');
     },
   });
+  assert.equal(splitTrackedRace.movedFilesCount, 1, 'only the cleaned untracked file counts as moved');
+  assert.equal(splitTrackedRace.keptInOriginalCount, 1, 'tracked file kept in original counts separately');
+  assert.equal(splitTrackedRace.originalCleaned, false);
   assert.equal(fs.readFileSync(path.join(splitTrackedRace.workspace.rawPath, 'README.md'), 'utf8'), '# tracked before split\n');
   assert.equal(fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8'), '# tracked edited mid-split\n', 'concurrent tracked edit is NOT wiped by reset --hard');
   assert.equal(fs.existsSync(path.join(syncClone, 'clean-untracked.txt')), false, 'unchanged untracked file is moved cleanly');
   assert.equal(fs.readFileSync(path.join(splitTrackedRace.workspace.rawPath, 'clean-untracked.txt'), 'utf8'), 'will be moved cleanly\n');
   assert.ok(splitTrackedRace.workspace.warnings.length >= 1, 'user is warned that tracked changes were kept in original folder');
+
+  // Guard: cleanup failure (e.g. .git/index.lock) after beforeCleanup returns success + warning instead of throwing
+  const indexLock = path.join(syncClone, '.git', 'index.lock');
+  const splitLockRes = await wt.prepareSplitWorkspace({
+    cwd: syncClone, name: 'split-lock-warn', moveChanges: true, copySettings: false,
+    beforeCleanup: async () => {
+      fs.writeFileSync(indexLock, 'locked\n');
+    },
+  });
+  fs.unlinkSync(indexLock);
+  assert.equal(splitLockRes.originalCleaned, false, 'index.lock cleanup failure marks originalCleaned=false');
+  assert.equal(splitLockRes.movedFilesCount, 0);
+  assert.equal(splitLockRes.keptInOriginalCount, 1);
+  assert.ok(splitLockRes.workspace.warnings.length >= 1, 'cleanup failure emits warning instead of 400 error');
+  assert.equal(fs.readFileSync(path.join(splitLockRes.workspace.rawPath, 'README.md'), 'utf8'), '# tracked edited mid-split\n');
+  git(syncClone, 'reset', '--hard', 'HEAD');
+
+  // Guard: moveSession failure inside moveClaudeFile leaves cwd_override and moved_note completely untouched
+  const claudeSid = 'split-move-atomic-1';
+  const claudeSrcDir = path.join(CLAUDE_HOME, 'projects', path.resolve(syncClone).replace(/[^a-zA-Z0-9]/g, '-'));
+  const claudeFile = path.join(claudeSrcDir, `${claudeSid}.jsonl`);
+  write(claudeFile, `${JSON.stringify({ type: 'user', cwd: syncClone, message: { role: 'user', content: 'hello atomic move' }, timestamp: new Date().toISOString() })}\n`);
+  await forceRefresh();
+  assert.ok(await findSession('claude', claudeSid), 'fixture claude session is indexed');
+  let blockedDest = null;
+  let failedWsPath = null;
+  await assert.rejects(
+    wt.prepareSplitWorkspace({
+      cwd: syncClone, name: 'split-move-fail', moveChanges: false, copySettings: false,
+      beforeCleanup: async (wsCreated) => {
+        failedWsPath = wsCreated.rawPath;
+        blockedDest = path.join(CLAUDE_HOME, 'projects', path.resolve(wsCreated.cwd).replace(/[^a-zA-Z0-9]/g, '-'));
+        write(blockedDest, 'block mkdir\n');
+        await moveSession({ tool: 'claude', id: claudeSid, cwd: wsCreated.cwd, live: false });
+      },
+    }),
+  );
+  if (blockedDest) fs.unlinkSync(blockedDest);
+  assert.equal(fs.existsSync(failedWsPath), false, 'work area rolled back when moveClaudeFile fails');
+  assert.equal(getSessionMeta(`claude:${claudeSid}`)?.cwd_override || null, null, 'cwd_override stays untouched when moveSession fails');
+  assert.equal(getKV(`moved_note:claude:${claudeSid}`, null), null, 'moved_note stays untouched when moveSession fails');
+  assert.ok(fs.existsSync(claudeFile), 'original claude transcript remains intact');
+
+  // Clean split reports movedFilesCount accurately with originalCleaned=true
+  write(path.join(syncClone, 'README.md'), '# clean split tracked\n');
+  write(path.join(syncClone, 'clean-split-untracked.txt'), 'clean split untracked\n');
+  const cleanSplit = await wt.prepareSplitWorkspace({ cwd: syncClone, name: 'split-clean', moveChanges: true, copySettings: false });
+  assert.equal(cleanSplit.movedChanges, true);
+  assert.equal(cleanSplit.movedFilesCount, 2);
+  assert.equal(cleanSplit.keptInOriginalCount, 0);
+  assert.equal(cleanSplit.originalCleaned, true);
+  assert.equal(git(syncClone, 'status', '--porcelain'), '');
 
   await assert.rejects(
     wt.prepareSplitWorkspace({ cwd: splitRes.workspace.rawPath, name: 'nested-split' }),

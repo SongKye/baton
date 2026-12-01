@@ -600,7 +600,14 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   return { project: p, sessions, git, services, servers, workspaces: activeAreas.length, workAreas, repoSync };
 });
 
-// Phase 3 (#137): safely fast-forward the original project checkout to origin/<default> after merging work areas.
+// Phase 3 (#137): check or safely fast-forward the original project checkout to origin/<default> after merging work areas.
+route('GET', '/api/projects/:pid/git/sync', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const repoSync = await inspectRepoSync(id, { fetch: url.searchParams.get('fetch') === '1' }).catch(() => null);
+  return { repoSync };
+});
 route('POST', '/api/projects/:pid/git/sync', async (req, url, { pid }) => {
   const id = decodeURIComponent(pid);
   const projects = await projectsList();
@@ -875,6 +882,8 @@ route('POST', '/api/sessions/:tool/:id/split-workspace', async (req, url, { tool
       },
       movedChanges: res.movedChanges,
       movedFilesCount: res.movedFilesCount,
+      keptInOriginalCount: res.keptInOriginalCount,
+      originalCleaned: res.originalCleaned,
       move,
     };
   } catch (e) {

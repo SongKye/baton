@@ -1608,6 +1608,16 @@ function parsePorcelainSummary(out) {
 
 const sha256Buf = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(filePath);
+    rs.on('error', reject);
+    rs.on('data', (chunk) => hash.update(chunk));
+    rs.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
 /**
  * Create a new work area to split an existing original-folder session into (#137 phase 3).
  * Refuses to move changes during an in-progress merge/rebase/conflict or while another AI is active in the original
@@ -1666,7 +1676,7 @@ export async function prepareSplitWorkspace({
     await fsp.rmdir(path.dirname(created.rawPath)).catch(() => {});
   };
 
-  const copiedUntracked = []; // { rel, hash }
+  const copiedUntracked = []; // { rel, size, hash }
   if (willMove) {
     try {
       if (patchBuf.length > 0) await gitApplyPatch(created.rawPath, patchBuf);
@@ -1678,10 +1688,10 @@ export async function prepareSplitWorkspace({
         const st = fs.lstatSync(src);
         if (st.isSymbolicLink() || !st.isFile()) continue;
         if (!isInside(realDir(src), realSrcRoot) || !isInside(realDir(path.dirname(dst)), realDestRoot)) continue;
-        const data = await fsp.readFile(src);
         await fsp.mkdir(path.dirname(dst), { recursive: true });
-        await fsp.writeFile(dst, data, { mode: st.mode & 0o777 });
-        copiedUntracked.push({ rel, hash: sha256Buf(data) });
+        await fsp.copyFile(src, dst);
+        const dstSt = fs.lstatSync(dst);
+        copiedUntracked.push({ rel, size: dstSt.size, hash: await sha256File(dst) });
       }
     } catch (e) {
       await rollbackNew();
@@ -1701,10 +1711,14 @@ export async function prepareSplitWorkspace({
   }
 
   if (!willMove) {
-    return { workspace: created, movedChanges: false, movedFilesCount: 0 };
+    return { workspace: created, movedChanges: false, movedFilesCount: 0, keptInOriginalCount: 0, originalCleaned: true };
   }
 
+  let movedFilesCount = 0;
+  let keptInOriginalCount = 0;
+
   // Re-verify original folder still matches the exact copied snapshot before reverting anything.
+  // Once `beforeCleanup` has committed the session move, cleanup errors must warn rather than fail the split.
   if (patchBuf.length > 0) {
     let stillMatches = false;
     try {
@@ -1714,28 +1728,50 @@ export async function prepareSplitWorkspace({
       }
     } catch { stillMatches = false; }
     if (stillMatches) {
-      await git(info.top, ['reset', '--hard', 'HEAD'], { timeout: 15000 });
+      try {
+        await git(info.top, ['reset', '--hard', 'HEAD'], { timeout: 15000 });
+        movedFilesCount += summary.tracked;
+      } catch {
+        keptInOriginalCount += summary.tracked;
+        created.warnings.push(tr('원래 폴더를 정리하지 못해 추적 파일 변경이 두 곳에 남아 있어요'));
+      }
     } else {
+      keptInOriginalCount += summary.tracked;
       created.warnings.push(tr('분리 도중 원래 폴더가 바뀌어 추적 파일 변경은 원래 폴더에 그대로 남겨두었어요'));
     }
   }
-  for (const { rel, hash } of copiedUntracked) {
+  for (const { rel, size, hash } of copiedUntracked) {
     const src = path.join(info.top, rel);
     try {
       const st = fs.lstatSync(src);
       if (st.isSymbolicLink() || !st.isFile()) continue;
-      if (sha256Buf(await fsp.readFile(src)) !== hash) {
+      if (st.size !== size || (await sha256File(src)) !== hash) {
+        keptInOriginalCount++;
         created.warnings.push(tr('분리 도중 원래 폴더에서 바뀐 파일({file})은 지우지 않고 남겨두었어요', { file: rel }));
         continue;
       }
       await fsp.unlink(src);
+      movedFilesCount++;
       let dir = path.dirname(src);
       while (dir !== info.top && isInside(dir, info.top)) {
         try { await fsp.rmdir(dir); dir = path.dirname(dir); } catch { break; }
       }
-    } catch { /* already moved or unreadable */ }
+    } catch (e) {
+      if (e?.code === 'ENOENT') {
+        movedFilesCount++;
+      } else {
+        keptInOriginalCount++;
+        created.warnings.push(tr('원래 폴더에서 파일({file})을 정리하지 못해 두 곳에 남아 있어요', { file: rel }));
+      }
+    }
   }
   headCache.delete(info.top);
-  const movedFilesCount = (patchBuf.length > 0 ? summary.tracked : 0) + copiedUntracked.length;
-  return { workspace: created, movedChanges: movedFilesCount > 0, movedFilesCount };
+  const movedChanges = (movedFilesCount + keptInOriginalCount) > 0;
+  return {
+    workspace: created,
+    movedChanges,
+    movedFilesCount,
+    keptInOriginalCount,
+    originalCleaned: keptInOriginalCount === 0,
+  };
 }

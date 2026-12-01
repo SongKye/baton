@@ -1720,5 +1720,9 @@
  "이 저장소에서 Git이 node_modules를 무시하지 않아 연결하지 않았어요": "node_modules was not linked because Git does not ignore it in this repository",
  "병합·리베이스 또는 충돌 해결이 진행 중이라 변경 파일을 옮길 수 없어요. 먼저 마무리하거나 변경 없이 분리해주세요": "A merge, rebase, or conflict resolution is in progress, so changes can't be moved. Finish it first or split without moving changes",
  "분리 도중 원래 폴더가 바뀌어 추적 파일 변경은 원래 폴더에 그대로 남겨두었어요": "The original folder changed while splitting, so tracked file changes were kept in the original folder",
- "분리 도중 원래 폴더에서 바뀐 파일({file})은 지우지 않고 남겨두었어요": "{file} changed in the original folder while splitting, so it was kept there"
+ "분리 도중 원래 폴더에서 바뀐 파일({file})은 지우지 않고 남겨두었어요": "{file} changed in the original folder while splitting, so it was kept there",
+ "원래 폴더를 정리하지 못해 추적 파일 변경이 두 곳에 남아 있어요": "Couldn't clean up the original folder, so tracked file changes remain in both places",
+ "원래 폴더에서 파일({file})을 정리하지 못해 두 곳에 남아 있어요": "Couldn't remove {file} from the original folder, so it remains in both places",
+ "새 작업 공간({branch})으로 분리했어요 · {moved}개 옮김, {kept}개는 두 곳에 남음": "Split into a new work area ({branch}) · {moved} moved, {kept} kept in both places",
+ "새 작업 공간({branch})으로 분리했어요 · 변경 {n}개는 두 곳에 남아 있어요": "Split into a new work area ({branch}) · {n} change(s) remain in both places"
 }

@@ -94,19 +94,25 @@ export async function moveSession({ tool, id, cwd, live = false }) {
   if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) throw new Error(tr('폴더가 없어요: {p}', { p: shortHome(target) }));
   const original = s.origCwd || s.cwd;
   const key = `${tool}:${id}`;
-  patchSessionMeta(key, { cwd_override: target === original ? null : target });
-  // tell the agent once, on the next message, that its folder changed
-  if (target !== (s.cwd || original)) setKV(`moved_note:${key}`, { from: s.cwd || original, to: target });
 
+  // Perform any synchronous terminal-side file move BEFORE mutating Baton metadata so a rename/mkdir failure
+  // leaves session_meta.cwd_override, moved_note, and pending_moves completely untouched.
   let terminal = 'unsupported';
   if (TERMINAL_MOVE.has(tool)) {
-    const pend = pendingMoves();
-    if (live) { pend[key] = target; setKV('pending_moves', pend); terminal = 'pending'; }
-    else {
-      delete pend[key]; setKV('pending_moves', pend);
+    if (live) {
+      terminal = 'pending';
+    } else {
       terminal = (await terminalMove(key, target)) ? 'moved' : 'same';
     }
   }
+  if (TERMINAL_MOVE.has(tool)) {
+    const pend = pendingMoves();
+    if (live) { pend[key] = target; setKV('pending_moves', pend); }
+    else if (Object.prototype.hasOwnProperty.call(pend, key)) { delete pend[key]; setKV('pending_moves', pend); }
+  }
+  patchSessionMeta(key, { cwd_override: target === original ? null : target });
+  // tell the agent once, on the next message, that its folder changed
+  if (target !== (s.cwd || original)) setKV(`moved_note:${key}`, { from: s.cwd || original, to: target });
   await forceRefresh();
   return { cwd: target, terminal };
 }

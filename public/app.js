@@ -1727,7 +1727,7 @@ function removeWorkspaceSheet(area, onRemoved) {
 }
 
 /** Phase 3 (#137): inspect and remove multiple merged work areas safely (only `check.safe === true` items are selectable). */
-function bulkRemoveWorkspacesSheet(areas, onDone) {
+function bulkRemoveWorkspacesSheet(areas, onDone, projectId = '') {
   sheet({
     title: t('머지된 작업 공간 한 번에 정리'),
     closable: true,
@@ -1790,14 +1790,17 @@ function bulkRemoveWorkspacesSheet(areas, onDone) {
           const c = picked[i].check;
           try {
             const r = await api('/api/workspaces/remove', {
-              body: { path: c.path, force: false, deleteBranch: Boolean(c.branchDeleteSafe), forceDeleteBranch: false, confirmToken: c.confirmToken, skipSyncCheck: i < picked.length - 1 },
+              body: { path: c.path, force: false, deleteBranch: Boolean(c.branchDeleteSafe), forceDeleteBranch: false, confirmToken: c.confirmToken, skipSyncCheck: true },
             });
             doneCount++;
-            if (r.repoSync) lastSync = r.repoSync;
             for (const w of r.warnings || []) toast(w, true);
           } catch (e) {
             errs.push(`${c.branch}: ${e.message}`);
           }
+        }
+        if (doneCount > 0 && projectId) {
+          const syncRes = await api(`/api/projects/${encodeURIComponent(projectId)}/git/sync?fetch=1`).catch(() => null);
+          lastSync = syncRes?.repoSync || null;
         }
         if (doneCount) toast(t('작업 공간 {n}개를 정리했어요', { n: doneCount }));
         for (const msg of errs) toast(msg, true);
@@ -1883,9 +1886,15 @@ function splitWorkspaceSheet(s, onSplit) {
           const r = await api(`/api/sessions/${s.tool}/${encodeURIComponent(s.id)}/split-workspace`, {
             body: { name: name.trim(), prefix, base: 'current', copySettings, linkNodeModules: linkDeps, moveChanges },
           });
-          toast(r.movedChanges
-            ? t('변경 {n}개와 함께 새 작업 공간({branch})으로 분리했어요', { n: r.movedFilesCount, branch: r.workspace.branch })
-            : t('새 작업 공간({branch})으로 분리했어요', { branch: r.workspace.branch }));
+          const moved = Number(r.movedFilesCount || 0);
+          const kept = Number(r.keptInOriginalCount || 0);
+          toast(moved > 0 && kept > 0
+            ? t('새 작업 공간({branch})으로 분리했어요 · {moved}개 옮김, {kept}개는 두 곳에 남음', { branch: r.workspace.branch, moved, kept })
+            : moved > 0
+              ? t('변경 {n}개와 함께 새 작업 공간({branch})으로 분리했어요', { n: moved, branch: r.workspace.branch })
+              : kept > 0
+                ? t('새 작업 공간({branch})으로 분리했어요 · 변경 {n}개는 두 곳에 남아 있어요', { branch: r.workspace.branch, n: kept })
+                : t('새 작업 공간({branch})으로 분리했어요', { branch: r.workspace.branch }));
           for (const w of r.workspace?.warnings || []) toast(w, true);
           close(true);
           onSplit?.(r);
@@ -2081,7 +2090,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
     if (bulkBtn) {
       bulkBtn.onclick = () => {
         const mergedAreas = (curCtx.workAreas || []).filter((x) => x.merged);
-        if (mergedAreas.length) bulkRemoveWorkspacesSheet(mergedAreas, () => { onAreaChange?.(''); onRefresh?.(); });
+        if (mergedAreas.length) bulkRemoveWorkspacesSheet(mergedAreas, () => { onAreaChange?.(''); onRefresh?.(); }, curCtx.projectId);
       };
     }
     const syncBtn = $('[data-git-sync]', node);
