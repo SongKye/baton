@@ -44,7 +44,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
-import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, sessionFolder, inspectFolder, createWorkspace, workspaceNote, sameDir, realDir } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -395,7 +395,9 @@ route('POST', '/api/run', async (req) => {
       try {
         created = await createWorkspace({
           cwd, name: String(b.workspace.name || ''), prompt: String(b.prompt || ''),
-          base: b.workspace.base === 'current' ? 'current' : 'default', copySettings: b.workspace.copySettings !== false,
+          base: b.workspace.base === 'current' ? 'current' : 'default',
+          prefix: b.workspace.prefix !== undefined ? String(b.workspace.prefix) : undefined,
+          copySettings: b.workspace.copySettings !== false,
         });
       } catch (e) { return [400, { error: e.message, code: e.code || 'WORKSPACE_FAILED' }]; }
       cwd = created.cwd;
@@ -447,6 +449,53 @@ route('GET', '/api/workspaces/inspect', async (req, url) => {
   try { return await inspectFolder(cwd, { liveSessions: live }); } catch { return { git: false }; }
 });
 
+// Phase 2 (#137): check merge/dirty/.env/running status before removing a Baton work area.
+route('GET', '/api/workspaces/removal-check', async (req, url) => {
+  const raw = url.searchParams.get('path');
+  if (!raw) return [400, { error: tr('작업 공간 경로가 필요해요') }];
+  let cwd;
+  try { cwd = resolveCwd(raw); } catch (e) { return [400, { error: e.message }]; }
+  const [live, servers] = await Promise.all([
+    decoratedSessions({ includeHidden: true }).then((xs) => xs.filter((s) => s.live || s.running)),
+    listServers().catch(() => []),
+  ]);
+  try { return await inspectWorkspaceForRemoval(cwd, { liveSessions: live, runningServers: servers }); }
+  catch (e) { return [e.code === 'NOT_FOUND' ? 404 : 400, { error: e.message, code: e.code || null }]; }
+});
+
+// Phase 2 (#137): remove a Baton work area (and optionally its local branch), keeping its DB row so old chats stay read-only.
+route('POST', '/api/workspaces/remove', async (req) => {
+  const b = await body(req);
+  if (!b?.path) return [400, { error: tr('작업 공간 경로가 필요해요') }];
+  let cwd;
+  try { cwd = resolveCwd(String(b.path)); } catch (e) { return [400, { error: e.message }]; }
+  const [live, servers] = await Promise.all([
+    decoratedSessions({ includeHidden: true }).then((xs) => xs.filter((s) => s.live || s.running)),
+    listServers().catch(() => []),
+  ]);
+  const stopServersFn = async (list) => {
+    for (const s of list) {
+      if (s.id) await stopServer(s.id).catch(() => {});
+      else if (s.pid) await stopPort(s.pid).catch(() => {});
+    }
+    invalidatePorts();
+  };
+  try {
+    const r = await removeWorkspace(cwd, {
+      force: Boolean(b.force),
+      deleteBranch: b.deleteBranch !== false,
+      liveSessions: live,
+      runningServers: servers,
+      stopServersFn,
+    });
+    await forceRefresh();
+    return r;
+  } catch (e) {
+    const status = e.code === 'NOT_FOUND' ? 404 : (e.code === 'RUNNING' || e.code === 'NEEDS_CONFIRM' ? 409 : 400);
+    return [status, { error: e.message, code: e.code || null, ...(e.check ? { check: e.check } : {}) }];
+  }
+});
+
 route('GET', '/api/runs', async () => ({ runs: listRuns() }));
 route('POST', '/api/runs/:id/stop', async (req, url, { id }) => ({ ok: stopRun(id) }));
 route('POST', '/api/runs/:id/answer', async (req, url, { id }) => { const b = await body(req); return answerRun(id, String(b.requestId || ''), b.answers && typeof b.answers === 'object' ? b.answers : null) ? { ok: true } : [409, { error: tr('이미 답했거나 끝난 질문이에요') }]; });
@@ -457,6 +506,16 @@ route('GET', '/api/projects', async () => {
   return { items: projects };
 });
 
+/** Resolve a project's Git root: the original folder by default, or one of its live Baton work areas (#137 phase 2). */
+function resolveProjectGitTarget(projectId, areaParam) {
+  if (!areaParam) return { root: projectId, workspace: null };
+  let target;
+  try { target = resolveCwd(areaParam); } catch { return null; }
+  const w = workspacesOf(projectId).find((x) => !isGone(x) && sameDir(x.path, target));
+  if (!w) return null;
+  return { root: w.path, workspace: workspaceView(w.path) };
+}
+
 route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const id = decodeURIComponent(pid);
   const projects = await projectsList();
@@ -465,17 +524,42 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const fresh = url.searchParams.get('fresh') === '1';
   const all = await decoratedSessions();
   const sessions = all.filter((s) => s.project === id).map(sessionView);
-  const [git, services, servers] = await Promise.all([gitInfo(id, { fresh }), projectServices(id).catch(() => []), listServers({ project: id }).catch(() => [])]);
-  // separate work areas (#137): the Git card shows the original folder only, so the UI says so when there are any
-  const workspaces = workspacesOf(id).filter((w) => !isGone(w)).length;
-  return { project: p, sessions, git, services, servers, workspaces };
+  const activeAreas = workspacesOf(id).filter((w) => !isGone(w));
+  const [git, services, servers, workAreas] = await Promise.all([
+    gitInfo(id, { fresh }),
+    projectServices(id).catch(() => []),
+    listServers({ project: id }).catch(() => []),
+    Promise.all(activeAreas.slice(0, 12).map(async (w) => {
+      const view = workspaceView(w.path);
+      const gi = await gitInfo(w.path, { fresh }).catch(() => null);
+      return {
+        ...view,
+        dirty: gi?.dirty || 0,
+        ahead: gi?.ahead || 0,
+        behind: gi?.behind || 0,
+      };
+    })),
+  ]);
+  return { project: p, sessions, git, services, servers, workspaces: activeAreas.length, workAreas };
+});
+
+route('GET', '/api/projects/:pid/git', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const target = resolveProjectGitTarget(id, url.searchParams.get('area') || '');
+  if (!target) return [404, { error: tr('작업 공간을 찾을 수 없어요') }];
+  const fresh = url.searchParams.get('fresh') === '1';
+  return { git: await gitInfo(target.root, { fresh }), workspace: target.workspace };
 });
 
 route('GET', '/api/projects/:pid/git/diff', async (req, url, { pid }) => {
   const id = decodeURIComponent(pid);
   const projects = await projectsList();
   if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
-  try { return await gitWorkingDiff(id, url.searchParams.get('file') || null); }
+  const target = resolveProjectGitTarget(id, url.searchParams.get('area') || '');
+  if (!target) return [404, { error: tr('작업 공간을 찾을 수 없어요') }];
+  try { return await gitWorkingDiff(target.root, url.searchParams.get('file') || null); }
   catch (e) { return [400, { error: e.message }]; }
 });
 
@@ -483,7 +567,9 @@ route('GET', '/api/projects/:pid/git/commit/:hash', async (req, url, { pid, hash
   const id = decodeURIComponent(pid);
   const projects = await projectsList();
   if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
-  try { return await gitCommitDiff(id, hash, url.searchParams.get('file') || null); }
+  const target = resolveProjectGitTarget(id, url.searchParams.get('area') || '');
+  if (!target) return [404, { error: tr('작업 공간을 찾을 수 없어요') }];
+  try { return await gitCommitDiff(target.root, hash, url.searchParams.get('file') || null); }
   catch (e) { return [400, { error: e.message }]; }
 });
 

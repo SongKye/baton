@@ -31,12 +31,16 @@ const execFileP = promisify(execFile);
 db.exec(`CREATE TABLE IF NOT EXISTS worktrees (
   path TEXT PRIMARY KEY,   -- the work area's folder (real path)
   repo TEXT NOT NULL,      -- the project it belongs to: its sessions, shared memory and dev servers are grouped there
-  branch TEXT NOT NULL,    -- its own branch (baton/<name>)
+  branch TEXT NOT NULL,    -- its own branch (e.g. feat/<name>, fix/<name>)
   name TEXT,               -- what the user called the task
   base TEXT,               -- where it started (origin/main, main, the current branch…)
   base_sha TEXT,
-  created INTEGER NOT NULL
+  created INTEGER NOT NULL,
+  auto_named INTEGER NOT NULL DEFAULT 0
 )`);
+if (!db.prepare('PRAGMA table_info(worktrees)').all().some((c) => c.name === 'auto_named')) {
+  db.exec('ALTER TABLE worktrees ADD COLUMN auto_named INTEGER NOT NULL DEFAULT 0');
+}
 
 let cache = null;
 function rows() {
@@ -110,22 +114,47 @@ export function hasWorkspaces(repo) {
   return Boolean(repo) && rows().some((w) => sameDir(w.repo, repo));
 }
 
+function isDefaultBranchName(br, base) {
+  if (!br) return true;
+  const b = br.toLowerCase();
+  if (b === 'main' || b === 'master' || b === 'head') return true;
+  const baseShort = String(base || '').replace(/^[^/]+\//, '').toLowerCase();
+  return Boolean(baseShort && b === baseShort);
+}
+
 /** What the UI shows for a session's folder: null outside a work area. */
 export function workspaceView(cwd) {
   const w = workspaceFor(cwd);
   if (!w) return null;
   const gone = isGone(w);
-  // The folder may have been switched to another branch (an IDE, a terminal, the AI itself): show what is really there.
-  const current = gone ? null : headBranch(w.path);
-  return { name: w.name || w.branch, branch: w.branch, current, moved: Boolean(current && current !== w.branch), path: shortHome(w.path), repo: w.repo, base: w.base || null, gone };
+  // The folder may have been switched to another branch (an IDE, a terminal, or the AI renaming a placeholder branch).
+  const hs = gone ? null : headState(w.path);
+  const current = hs?.branch || null;
+  if (!gone && w.auto_named && current && !hs.detached && current !== w.branch && !isDefaultBranchName(current, w.base)) {
+    // AI renamed its temporary placeholder branch (e.g. feat/task-1201 -> fix/login-bug): adopt the real branch cleanly.
+    db.prepare('UPDATE worktrees SET branch = ?, auto_named = 0 WHERE path = ?').run(current, w.path);
+    w.branch = current;
+    w.auto_named = 0;
+  }
+  return {
+    name: w.name || w.branch,
+    branch: w.branch,
+    current,
+    moved: Boolean(current && current !== w.branch),
+    autoNamed: Boolean(w.auto_named),
+    path: shortHome(w.path),
+    repo: w.repo,
+    base: w.base || null,
+    gone,
+  };
 }
 
 /**
  * The branch checked out in a worktree, read from its HEAD file (no git process: this runs for every listed session).
- * A detached HEAD gives the short commit id; unreadable gives null.
+ * A detached HEAD gives the short commit id with detached=true; unreadable gives null.
  */
 const headCache = new Map(); // path -> { file, mtime, value }
-export function headBranch(wtPath) {
+function headState(wtPath) {
   try {
     let c = headCache.get(wtPath);
     if (!c) {
@@ -141,7 +170,9 @@ export function headBranch(wtPath) {
     const mtime = fs.statSync(c.file).mtimeMs; // a checkout rewrites HEAD: re-read only then
     if (mtime !== c.mtime) {
       const head = fs.readFileSync(c.file, 'utf8').trim();
-      c.value = head.startsWith('ref: refs/heads/') ? head.slice('ref: refs/heads/'.length) : (/^[0-9a-f]{7,}$/.test(head) ? head.slice(0, 7) : null);
+      if (head.startsWith('ref: refs/heads/')) c.value = { branch: head.slice('ref: refs/heads/'.length), detached: false };
+      else if (/^[0-9a-f]{7,}$/.test(head)) c.value = { branch: head.slice(0, 7), detached: true };
+      else c.value = null;
       c.mtime = mtime;
     }
     return c.value;
@@ -149,6 +180,9 @@ export function headBranch(wtPath) {
     headCache.delete(wtPath);
     return null;
   }
+}
+export function headBranch(wtPath) {
+  return headState(wtPath)?.branch || null;
 }
 
 /** Throws (code WORKSPACE_GONE) when `cwd` is in a work area whose folder is gone; returns the work area otherwise. */
@@ -257,29 +291,59 @@ function allLatin(text) {
 // projectRoot() folds folders with these names into their parent: a work area may not be called that
 const RESERVED = /^(assets-src|assets|concept|scratchpad|node_modules|dist|build)$/;
 const notReserved = (s) => (RESERVED.test(s) ? `${s}-work` : s);
-/** Name -> slug; with no name, an English first message; else task-MMDD (the display name keeps the user's words). */
-export function baseSlug(name, prompt) {
-  const fromName = slugify(name);
-  if (fromName.length >= 2) return notReserved(fromName);
+export const DEFAULT_BRANCH_PREFIX = 'feat';
+/** Clean branch prefix ('feat', 'fix', 'chore', custom ASCII, or '' for none). */
+export function sanitizePrefix(raw) {
+  if (raw === undefined || raw === null) return DEFAULT_BRANCH_PREFIX;
+  const t = String(raw).trim().toLowerCase();
+  if (!t || t === 'none') return '';
+  return t.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20);
+}
+/**
+ * Resolve branch prefix + folder slug + whether it's a temporary auto name.
+ * If the user writes "fix/login-bug", that explicit prefix wins over the selector.
+ */
+export function resolveNaming({ name = '', prompt = '', prefix } = {}) {
+  const rawName = String(name || '').trim();
+  const slash = rawName.indexOf('/');
+  if (slash > 0) {
+    const pPart = sanitizePrefix(rawName.slice(0, slash));
+    const sPart = slugify(rawName.slice(slash + 1));
+    if (pPart && sPart.length >= 2) return { prefix: pPart, slug: notReserved(sPart), autoNamed: false };
+  }
+  const effPrefix = sanitizePrefix(prefix);
+  const fromName = slugify(rawName);
+  if (fromName.length >= 2) return { prefix: effPrefix, slug: notReserved(fromName), autoNamed: false };
   const p = oneLine(String(prompt || '')).slice(0, 160);
-  if (!String(name || '').trim() && allLatin(p)) {
+  if (!rawName && allLatin(p)) {
     const fromPrompt = slugify(p.split(/\s+/).slice(0, 5).join(' '));
-    if (fromPrompt.length >= 3) return notReserved(fromPrompt);
+    if (fromPrompt.length >= 3) return { prefix: effPrefix, slug: notReserved(fromPrompt), autoNamed: false };
   }
   const d = new Date();
-  return `task-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  return { prefix: effPrefix, slug: `task-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`, autoNamed: true };
+}
+/** Name -> slug; with no name, an English first message; else task-MMDD (the display name keeps the user's words). */
+export function baseSlug(name, prompt) {
+  return resolveNaming({ name, prompt }).slug;
 }
 
-/** First free baton/<slug>[-n]: no local or remote branch and no folder by that name. */
-async function pickName(top, project, container, slug) {
-  const refs = (await git(top, ['for-each-ref', '--format=%(refname)', 'refs/heads/baton/', 'refs/remotes/'], { timeout: 8000 }).catch(() => ''))
+/** True if `branch` collides with an existing ref or a Git ref directory/file prefix (e.g. `feat` vs `feat/x`). */
+function refCollides(taken, branch) {
+  if (taken.has(branch)) return true;
+  for (const r of taken) if (r.startsWith(`${branch}/`) || branch.startsWith(`${r}/`)) return true;
+  return false;
+}
+
+/** First free [<prefix>/]<slug>[-n]: no local or remote branch and no folder by that name. */
+async function pickName(top, project, container, { prefix, slug }) {
+  const refs = (await git(top, ['for-each-ref', '--format=%(refname)', 'refs/heads/', 'refs/remotes/'], { timeout: 8000 }).catch(() => ''))
     .split('\n').filter(Boolean).map((r) => r.replace(/^refs\/heads\//, '').replace(/^refs\/remotes\/[^/]+\//, ''));
   const taken = new Set(refs);
   for (let n = 1; n <= 99; n++) {
     const s = n === 1 ? slug : `${slug}-${n}`;
-    const branch = `baton/${s}`;
+    const branch = prefix ? `${prefix}/${s}` : s;
     const dir = path.join(container, s);
-    if (taken.has(branch) || fs.existsSync(dir) || rows().some((w) => (w.branch === branch && sameDir(w.repo, project)) || sameDir(w.path, dir))) continue;
+    if (refCollides(taken, branch) || fs.existsSync(dir) || rows().some((w) => (w.branch === branch && sameDir(w.repo, project)) || sameDir(w.path, dir))) continue;
     return { slug: s, branch, dir };
   }
   throw fail(tr('비슷한 이름의 작업 공간이 너무 많아요. 다른 이름을 써주세요'), 'NAME_TAKEN');
@@ -423,10 +487,10 @@ export async function inspectFolder(cwd, { liveSessions = [] } = {}) {
 
 /**
  * Make a work area for the project containing `cwd`: <project parent>/<project>-worktrees/<slug> on a new branch
- * baton/<slug> (no upstream), started from the default branch (fetched first, best effort) or from the current branch.
- * Throws on any failure: the caller must not fall back to the original folder.
+ * (e.g. feat/<slug>, fix/<slug>, no upstream), started from the default branch (fetched first, best effort) or from
+ * the current branch. Throws on any failure: the caller must not fall back to the original folder.
  */
-export async function createWorkspace({ cwd, name = '', prompt = '', base = 'default', copySettings: copy = true } = {}) {
+export async function createWorkspace({ cwd, name = '', prompt = '', base = 'default', prefix, copySettings: copy = true } = {}) {
   const info = await repoOf(cwd);
   if (!info) throw fail(tr('Git 저장소가 아니라서 새 작업 공간을 만들 수 없어요'), 'NOT_GIT');
   const { top, project } = info;
@@ -456,7 +520,8 @@ export async function createWorkspace({ cwd, name = '', prompt = '', base = 'def
     }
 
     const container = path.join(path.dirname(project), `${path.basename(project)}-worktrees`);
-    const pick = await pickName(top, project, container, baseSlug(name, prompt));
+    const naming = resolveNaming({ name, prompt, prefix });
+    const pick = await pickName(top, project, container, naming);
     await fsp.mkdir(container, { recursive: true });
     try {
       // a commit id as the start point never sets an upstream; --no-track says so explicitly as well
@@ -466,8 +531,8 @@ export async function createWorkspace({ cwd, name = '', prompt = '', base = 'def
     }
     const real = realDir(pick.dir);
     const display = String(name || '').trim().slice(0, 60) || oneLine(String(prompt || '')).slice(0, 40) || pick.slug;
-    db.prepare('INSERT OR REPLACE INTO worktrees (path, repo, branch, name, base, base_sha, created) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(real, project, pick.branch, display, label, sha, Date.now());
+    db.prepare('INSERT OR REPLACE INTO worktrees (path, repo, branch, name, base, base_sha, created, auto_named) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(real, project, pick.branch, display, label, sha, Date.now(), naming.autoNamed ? 1 : 0);
     cache = null;
 
     const settingsSrc = info.workspace && fs.existsSync(project) ? project : top;
@@ -485,6 +550,142 @@ export async function createWorkspace({ cwd, name = '', prompt = '', base = 'def
   });
 }
 
+// ---------------------------------------------------------------- removal (phase 2)
+let prStatusOverride = null;
+/** Test hook: override `gh pr view` lookup for offline tests. */
+export function setPrStatusFn(fn) { prStatusOverride = fn || null; }
+
+/** Look up GitHub PR state for `branch` via `gh` (handles squash-merged PRs where `git branch --merged` says no). */
+export async function prStatusOf(repo, branch) {
+  if (!repo || !branch) return null;
+  if (prStatusOverride) return prStatusOverride(repo, branch);
+  try {
+    const { stdout } = await execFileP('gh', ['pr', 'view', branch, '--json', 'state,number,url,title'], {
+      cwd: repo, timeout: 6000, maxBuffer: 1 << 20, windowsHide: true,
+    });
+    const j = JSON.parse(stdout);
+    if (!j?.state) return null;
+    return { state: String(j.state).toUpperCase(), number: j.number || null, url: j.url || null, title: j.title || '' };
+  } catch { return null; }
+}
+
+/** Git-ignored `.env*` files in the work area that do not exist in the original project or have different contents. */
+async function uniqueEnvFilesOf(w) {
+  const out = [];
+  try {
+    const raw = await git(w.path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], { timeout: 6000 }).catch(() => '');
+    const envs = raw.split('\0').filter((p) => p && !p.endsWith('/') && ENV_RE.test(path.posix.basename(p)) && p.split('/').length <= 4).slice(0, 30);
+    for (const rel of envs) {
+      const wtFile = path.join(w.path, rel);
+      const origFile = path.join(w.repo, rel);
+      try {
+        const stW = fs.lstatSync(wtFile);
+        if (stW.isSymbolicLink() || !stW.isFile()) continue;
+        if (!fs.existsSync(origFile)) { out.push(rel); continue; }
+        const stO = fs.lstatSync(origFile);
+        if (!stO.isFile() || stW.size !== stO.size) { out.push(rel); continue; }
+        if (stW.size > 2 << 20) { out.push(rel); continue; }
+        if (!fs.readFileSync(wtFile).equals(fs.readFileSync(origFile))) out.push(rel);
+      } catch { /* unreadable */ }
+    }
+  } catch { /* ignore */ }
+  return out;
+}
+
+/**
+ * Inspect a Baton work area before removal: running sessions/servers, uncommitted changes, unmerged commits,
+ * GitHub PR merge state (`gh pr view`), and any `.env*` files unique to or modified inside this work area.
+ */
+export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], runningServers = [] } = {}) {
+  const w = workspaceFor(areaPath);
+  if (!w) throw fail(tr('작업 공간을 찾을 수 없어요'), 'NOT_FOUND');
+  const gone = isGone(w);
+  const hs = gone ? null : headState(w.path);
+  const branch = hs?.branch || w.branch;
+  const running = liveSessions
+    .filter((s) => (s.live || s.running) && s.cwd && isInside(realDir(s.cwd), w.path))
+    .map((s) => ({ tool: s.tool, id: s.id, title: s.title || '' }));
+  const servers = runningServers
+    .filter((s) => s.running && s.rawCwd && isInside(realDir(s.rawCwd), w.path))
+    .map((s) => ({ id: s.id || null, port: s.port, pid: s.pid || null, label: s.label || '' }));
+  if (gone) {
+    return {
+      path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, detached: false, gone: true,
+      dirty: 0, unmergedCommits: 0, pr: null, uniqueEnvFiles: [], runningSessions: running, runningServers: servers, safe: true,
+    };
+  }
+  const baseRef = w.base_sha || (w.base ? (w.base.includes('/') ? `refs/remotes/${w.base}` : `refs/heads/${w.base}`) : null);
+  const [statusOut, countOut, pr, uniqueEnvFiles] = await Promise.all([
+    git(w.path, ['status', '--porcelain=v1'], { timeout: 6000 }).catch(() => ''),
+    baseRef ? git(w.path, ['rev-list', '--count', `${baseRef}..HEAD`], { timeout: 6000 }).catch(() => '0') : Promise.resolve('0'),
+    hs?.detached ? Promise.resolve(null) : prStatusOf(w.repo, branch),
+    uniqueEnvFilesOf(w),
+  ]);
+  const dirty = statusOut ? statusOut.split(/\r?\n/).filter(Boolean).length : 0;
+  const unmergedCommits = Math.max(0, Number.parseInt(String(countOut || '0').trim(), 10) || 0);
+  const safe = running.length === 0 && dirty === 0 && uniqueEnvFiles.length === 0 && (pr?.state === 'MERGED' || unmergedCommits === 0);
+  return {
+    path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, detached: Boolean(hs?.detached), gone: false,
+    dirty, unmergedCommits, pr, uniqueEnvFiles, runningSessions: running, runningServers: servers, safe,
+  };
+}
+
+/**
+ * Safely remove a Baton work area (`git worktree remove`) and optionally its local branch.
+ * The DB row stays so existing chats remain grouped under the original project as read-only (WORKSPACE_GONE).
+ */
+export async function removeWorkspace(areaPath, { force = false, deleteBranch = true, liveSessions = [], runningServers = [], stopServersFn = null } = {}) {
+  const w = workspaceFor(areaPath);
+  if (!w) throw fail(tr('작업 공간을 찾을 수 없어요'), 'NOT_FOUND');
+  return serialize(w.repo, async () => {
+    const check = await inspectWorkspaceForRemoval(w.path, { liveSessions, runningServers });
+    if (check.runningSessions.length > 0) {
+      throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 정리해주세요'), 'RUNNING');
+    }
+    if (check.gone) {
+      await git(w.repo, ['worktree', 'prune'], { timeout: 10000 }).catch(() => {});
+      return { ok: true, alreadyGone: true, path: check.path, branch: check.branch, branchDeleted: false, warnings: [] };
+    }
+    if (!force && !check.safe) {
+      const e = fail(tr('아직 저장되지 않았거나 머지되지 않은 내용이 있어요. 확인 후 정리해주세요'), 'NEEDS_CONFIRM');
+      e.check = check;
+      throw e;
+    }
+    const warnings = [];
+    if (check.runningServers.length && stopServersFn) {
+      try { await stopServersFn(check.runningServers); }
+      catch (e) { warnings.push(tr('실행 중인 개발 서버 일부를 중지하지 못했어요: {msg}', { msg: oneLine(e.message).slice(0, 120) })); }
+    }
+    const rmArgs = ['worktree', 'remove', ...(force || check.dirty > 0 ? ['--force'] : []), w.path];
+    try {
+      await git(w.repo, rmArgs, { timeout: 30000 });
+    } catch (e) {
+      if (!force) throw fail(tr('작업 공간을 정리하지 못했어요: {msg}', { msg: gitErr(e) }), 'REMOVE_FAILED');
+      await fsp.rm(w.path, { recursive: true, force: true }).catch(() => {});
+      await git(w.repo, ['worktree', 'prune'], { timeout: 10000 }).catch(() => {});
+      if (fs.existsSync(path.join(w.path, '.git'))) throw fail(tr('작업 공간을 정리하지 못했어요: {msg}', { msg: gitErr(e) }), 'REMOVE_FAILED');
+    }
+    headCache.delete(w.path);
+
+    let branchDeleted = false;
+    if (deleteBranch && check.branch && !check.detached && !isDefaultBranchName(check.branch, w.base)) {
+      const repoCur = (await currentBranch(w.repo)).branch;
+      if (repoCur !== check.branch) {
+        const flag = (check.pr?.state === 'MERGED' || force) ? '-D' : '-d';
+        try {
+          await git(w.repo, ['branch', flag, '--', check.branch], { timeout: 10000 });
+          branchDeleted = true;
+        } catch (e) {
+          warnings.push(tr('작업 공간 폴더는 지웠지만 로컬 브랜치({branch})는 남았어요: {msg}', { branch: check.branch, msg: gitErr(e) }));
+        }
+      }
+    }
+    // Remove the parent <project>-worktrees folder only if it is now empty.
+    await fsp.rmdir(path.dirname(w.path)).catch(() => {});
+    return { ok: true, alreadyGone: false, path: check.path, branch: check.branch, branchDeleted, warnings };
+  });
+}
+
 /**
  * Told to the AI on the first turn of a new session in a work area (appended after the user's message, like the
  * shared-memory block, and hidden from the chat by cleanPrompt()).
@@ -496,11 +697,22 @@ export function workspaceNote(cwd, { copied = [], skipped = [] } = {}) {
   const lines = [
     '<baton-workspace>',
     `You are in a separate work area Baton made for this task: folder ${code(w.path)}, branch ${code(w.branch)}${w.base ? ` (started from ${w.base})` : ''}. Other AI sessions may be changing this project in other folders at the same time, so keep your work here:`,
-    `- Stay on ${code(w.branch)}: do not check out or switch to another branch, and do not edit files in the original project folder ${code(w.repo)}.`,
-    `- Push only this branch. The first push: ${code(`git push -u origin ${w.branch}`)}. Never push to the default branch.`,
+  ];
+  if (w.auto_named) {
+    lines.push(
+      `- This branch name (${code(w.branch)}) is a temporary placeholder. Once you know the task, rename it once to a short, descriptive ASCII branch name with a standard prefix (e.g. ${code('git branch -m feat/short-topic')} or ${code('git branch -m fix/short-topic')}), and push that renamed branch with ${code('git push -u origin <branch>')}.`,
+      `- Do not check out or switch to another branch, never push to the default branch, and do not edit files in the original project folder ${code(w.repo)}.`,
+    );
+  } else {
+    lines.push(
+      `- Stay on ${code(w.branch)}: do not check out or switch to another branch, and do not edit files in the original project folder ${code(w.repo)}.`,
+      `- Push only this branch. The first push: ${code(`git push -u origin ${w.branch}`)}. Never push to the default branch.`,
+    );
+  }
+  lines.push(
     '- Git-ignored files (.env, node_modules, build output) are not here unless listed as copied below. If dependencies are missing, ask the user before installing them.',
     '- A dev server from another work area may already use a port: do not reuse or stop it, start yours on a free port.',
-  ];
+  );
   if (copied.length) lines.push(`- Copied from the original folder: ${copied.map(code).join(', ')}.`);
   if (skipped.length) lines.push(`- Only in the original folder (not copied; ask the user before copying secrets): ${skipped.map(code).join(', ')}.`);
   lines.push('</baton-workspace>');

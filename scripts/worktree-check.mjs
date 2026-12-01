@@ -106,15 +106,15 @@ try {
   // 2. create from the default branch: fetched first, no upstream, next to the project, settings copied
   const a = await wt.createWorkspace({ cwd: appDir, name: 'Fix login bug!', prompt: '로그인 버그 고쳐줘' });
   const A = path.join(real(ws), 'app-worktrees', 'fix-login-bug');
-  assert.equal(a.branch, 'baton/fix-login-bug');
+  assert.equal(a.branch, 'feat/fix-login-bug');
   assert.equal(a.rawPath, A);
   assert.equal(a.name, 'Fix login bug!');
   assert.equal(a.base, 'origin/main');
   assert.equal(git(A, 'rev-parse', 'HEAD'), remoteTip, 'starts from the freshly fetched origin/main');
   assert.ok(fs.existsSync(path.join(A, 'remote.txt')) && !fs.existsSync(path.join(A, 'local.txt')), 'unpushed local commits stay out');
-  assert.equal(git(A, 'branch', '--show-current'), 'baton/fix-login-bug');
+  assert.equal(git(A, 'branch', '--show-current'), 'feat/fix-login-bug');
   assert.throws(() => git(A, 'rev-parse', '--abbrev-ref', '@{u}'), 'no upstream: a plain push can never land on main');
-  assert.equal(spawnSync('git', ['config', '--get', 'branch.baton/fix-login-bug.merge'], { cwd: A }).status, 1);
+  assert.equal(spawnSync('git', ['config', '--get', 'branch.feat/fix-login-bug.merge'], { cwd: A }).status, 1);
   assert.deepEqual([...a.copied].sort(), ['.env', 'apps/한글 폴더/.env'], '.env and non-ASCII .env copied');
   assert.equal(fs.readFileSync(path.join(A, '.env'), 'utf8'), 'TOKEN=secret\n');
   assert.equal(fs.readFileSync(path.join(A, 'apps', '한글 폴더', '.env'), 'utf8'), 'KO=1\n');
@@ -125,16 +125,29 @@ try {
   assert.equal(git(appDir, 'branch', '--show-current'), 'main', 'the original checkout is untouched');
   assert.equal(git(appDir, 'rev-parse', 'HEAD'), localTip);
 
-  // 3. names: collision suffix, non-Latin names, English first message, sub-folder kept
+  // 3. names: collision suffix, standard prefixes, explicit prefix/name, non-Latin names + AI auto-rename, sub-folder kept
   const a2 = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', copySettings: false });
-  assert.equal(a2.branch, 'baton/fix-login-bug-2', 'taken name gets -2');
+  assert.equal(a2.branch, 'feat/fix-login-bug-2', 'taken name gets -2');
   assert.deepEqual(a2.copied, []);
   assert.ok(!fs.existsSync(path.join(a2.rawPath, '.env')), 'copy switched off');
   const k = await wt.createWorkspace({ cwd: appDir, name: '로그인 버그', copySettings: false });
-  assert.equal(k.branch, `baton/task-${mmdd()}`, 'a Korean name gives a neutral branch');
+  assert.equal(k.branch, `feat/task-${mmdd()}`, 'a Korean name gives a neutral temporary branch');
+  assert.equal(k.autoNamed, true, 'temporary name is marked for AI auto-rename');
   assert.equal(k.name, '로그인 버그', 'the display name keeps the user words');
+  assert.match(wt.workspaceNote(k.rawPath), /git branch -m/, 'auto-named work area tells AI to rename before pushing');
+  // AI renames its temporary placeholder branch -> Baton adopts it cleanly without a "moved" warning
+  git(k.rawPath, 'branch', '-m', 'fix/korean-login');
+  const kView = wt.workspaceView(k.rawPath);
+  assert.equal(kView.branch, 'fix/korean-login', 'AI rename is adopted as the work area branch');
+  assert.equal(kView.moved, false, 'adopting an auto-named rename does not trigger a moved warning');
+  assert.equal(kView.autoNamed, false);
+  // Explicit prefix in name wins over selector; empty prefix makes a bare branch name
+  const fx = await wt.createWorkspace({ cwd: appDir, name: 'fix/pay-error', prefix: 'feat', copySettings: false });
+  assert.equal(fx.branch, 'fix/pay-error', 'explicit prefix in name overrides selector');
+  const bare = await wt.createWorkspace({ cwd: appDir, name: 'quick-check', prefix: '', copySettings: false });
+  assert.equal(bare.branch, 'quick-check', 'empty prefix produces bare branch name');
   const e = await wt.createWorkspace({ cwd: path.join(appDir, 'web'), prompt: 'Add dark mode toggle to the settings page', copySettings: false });
-  assert.equal(e.branch, 'baton/add-dark-mode-toggle-to');
+  assert.equal(e.branch, 'feat/add-dark-mode-toggle-to');
   assert.equal(e.cwd, path.join(e.rawPath, 'web'), 'the picked sub-folder is kept inside the work area');
   const c = await wt.createWorkspace({ cwd: appDir, name: 'from current', base: 'current', copySettings: false });
   assert.equal(git(c.rawPath, 'rev-parse', 'HEAD'), localTip, 'current branch start includes local commits');
@@ -160,7 +173,7 @@ try {
   assert.deepEqual(localOnly.subdir, { path: 'localpkg', inBase: false, inCurrent: true });
   await assert.rejects(wt.createWorkspace({ cwd: path.join(appDir, 'localpkg'), name: 'pkg', copySettings: false }), (err) => err.code === 'SUBDIR_MISSING', 'not in origin/main: stop before creating anything');
   const pkg = await wt.createWorkspace({ cwd: path.join(appDir, 'localpkg'), name: 'pkg', base: 'current', copySettings: false });
-  assert.equal(pkg.branch, 'baton/pkg', 'the refused attempt left no branch behind');
+  assert.equal(pkg.branch, 'feat/pkg', 'the refused attempt left no branch behind');
   assert.equal(pkg.cwd, path.join(pkg.rawPath, 'localpkg'));
 
   // 3d. settings copies never follow symbolic links (they could point anywhere on the disk)
@@ -204,7 +217,7 @@ try {
   assert.equal(wt.groupOf(APP), APP);
   assert.equal(memoryProject(A), APP, 'a work area shares the project memory');
   assert.equal(memoryProject(path.join(A, 'web')), APP);
-  assert.equal(wt.workspaceView(path.join(A, 'web')).branch, 'baton/fix-login-bug');
+  assert.equal(wt.workspaceView(path.join(A, 'web')).branch, 'feat/fix-login-bug');
   assert.ok(wt.hasWorkspaces(APP));
   assert.ok(wt.workspacePaths().includes(A), 'Cursor learns the work-area folders');
 
@@ -229,7 +242,7 @@ try {
   const fromArea = projectServersFrom(ports, APP, A);
   assert.deepEqual(fromArea.map((s) => [s.port, s.elsewhere]), [[3000, 'original folder'], [3001, null]]);
   const fromMain = projectServersFrom(ports, APP, APP);
-  assert.deepEqual(fromMain.map((s) => [s.port, s.elsewhere]), [[3000, null], [3001, 'baton/fix-login-bug']]);
+  assert.deepEqual(fromMain.map((s) => [s.port, s.elsewhere]), [[3000, null], [3001, 'feat/fix-login-bug']]);
   assert.deepEqual(projectServersFrom(ports.slice(0, 1), APP, APP), [{ port: 3000, url: 'http://localhost:3000', phoneUrl: null, who: 'node', elsewhere: null }], 'no work areas: same list as before');
 
   // chat server cards: the work area is the boundary, never the original checkout
@@ -238,8 +251,8 @@ try {
 
   // 6. first-turn note: the branch it owns and how to push; hidden from the chat
   const note = wt.workspaceNote(path.join(A, 'web'), { copied: ['.env'], skipped: ['.env.local'] });
-  assert.match(note, /baton\/fix-login-bug/);
-  assert.match(note, /git push -u origin baton\/fix-login-bug/);
+  assert.match(note, /feat\/fix-login-bug/);
+  assert.match(note, /git push -u origin feat\/fix-login-bug/);
   assert.match(note, /`\.env`/);
   assert.equal(wt.workspaceNote(APP), '', 'no note outside a work area');
   assert.equal(cleanPrompt(`고쳐줘\n\n${note}\n\n<baton-memory>\nx\n</baton-memory>`), '고쳐줘');
@@ -248,17 +261,17 @@ try {
   // 7. shared memory inside a work area: files the prompt points to exist there, activity says which branch
   await addMemoryItem(APP, { kind: 'decision', text: 'Use SQLite for local state', pinned: true });
   db.prepare('INSERT INTO project_activity (project, key, tool, branch, ts, seq, line, detail, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(APP, 'codex:other-sess', 'codex', 'baton/dark-mode', Date.now(), 999, 'Codex changed the theme', null, '');
+    .run(APP, 'codex:other-sess', 'codex', 'feat/dark-mode', Date.now(), 999, 'Codex changed the theme', null, '');
   const mem = await withMemory({ tool: 'codex', cwd: A, prompt: 'continue' });
   assert.match(mem.wirePrompt, /Use SQLite for local state/);
-  assert.match(mem.wirePrompt, /· baton\/dark-mode\] Codex changed the theme/, 'activity carries its branch once work areas exist');
+  assert.match(mem.wirePrompt, /· feat\/dark-mode\] Codex changed the theme/, 'activity carries its branch once work areas exist');
   assert.ok(fs.existsSync(path.join(A, '.baton', 'memory.md')), 'memory index copied into the work area');
   assert.equal(git(A, 'status', '--porcelain'), '', '.baton/ in the work area is ignored by git');
 
   // 8. a removed work area: readable, never continued in the original folder
   if (process.platform !== 'win32') {
     const linkedA = path.join(wsLink, 'app-worktrees', 'fix-login-bug');
-    assert.equal(wt.workspaceFor(linkedA)?.branch, 'baton/fix-login-bug', 'workspaceFor resolves symlinked paths');
+    assert.equal(wt.workspaceFor(linkedA)?.branch, 'feat/fix-login-bug', 'workspaceFor resolves symlinked paths');
   }
   git(appDir, 'worktree', 'remove', '--force', A);
   assert.ok(wt.isGone(wt.workspaceFor(A)));
@@ -275,13 +288,59 @@ try {
   fs.rmSync(path.join(B, 'web'), { recursive: true, force: true });
   assert.equal(wt.sessionFolder({ cwd: path.join(B, 'web'), project: APP }), B, 'a deleted sub-folder falls back to the work area, not the project');
   const inArea = await wt.inspectFolder(path.join(ws, 'app-worktrees', 'race'));
-  assert.equal(inArea.workspace?.branch, 'baton/race', 'inspecting a work area says so');
+  assert.equal(inArea.workspace?.branch, 'feat/race', 'inspecting a work area says so');
   assert.equal(inArea.project, shortHome(wt.workspaceView(path.join(real(ws), 'app-worktrees', 'race')).repo), 'and points at the original project');
   assert.ok(inArea.settings.includes('.env'), 'settings discovery inside a work area checks the original project');
   const again = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', copySettings: false });
-  assert.equal(again.branch, 'baton/fix-login-bug-3', 'a removed work area name is not reused');
+  assert.equal(again.branch, 'feat/fix-login-bug-3', 'a removed work area name is not reused');
 
-  console.log('PASS: work areas — default-branch start without upstream, names, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, removed-area guard');
+  // 9. phase 2 safe removal: running guard, dirty/unmerged/unique-.env checks, squash-merged PR cleanup + branch delete
+  const rmTarget = fx.rawPath;
+  write(path.join(rmTarget, 'feature.txt'), 'uncommitted\n');
+  write(path.join(rmTarget, '.env'), 'TOKEN=changed-secret\n');
+  wt.setPrStatusFn(async () => null);
+  const checkDirty = await wt.inspectWorkspaceForRemoval(rmTarget, {
+    liveSessions: [{ live: true, cwd: rmTarget, tool: 'codex', id: 'live-rm', title: 'active' }],
+    runningServers: [{ running: true, rawCwd: rmTarget, port: 4321, id: 'srv-1' }],
+  });
+  assert.equal(checkDirty.safe, false);
+  assert.equal(checkDirty.dirty, 1);
+  assert.deepEqual(checkDirty.uniqueEnvFiles, ['.env'], 'modified .env in work area is flagged before removal');
+  assert.equal(checkDirty.runningSessions.length, 1);
+  assert.equal(checkDirty.runningServers.length, 1);
+  await assert.rejects(
+    wt.removeWorkspace(rmTarget, { force: true, liveSessions: [{ live: true, cwd: rmTarget, tool: 'codex', id: 'live-rm' }] }),
+    (err) => err.code === 'RUNNING',
+    'cannot remove while an AI session is active even with force',
+  );
+  await assert.rejects(
+    wt.removeWorkspace(rmTarget, { force: false }),
+    (err) => err.code === 'NEEDS_CONFIRM',
+    'refuses unconfirmed removal when dirty or unique .env exists',
+  );
+  // Commit the work, restore identical .env, and simulate a squash-merged GitHub PR -> safe=true, deletes folder & branch
+  git(rmTarget, 'add', 'feature.txt');
+  git(rmTarget, 'commit', '-qm', 'squash-merged work');
+  write(path.join(rmTarget, '.env'), 'TOKEN=secret\n');
+  wt.setPrStatusFn(async (_repo, br) => (br === 'fix/pay-error' ? { state: 'MERGED', number: 99, url: 'https://example.com/pr/99', title: 'fix pay' } : null));
+  const checkMerged = await wt.inspectWorkspaceForRemoval(rmTarget);
+  assert.equal(checkMerged.safe, true, 'squash-merged PR with clean tree and matching .env is safe to remove');
+  assert.equal(checkMerged.pr?.state, 'MERGED');
+  let stoppedPorts = [];
+  const removed = await wt.removeWorkspace(rmTarget, {
+    force: false,
+    deleteBranch: true,
+    runningServers: [{ running: true, rawCwd: rmTarget, port: 4321, id: 'srv-1' }],
+    stopServersFn: async (list) => { stoppedPorts = list.map((s) => s.port); },
+  });
+  assert.equal(removed.ok, true);
+  assert.equal(removed.branchDeleted, true, 'squash-merged local branch is deleted');
+  assert.deepEqual(stoppedPorts, [4321], 'running server inside work area is stopped before removal');
+  assert.ok(wt.isGone(wt.workspaceFor(rmTarget)), 'removed work area stays in DB as gone');
+  assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/fix/pay-error'], { cwd: appDir }).status, 1, 'local branch gone');
+  wt.setPrStatusFn(null);
+
+  console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
 } finally {
   try { fs.unlinkSync(path.join(HOME, 'ws-link')); } catch { /* absent or windows */ }
   fs.rmSync(ws, { recursive: true, force: true });
