@@ -32,6 +32,11 @@ if (!process.argv.includes('--child')) {
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 } else {
   const runner = await import('../server/runner.js');
+  // limit wording drifts between CLI versions; a missed match hides the "send when the limit resets" card
+  for (const msg of ["You've hit your 5-hour limit · resets 1:20pm (Asia/Seoul)", "You've hit your weekly limit · resets Dec 3", '5-hour limit reached ∙ resets 3pm',
+    "You've hit your usage limit. Upgrade to Pro or try again in 2 hours", 'RESOURCE_EXHAUSTED: Quota exceeded', 'You have exhausted your capacity on this model', '429 Too Many Requests'])
+    assert.equal(runner.isLimitError(msg), true, msg);
+  for (const msg of ['Error: ENOENT: no such file or directory', 'limit the output to 10 lines']) assert.equal(runner.isLimitError(msg), false, msg);
   const util = await import('../server/util.js');
   const finished = (run, onEvent) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => { runner.stopRun(run.id); reject(new Error(`fixture timed out: ${run.tool} ${run.prompt}; ${run.stderr}`)); }, 15000);

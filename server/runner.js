@@ -147,6 +147,12 @@ const OPENCODE_RUN = ['run', '--format', 'json', '--standalone'];
 
 // OpenCode 1 rejects the flags above by printing its yargs usage ("opencode run [message..]") and exiting 1.
 const OPENCODE_V1_USAGE = /^opencode run \[message\.\.\]/m;
+
+// A run that stopped on the CLI's usage/rate limit. Wording drifts between CLI versions, e.g. Claude Code
+// went from "5-hour limit reached ∙ resets 3pm" to "You've hit your 5-hour limit · resets 1:20pm (Asia/Seoul)",
+// so allow a few words between "hit/reached your" and "limit".
+const LIMIT_ERROR = /rate.?limit|usage limit|limit (?:reached|exceeded)|(?:hit|reached) your (?:[\w-]+ ){0,3}limits?\b|\b(?:5-hour|weekly|daily|session) limit\b|quota|exceeded your|exhausted your|resource.?exhausted|out of (?:credits|tokens)|\b429\b|too many requests|resets? (?:at|in)\b/i;
+export function isLimitError(text) { return LIMIT_ERROR.test(String(text || '')); }
 const opencodeV1Error = () => tr('OpenCode 1은 더 이상 지원하지 않아요. 설정 → 시작하기에서 OpenCode를 업데이트해주세요');
 
 const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
@@ -522,7 +528,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
     run.status = ok ? 'done' : 'error';
     run.error = error;
     // ran into the CLI's usage/rate limit? the UI offers to hand the session to another CLI
-    run.limited = !ok && /rate.?limit|usage limit|limit (?:reached|exceeded)|quota|exceeded your|out of (?:credits|tokens)|\b429\b|too many requests|hit your limit|resets? (?:at|in)/i.test(`${error || ''} ${run.stderr.slice(-2000)}`);
+    run.limited = !ok && isLimitError(`${error || ''} ${run.stderr.slice(-2000)}`);
     const denied = [...new Set(res.denied || [])];
     run.denied = denied;
     run.emit({ t: 'done', ok, error, denied, limited: run.limited, hasMcpAsk: Boolean(run.deferredAsk), result: res.result ? clip(res.result, 4000) : null, cost: res.cost ?? null, usage: res.usage ?? null, durationMs: run.endedAt - run.startedAt });

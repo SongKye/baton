@@ -493,6 +493,7 @@
  "지난 예약": "Past",
  "예약을 취소했어요": "Canceled",
  "⏰ 한도 풀리면 보내기": "⏰ Send when the limit resets",
+ "⏰ 예약": "⏰ Schedule",
  "한도가 풀리면 바로, 또는 정한 시각에 이 세션으로 보내요": "Sends to this session when the limit resets, or at a set time",
  "한도가 풀리면 보낼 메시지": "Messages waiting for a limit to reset",
  "{n}개 대기 중 · 다음: {when}": "{n} waiting · next: {when}",
