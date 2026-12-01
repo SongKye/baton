@@ -1645,5 +1645,11 @@
  "접두사 없음": "No prefix",
  "비워두거나 한글로 적으면 임시 브랜치로 시작하고, AI가 작업 내용에 맞게 영문 브랜치 이름으로 정리해줘요": "Leave it blank or write in Korean to start on a temporary branch — the AI will rename it to match the task",
  "PR 보기": "View PR",
- "작업 공간 정리가 끝났어요. 폴더는 이미 없어요.": "This work area is already removed."
+ "작업 공간 정리가 끝났어요. 폴더는 이미 없어요.": "This work area is already removed.",
+ "작업 공간({branch})을 정리하는 중이에요. 잠시 후 원래 프로젝트에서 새 세션을 시작해주세요": "This work area ({branch}) is being removed. Start a new session in the original project",
+ "실행 중인 개발 서버({ports})를 중지하지 못했어요": "Couldn't stop running dev server(s) ({ports})",
+ "PR #{n} 머지 이후 로컬에 새 커밋 {c}개가 더 있어요.": "{c} new local commit(s) were added after PR #{n} was merged.",
+ "PR #{n}이 머지됐지만 현재 커밋과 일치하는지 확인하지 못했어요.": "PR #{n} is merged, but couldn't confirm it matches the current commit.",
+ "폴더가 커서 설정 파일(.env) 전체를 확인하지 못했어요. 중요한 설정 파일이 없는지 확인해주세요.": "Couldn't scan every folder for settings files (.env). Check that no important config files will be lost.",
+ "지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.": "Switched to another branch ({branch}), so only the folder will be removed and the branch will be kept."
 }

@@ -294,51 +294,122 @@ try {
   const again = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', copySettings: false });
   assert.equal(again.branch, 'feat/fix-login-bug-3', 'a removed work area name is not reused');
 
-  // 9. phase 2 safe removal: running guard, dirty/unmerged/unique-.env checks, squash-merged PR cleanup + branch delete
+  // 9. phase 2 safe removal: running guard (sessions + activeRuns + lock), ignored-dir .env, post-merge commits,
+  //    local FF merge, branch ownership on checkout, locked worktree preservation, server-stop failures
   const rmTarget = fx.rawPath;
   write(path.join(rmTarget, 'feature.txt'), 'uncommitted\n');
   write(path.join(rmTarget, '.env'), 'TOKEN=changed-secret\n');
+  // P1 #3: .env inside a git-ignored folder (git ls-files --directory alone would miss private/.env)
+  fs.appendFileSync(path.join(rmTarget, '.gitignore'), 'private/\n');
+  write(path.join(rmTarget, 'private', '.env'), 'PRIV=1\n');
   wt.setPrStatusFn(async () => null);
   const checkDirty = await wt.inspectWorkspaceForRemoval(rmTarget, {
     liveSessions: [{ live: true, cwd: rmTarget, tool: 'codex', id: 'live-rm', title: 'active' }],
     runningServers: [{ running: true, rawCwd: rmTarget, port: 4321, id: 'srv-1' }],
   });
   assert.equal(checkDirty.safe, false);
-  assert.equal(checkDirty.dirty, 1);
-  assert.deepEqual(checkDirty.uniqueEnvFiles, ['.env'], 'modified .env in work area is flagged before removal');
+  assert.ok(checkDirty.dirty >= 1);
+  assert.deepEqual([...checkDirty.uniqueEnvFiles].sort(), ['.env', 'private/.env'], 'detects both modified .env and .env inside git-ignored folders');
   assert.equal(checkDirty.runningSessions.length, 1);
   assert.equal(checkDirty.runningServers.length, 1);
+  // P1 #2: activeRuns not yet indexed as a session still block removal
+  const checkFreshRun = await wt.inspectWorkspaceForRemoval(rmTarget, {
+    liveSessions: [],
+    activeRuns: [{ id: 'run-new', tool: 'codex', cwd: rmTarget, status: 'running', title: 'just started' }],
+  });
+  assert.equal(checkFreshRun.runningSessions.length, 1, 'unindexed active run is detected');
   await assert.rejects(
-    wt.removeWorkspace(rmTarget, { force: true, liveSessions: [{ live: true, cwd: rmTarget, tool: 'codex', id: 'live-rm' }] }),
+    wt.removeWorkspace(rmTarget, { force: true, activeRuns: [{ id: 'run-new', tool: 'codex', cwd: rmTarget, status: 'running' }] }),
     (err) => err.code === 'RUNNING',
-    'cannot remove while an AI session is active even with force',
+    'cannot remove while an unindexed run is active even with force',
   );
   await assert.rejects(
     wt.removeWorkspace(rmTarget, { force: false }),
     (err) => err.code === 'NEEDS_CONFIRM',
     'refuses unconfirmed removal when dirty or unique .env exists',
   );
-  // Commit the work, restore identical .env, and simulate a squash-merged GitHub PR -> safe=true, deletes folder & branch
+  // P1 #1: squash-merged PR followed by a new local commit must NOT be considered safe
+  fs.rmSync(path.join(rmTarget, 'private'), { recursive: true, force: true });
+  git(rmTarget, 'checkout', '--', '.gitignore');
   git(rmTarget, 'add', 'feature.txt');
   git(rmTarget, 'commit', '-qm', 'squash-merged work');
+  const mergedHead = git(rmTarget, 'rev-parse', 'HEAD');
   write(path.join(rmTarget, '.env'), 'TOKEN=secret\n');
-  wt.setPrStatusFn(async (_repo, br) => (br === 'fix/pay-error' ? { state: 'MERGED', number: 99, url: 'https://example.com/pr/99', title: 'fix pay' } : null));
+  write(path.join(rmTarget, 'after-merge.txt'), 'extra local commit\n');
+  git(rmTarget, 'add', 'after-merge.txt');
+  git(rmTarget, 'commit', '-qm', 'local commit after PR merge');
+  const postMergeHead = git(rmTarget, 'rev-parse', 'HEAD');
+  wt.setPrStatusFn(async (_repo, br) => (br === 'fix/pay-error' ? { state: 'MERGED', number: 99, url: 'https://example.com/pr/99', title: 'fix pay', headRefOid: mergedHead } : null));
+  const checkPostMerge = await wt.inspectWorkspaceForRemoval(rmTarget);
+  assert.equal(checkPostMerge.prMergedCurrent, false, 'post-merge local commit invalidates PR merge safety');
+  assert.equal(checkPostMerge.commitsAfterMerge, 1);
+  assert.equal(checkPostMerge.safe, false);
+  await assert.rejects(wt.removeWorkspace(rmTarget, { force: false }), (err) => err.code === 'NEEDS_CONFIRM');
+
+  // When HEAD matches the merged PR headRefOid -> safe=true; test server-stop failure & removal lock too
+  wt.setPrStatusFn(async (_repo, br) => (br === 'fix/pay-error' ? { state: 'MERGED', number: 99, url: 'https://example.com/pr/99', title: 'fix pay', headRefOid: postMergeHead } : null));
   const checkMerged = await wt.inspectWorkspaceForRemoval(rmTarget);
-  assert.equal(checkMerged.safe, true, 'squash-merged PR with clean tree and matching .env is safe to remove');
-  assert.equal(checkMerged.pr?.state, 'MERGED');
+  assert.equal(checkMerged.safe, true, 'squash-merged PR matching HEAD with clean tree and matching .env is safe');
+  assert.equal(checkMerged.prMergedCurrent, true);
+  // P2 #8: failed server stop blocks non-forced removal instead of silently succeeding
+  await assert.rejects(
+    wt.removeWorkspace(rmTarget, {
+      force: false,
+      runningServers: [{ running: true, rawCwd: rmTarget, port: 4321, id: 'srv-1' }],
+      stopServersFn: async (list) => ({ failed: list }),
+    }),
+    (err) => err.code === 'SERVER_STOP_FAILED',
+    'server stop failure stops non-forced removal',
+  );
+  // P1 #5: locked worktree must not be deleted via fs.rm fallback even with force=true
+  git(appDir, 'worktree', 'lock', rmTarget);
+  await assert.rejects(wt.removeWorkspace(rmTarget, { force: true }), (err) => err.code === 'REMOVE_FAILED', 'locked worktree is preserved on git refusal');
+  assert.ok(fs.existsSync(path.join(rmTarget, '.git')), 'locked worktree folder still exists');
+  git(appDir, 'worktree', 'unlock', rmTarget);
+
   let stoppedPorts = [];
+  let blockedDuringRemoval = false;
   const removed = await wt.removeWorkspace(rmTarget, {
     force: false,
     deleteBranch: true,
     runningServers: [{ running: true, rawCwd: rmTarget, port: 4321, id: 'srv-1' }],
-    stopServersFn: async (list) => { stoppedPorts = list.map((s) => s.port); },
+    stopServersFn: async (list) => {
+      stoppedPorts = list.map((s) => s.port);
+      try { wt.assertWorkspaceUsable(rmTarget); } catch (e) { blockedDuringRemoval = e.code === 'WORKSPACE_REMOVING'; }
+      return { failed: [] };
+    },
   });
   assert.equal(removed.ok, true);
-  assert.equal(removed.branchDeleted, true, 'squash-merged local branch is deleted');
+  assert.equal(removed.branchDeleted, true, 'squash-merged owned local branch is deleted');
   assert.deepEqual(stoppedPorts, [4321], 'running server inside work area is stopped before removal');
+  assert.equal(blockedDuringRemoval, true, 'new runs are blocked while removal is in progress');
   assert.ok(wt.isGone(wt.workspaceFor(rmTarget)), 'removed work area stays in DB as gone');
   assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/fix/pay-error'], { cwd: appDir }).status, 1, 'local branch gone');
   wt.setPrStatusFn(null);
+
+  // P1 #4: checking out an existing branch in an auto-named work area must NOT adopt or delete that branch
+  git(appDir, 'branch', 'existing-keep');
+  const k2 = await wt.createWorkspace({ cwd: appDir, name: '한글 임시', copySettings: false });
+  assert.equal(k2.autoNamed, true);
+  const k2OrigBranch = k2.branch;
+  git(k2.rawPath, 'checkout', '-q', 'existing-keep');
+  const k2Moved = wt.workspaceView(k2.rawPath);
+  assert.equal(k2Moved.branch, k2OrigBranch, 'plain checkout keeps original owned branch');
+  assert.equal(k2Moved.current, 'existing-keep');
+  assert.equal(k2Moved.moved, true);
+  const k2Removed = await wt.removeWorkspace(k2.rawPath, { force: true, deleteBranch: true });
+  assert.equal(k2Removed.branchDeleted, false, 'never deletes an external checked-out branch');
+  assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/existing-keep'], { cwd: appDir }).status, 0, 'existing-keep branch is preserved');
+
+  // P2 #7: locally fast-forward merged commits count as 0 unmerged
+  const ff = await wt.createWorkspace({ cwd: appDir, name: 'local-ff', base: 'current', copySettings: false });
+  write(path.join(ff.rawPath, 'ff.txt'), 'fast-forward\n');
+  git(ff.rawPath, 'add', 'ff.txt');
+  git(ff.rawPath, 'commit', '-qm', 'ff commit');
+  git(appDir, 'merge', '--ff-only', ff.branch);
+  const checkFf = await wt.inspectWorkspaceForRemoval(ff.rawPath);
+  assert.equal(checkFf.unmergedCommits, 0, 'commits already merged into local main count as 0 unmerged');
+  assert.equal(checkFf.safe, true);
 
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
 } finally {

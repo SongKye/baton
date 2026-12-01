@@ -114,6 +114,37 @@ export function hasWorkspaces(repo) {
   return Boolean(repo) && rows().some((w) => sameDir(w.repo, repo));
 }
 
+const removingPaths = new Set(); // work areas currently being removed: blocks new runs from racing with deletion
+
+function gitCommonDir(repoPath) {
+  const dot = path.join(repoPath, '.git');
+  try {
+    if (fs.statSync(dot).isDirectory()) return dot;
+    const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dot, 'utf8'));
+    if (!m) return null;
+    const gd = path.resolve(repoPath, m[1].trim());
+    try {
+      const cd = fs.readFileSync(path.join(gd, 'commondir'), 'utf8').trim();
+      if (cd) return path.resolve(gd, cd);
+    } catch { /* normal gitdir */ }
+    return gd;
+  } catch { return null; }
+}
+
+/** True if `refs/heads/<branchName>` still exists in `repoPath` (no git spawn). Conservative true if unreadable. */
+function localBranchExists(repoPath, branchName) {
+  if (!repoPath || !branchName) return false;
+  const gd = gitCommonDir(repoPath);
+  if (!gd) return true;
+  const loose = path.join(gd, 'refs', 'heads', ...branchName.split('/'));
+  if (fs.existsSync(loose)) return true;
+  try {
+    const packed = fs.readFileSync(path.join(gd, 'packed-refs'), 'utf8');
+    const needle = ` refs/heads/${branchName}`;
+    return packed.split(/\r?\n/).some((line) => !line.startsWith('#') && line.endsWith(needle));
+  } catch { return false; }
+}
+
 function isDefaultBranchName(br, base) {
   if (!br) return true;
   const b = br.toLowerCase();
@@ -130,8 +161,9 @@ export function workspaceView(cwd) {
   // The folder may have been switched to another branch (an IDE, a terminal, or the AI renaming a placeholder branch).
   const hs = gone ? null : headState(w.path);
   const current = hs?.branch || null;
-  if (!gone && w.auto_named && current && !hs.detached && current !== w.branch && !isDefaultBranchName(current, w.base)) {
-    // AI renamed its temporary placeholder branch (e.g. feat/task-1201 -> fix/login-bug): adopt the real branch cleanly.
+  // Adopt a new branch ONLY when the original placeholder branch is gone (true `git branch -m`), never on plain checkout.
+  if (!gone && w.auto_named && current && !hs.detached && current !== w.branch
+    && !isDefaultBranchName(current, w.base) && !localBranchExists(w.repo, w.branch)) {
     db.prepare('UPDATE worktrees SET branch = ?, auto_named = 0 WHERE path = ?').run(current, w.path);
     w.branch = current;
     w.auto_named = 0;
@@ -185,9 +217,14 @@ export function headBranch(wtPath) {
   return headState(wtPath)?.branch || null;
 }
 
-/** Throws (code WORKSPACE_GONE) when `cwd` is in a work area whose folder is gone; returns the work area otherwise. */
+/** Throws (WORKSPACE_GONE or WORKSPACE_REMOVING) when `cwd` is in an unusable work area; returns the work area otherwise. */
 export function assertWorkspaceUsable(cwd) {
   const w = workspaceFor(cwd);
+  if (w && removingPaths.has(w.path)) {
+    const e = new Error(tr('작업 공간({branch})을 정리하는 중이에요. 잠시 후 원래 프로젝트에서 새 세션을 시작해주세요', { branch: w.branch }));
+    e.code = 'WORKSPACE_REMOVING';
+    throw e;
+  }
   if (w && isGone(w)) {
     const e = new Error(tr('작업 공간({branch})이 정리되어 이 대화는 더 이어갈 수 없어요. 원래 프로젝트에서 새 세션을 시작해주세요', { branch: w.branch }));
     e.code = 'WORKSPACE_GONE';
@@ -555,134 +592,247 @@ let prStatusOverride = null;
 /** Test hook: override `gh pr view` lookup for offline tests. */
 export function setPrStatusFn(fn) { prStatusOverride = fn || null; }
 
-/** Look up GitHub PR state for `branch` via `gh` (handles squash-merged PRs where `git branch --merged` says no). */
+/** Look up GitHub PR state for `branch` via `gh` (includes `headRefOid` so post-merge local commits are never lost). */
 export async function prStatusOf(repo, branch) {
   if (!repo || !branch) return null;
   if (prStatusOverride) return prStatusOverride(repo, branch);
   try {
-    const { stdout } = await execFileP('gh', ['pr', 'view', branch, '--json', 'state,number,url,title'], {
+    const { stdout } = await execFileP('gh', ['pr', 'view', branch, '--json', 'state,number,url,title,headRefOid'], {
       cwd: repo, timeout: 6000, maxBuffer: 1 << 20, windowsHide: true,
     });
     const j = JSON.parse(stdout);
     if (!j?.state) return null;
-    return { state: String(j.state).toUpperCase(), number: j.number || null, url: j.url || null, title: j.title || '' };
+    return {
+      state: String(j.state).toUpperCase(),
+      number: j.number || null,
+      url: j.url || null,
+      title: j.title || '',
+      headRefOid: j.headRefOid ? String(j.headRefOid).trim() : null,
+    };
   } catch { return null; }
 }
 
-/** Git-ignored `.env*` files in the work area that do not exist in the original project or have different contents. */
+const SKIP_ENV_DIRS = new Set(['.git', '.baton', 'node_modules', '.next', '.nuxt', '.svelte-kit', 'dist', 'build', 'out', 'target', '.venv', 'venv', '__pycache__', '.gradle', '.dart_tool', '.cache']);
+const ENV_SCAN_MAX_DEPTH = 8;
+const ENV_SCAN_MAX_ENTRIES = 8000;
+const ENV_SCAN_MAX_FILES = 100;
+
+/**
+ * Find git-ignored `.env*` files in the work area (including inside git-ignored directories like `private/.env`)
+ * that do not exist in the original project or have different contents. Reports `incomplete: true` if bounded scan
+ * hit a depth/entry cap so callers never assume it is safe to delete.
+ */
 async function uniqueEnvFilesOf(w) {
-  const out = [];
-  try {
-    const raw = await git(w.path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], { timeout: 6000 }).catch(() => '');
-    const envs = raw.split('\0').filter((p) => p && !p.endsWith('/') && ENV_RE.test(path.posix.basename(p)) && p.split('/').length <= 4).slice(0, 30);
-    for (const rel of envs) {
-      const wtFile = path.join(w.path, rel);
-      const origFile = path.join(w.repo, rel);
-      try {
-        const stW = fs.lstatSync(wtFile);
-        if (stW.isSymbolicLink() || !stW.isFile()) continue;
-        if (!fs.existsSync(origFile)) { out.push(rel); continue; }
-        const stO = fs.lstatSync(origFile);
-        if (!stO.isFile() || stW.size !== stO.size) { out.push(rel); continue; }
-        if (stW.size > 2 << 20) { out.push(rel); continue; }
-        if (!fs.readFileSync(wtFile).equals(fs.readFileSync(origFile))) out.push(rel);
-      } catch { /* unreadable */ }
+  const cands = [];
+  let incomplete = false;
+  let entries = 0;
+  const walk = (dir, relDir, depth) => {
+    let list;
+    try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { incomplete = true; return; }
+    for (const e of list) {
+      if (++entries > ENV_SCAN_MAX_ENTRIES) { incomplete = true; return; }
+      if (e.isSymbolicLink()) continue;
+      const rel = relDir ? `${relDir}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        if (SKIP_ENV_DIRS.has(e.name)) continue;
+        if (depth >= ENV_SCAN_MAX_DEPTH) { incomplete = true; continue; }
+        walk(path.join(dir, e.name), rel, depth + 1);
+      } else if (e.isFile() && ENV_RE.test(e.name)) {
+        if (cands.length >= ENV_SCAN_MAX_FILES) { incomplete = true; return; }
+        cands.push(rel);
+      }
     }
-  } catch { /* ignore */ }
+  };
+  walk(w.path, '', 0);
+  if (!cands.length) return { files: [], incomplete };
+  const ignored = new Set((await git(w.path, ['check-ignore', '--', ...cands], { timeout: 8000 }).catch((e) => e?.stdout || ''))
+    .split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean));
+  const files = [];
+  for (const rel of cands) {
+    if (!ignored.has(rel)) continue;
+    const wtFile = path.join(w.path, rel);
+    const origFile = path.join(w.repo, rel);
+    try {
+      const stW = fs.lstatSync(wtFile);
+      if (stW.isSymbolicLink() || !stW.isFile()) continue;
+      if (!fs.existsSync(origFile)) { files.push(rel); continue; }
+      const stO = fs.lstatSync(origFile);
+      if (!stO.isFile() || stW.size !== stO.size) { files.push(rel); continue; }
+      if (stW.size > 2 << 20) { files.push(rel); continue; }
+      if (!fs.readFileSync(wtFile).equals(fs.readFileSync(origFile))) files.push(rel);
+    } catch { incomplete = true; }
+  }
+  return { files, incomplete };
+}
+
+function collectRunningIn(wtPath, liveSessions, activeRuns) {
+  const seen = new Set();
+  const out = [];
+  for (const s of liveSessions || []) {
+    if (!(s.live || s.running) || !s.cwd || !isInside(realDir(s.cwd), wtPath)) continue;
+    const k = `${s.tool}:${s.id}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ tool: s.tool, id: s.id, title: s.title || '' });
+  }
+  for (const r of activeRuns || []) {
+    if (r.status && r.status !== 'running') continue;
+    if (!r.cwd || !isInside(realDir(r.cwd), wtPath)) continue;
+    const k = r.sessionId ? `${r.tool}:${r.sessionId}` : `run:${r.id}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ tool: r.tool, id: r.sessionId || r.id, title: r.title || '' });
+  }
   return out;
 }
 
+/** Count commits on HEAD that are not yet in the current default branch (handles local FF/merge) or start point. */
+async function countUnmergedCommits(w) {
+  const d = await defaultBase(w.repo);
+  const candRefs = [];
+  if (d?.branch) {
+    if (d.remote) candRefs.push(`refs/remotes/${d.remote}/${d.branch}`);
+    candRefs.push(`refs/heads/${d.branch}`);
+  }
+  if (w.base) candRefs.push(w.base.includes('/') ? `refs/remotes/${w.base}` : `refs/heads/${w.base}`);
+  if (w.base_sha) candRefs.push(w.base_sha);
+  const shas = [...new Set((await Promise.all(candRefs.map((ref) => commitOf(w.path, ref)))).filter(Boolean))];
+  if (!shas.length) return 0;
+  const out = await git(w.path, ['rev-list', '--count', 'HEAD', '--not', ...shas], { timeout: 6000 }).catch(() => '0');
+  return Math.max(0, Number.parseInt(String(out || '0').trim(), 10) || 0);
+}
+
 /**
- * Inspect a Baton work area before removal: running sessions/servers, uncommitted changes, unmerged commits,
- * GitHub PR merge state (`gh pr view`), and any `.env*` files unique to or modified inside this work area.
+ * Inspect a Baton work area before removal: running sessions/runs/servers, uncommitted changes, unmerged commits,
+ * GitHub PR merge state verified against HEAD (`headRefOid`), and any `.env*` files unique to or modified here.
  */
-export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], runningServers = [] } = {}) {
+export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], activeRuns = [], runningServers = [] } = {}) {
   const w = workspaceFor(areaPath);
   if (!w) throw fail(tr('작업 공간을 찾을 수 없어요'), 'NOT_FOUND');
-  const gone = isGone(w);
+  const view = workspaceView(w.path); // adopts true AI renames first, while preserving `moved` on plain checkout
+  const gone = Boolean(view?.gone);
   const hs = gone ? null : headState(w.path);
   const branch = hs?.branch || w.branch;
-  const running = liveSessions
-    .filter((s) => (s.live || s.running) && s.cwd && isInside(realDir(s.cwd), w.path))
-    .map((s) => ({ tool: s.tool, id: s.id, title: s.title || '' }));
+  const moved = Boolean(branch && branch !== w.branch);
+  const running = collectRunningIn(w.path, liveSessions, activeRuns);
   const servers = runningServers
     .filter((s) => s.running && s.rawCwd && isInside(realDir(s.rawCwd), w.path))
     .map((s) => ({ id: s.id || null, port: s.port, pid: s.pid || null, label: s.label || '' }));
   if (gone) {
     return {
-      path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, detached: false, gone: true,
-      dirty: 0, unmergedCommits: 0, pr: null, uniqueEnvFiles: [], runningSessions: running, runningServers: servers, safe: true,
+      path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, ownedBranch: w.branch,
+      moved: false, detached: false, gone: true, dirty: 0, unmergedCommits: 0, commitsAfterMerge: 0,
+      pr: null, prMergedCurrent: false, uniqueEnvFiles: [], envScanIncomplete: false,
+      runningSessions: running, runningServers: servers, safe: true,
     };
   }
-  const baseRef = w.base_sha || (w.base ? (w.base.includes('/') ? `refs/remotes/${w.base}` : `refs/heads/${w.base}`) : null);
-  const [statusOut, countOut, pr, uniqueEnvFiles] = await Promise.all([
+  const [statusOut, unmergedCommits, headSha, pr, envRes] = await Promise.all([
     git(w.path, ['status', '--porcelain=v1'], { timeout: 6000 }).catch(() => ''),
-    baseRef ? git(w.path, ['rev-list', '--count', `${baseRef}..HEAD`], { timeout: 6000 }).catch(() => '0') : Promise.resolve('0'),
-    hs?.detached ? Promise.resolve(null) : prStatusOf(w.repo, branch),
+    countUnmergedCommits(w),
+    commitOf(w.path, 'HEAD'),
+    (hs?.detached || moved) ? Promise.resolve(null) : prStatusOf(w.repo, branch),
     uniqueEnvFilesOf(w),
   ]);
   const dirty = statusOut ? statusOut.split(/\r?\n/).filter(Boolean).length : 0;
-  const unmergedCommits = Math.max(0, Number.parseInt(String(countOut || '0').trim(), 10) || 0);
-  const safe = running.length === 0 && dirty === 0 && uniqueEnvFiles.length === 0 && (pr?.state === 'MERGED' || unmergedCommits === 0);
+  let prMergedCurrent = false;
+  let commitsAfterMerge = 0;
+  if (pr?.state === 'MERGED') {
+    if (unmergedCommits === 0) {
+      prMergedCurrent = true;
+    } else if (headSha && pr.headRefOid && headSha.toLowerCase() === pr.headRefOid.toLowerCase()) {
+      prMergedCurrent = true;
+    } else if (pr.headRefOid && await commitOf(w.path, pr.headRefOid)) {
+      const after = await git(w.path, ['rev-list', '--count', `${pr.headRefOid}..HEAD`], { timeout: 6000 }).catch(() => '0');
+      commitsAfterMerge = Math.max(0, Number.parseInt(String(after || '0').trim(), 10) || 0);
+    }
+  }
+  const safe = running.length === 0 && !moved && dirty === 0 && envRes.files.length === 0 && !envRes.incomplete
+    && (prMergedCurrent || unmergedCommits === 0);
   return {
-    path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, detached: Boolean(hs?.detached), gone: false,
-    dirty, unmergedCommits, pr, uniqueEnvFiles, runningSessions: running, runningServers: servers, safe,
+    path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, ownedBranch: w.branch,
+    moved, detached: Boolean(hs?.detached), gone: false, dirty, unmergedCommits, commitsAfterMerge,
+    pr, prMergedCurrent, uniqueEnvFiles: envRes.files, envScanIncomplete: envRes.incomplete,
+    runningSessions: running, runningServers: servers, safe,
   };
 }
 
 /**
- * Safely remove a Baton work area (`git worktree remove`) and optionally its local branch.
- * The DB row stays so existing chats remain grouped under the original project as read-only (WORKSPACE_GONE).
+ * Safely remove a Baton work area (`git worktree remove`) and optionally its owned local branch.
+ * Never falls back to `fs.rm` when Git refuses removal (e.g. locked worktree), and never deletes an external branch
+ * checked out in a moved work area. The DB row stays so existing chats remain read-only (WORKSPACE_GONE).
  */
-export async function removeWorkspace(areaPath, { force = false, deleteBranch = true, liveSessions = [], runningServers = [], stopServersFn = null } = {}) {
+export async function removeWorkspace(areaPath, {
+  force = false, deleteBranch = true, liveSessions = [], activeRuns = [], getActiveRuns = null, runningServers = [], stopServersFn = null,
+} = {}) {
   const w = workspaceFor(areaPath);
   if (!w) throw fail(tr('작업 공간을 찾을 수 없어요'), 'NOT_FOUND');
   return serialize(w.repo, async () => {
-    const check = await inspectWorkspaceForRemoval(w.path, { liveSessions, runningServers });
-    if (check.runningSessions.length > 0) {
-      throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 정리해주세요'), 'RUNNING');
-    }
-    if (check.gone) {
-      await git(w.repo, ['worktree', 'prune'], { timeout: 10000 }).catch(() => {});
-      return { ok: true, alreadyGone: true, path: check.path, branch: check.branch, branchDeleted: false, warnings: [] };
-    }
-    if (!force && !check.safe) {
-      const e = fail(tr('아직 저장되지 않았거나 머지되지 않은 내용이 있어요. 확인 후 정리해주세요'), 'NEEDS_CONFIRM');
-      e.check = check;
-      throw e;
-    }
-    const warnings = [];
-    if (check.runningServers.length && stopServersFn) {
-      try { await stopServersFn(check.runningServers); }
-      catch (e) { warnings.push(tr('실행 중인 개발 서버 일부를 중지하지 못했어요: {msg}', { msg: oneLine(e.message).slice(0, 120) })); }
-    }
-    const rmArgs = ['worktree', 'remove', ...(force || check.dirty > 0 ? ['--force'] : []), w.path];
+    removingPaths.add(w.path);
     try {
-      await git(w.repo, rmArgs, { timeout: 30000 });
-    } catch (e) {
-      if (!force) throw fail(tr('작업 공간을 정리하지 못했어요: {msg}', { msg: gitErr(e) }), 'REMOVE_FAILED');
-      await fsp.rm(w.path, { recursive: true, force: true }).catch(() => {});
-      await git(w.repo, ['worktree', 'prune'], { timeout: 10000 }).catch(() => {});
-      if (fs.existsSync(path.join(w.path, '.git'))) throw fail(tr('작업 공간을 정리하지 못했어요: {msg}', { msg: gitErr(e) }), 'REMOVE_FAILED');
-    }
-    headCache.delete(w.path);
-
-    let branchDeleted = false;
-    if (deleteBranch && check.branch && !check.detached && !isDefaultBranchName(check.branch, w.base)) {
-      const repoCur = (await currentBranch(w.repo)).branch;
-      if (repoCur !== check.branch) {
-        const flag = (check.pr?.state === 'MERGED' || force) ? '-D' : '-d';
+      const latestRuns = getActiveRuns ? getActiveRuns() : activeRuns;
+      const check = await inspectWorkspaceForRemoval(w.path, { liveSessions, activeRuns: latestRuns, runningServers });
+      if (check.runningSessions.length > 0) {
+        throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 정리해주세요'), 'RUNNING');
+      }
+      if (check.gone) {
+        await git(w.repo, ['worktree', 'prune'], { timeout: 10000 }).catch(() => {});
+        return { ok: true, alreadyGone: true, path: check.path, branch: check.branch, branchDeleted: false, warnings: [] };
+      }
+      if (!force && !check.safe) {
+        const e = fail(tr('아직 저장되지 않았거나 머지되지 않은 내용이 있어요. 확인 후 정리해주세요'), 'NEEDS_CONFIRM');
+        e.check = check;
+        throw e;
+      }
+      const warnings = [];
+      if (check.runningServers.length && stopServersFn) {
         try {
-          await git(w.repo, ['branch', flag, '--', check.branch], { timeout: 10000 });
-          branchDeleted = true;
+          const stopRes = await stopServersFn(check.runningServers);
+          const failed = Array.isArray(stopRes?.failed) ? stopRes.failed : [];
+          if (failed.length) {
+            const ports = failed.map((s) => `:${s.port}`).join(', ');
+            const msg = tr('실행 중인 개발 서버({ports})를 중지하지 못했어요', { ports });
+            if (!force) throw fail(msg, 'SERVER_STOP_FAILED');
+            warnings.push(msg);
+          }
         } catch (e) {
-          warnings.push(tr('작업 공간 폴더는 지웠지만 로컬 브랜치({branch})는 남았어요: {msg}', { branch: check.branch, msg: gitErr(e) }));
+          if (e.code === 'SERVER_STOP_FAILED') throw e;
+          const msg = tr('실행 중인 개발 서버 일부를 중지하지 못했어요: {msg}', { msg: oneLine(e.message).slice(0, 120) });
+          if (!force) throw fail(msg, 'SERVER_STOP_FAILED');
+          warnings.push(msg);
         }
       }
+      // Re-check active runs right before deleting so nothing could sneak in before the lock settled.
+      if (getActiveRuns && collectRunningIn(w.path, [], getActiveRuns()).length > 0) {
+        throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 정리해주세요'), 'RUNNING');
+      }
+      const rmArgs = ['worktree', 'remove', ...(force || check.dirty > 0 ? ['--force'] : []), w.path];
+      try {
+        await git(w.repo, rmArgs, { timeout: 30000 });
+      } catch (e) {
+        throw fail(tr('작업 공간을 정리하지 못했어요: {msg}', { msg: gitErr(e) }), 'REMOVE_FAILED');
+      }
+      headCache.delete(w.path);
+
+      let branchDeleted = false;
+      // Delete the branch ONLY when it is the branch this work area actually owns (never an external checked-out branch).
+      if (deleteBranch && !check.moved && check.branch && !check.detached && !isDefaultBranchName(check.branch, w.base)) {
+        const repoCur = (await currentBranch(w.repo)).branch;
+        if (repoCur !== check.branch) {
+          const flag = (check.prMergedCurrent || force) ? '-D' : '-d';
+          try {
+            await git(w.repo, ['branch', flag, '--', check.branch], { timeout: 10000 });
+            branchDeleted = true;
+          } catch (e) {
+            warnings.push(tr('작업 공간 폴더는 지웠지만 로컬 브랜치({branch})는 남았어요: {msg}', { branch: check.branch, msg: gitErr(e) }));
+          }
+        }
+      }
+      // Remove the parent <project>-worktrees folder only if it is now empty.
+      await fsp.rmdir(path.dirname(w.path)).catch(() => {});
+      return { ok: true, alreadyGone: false, path: check.path, branch: check.branch, branchDeleted, warnings };
+    } finally {
+      removingPaths.delete(w.path);
     }
-    // Remove the parent <project>-worktrees folder only if it is now empty.
-    await fsp.rmdir(path.dirname(w.path)).catch(() => {});
-    return { ok: true, alreadyGone: false, path: check.path, branch: check.branch, branchDeleted, warnings };
   });
 }
 

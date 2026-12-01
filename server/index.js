@@ -455,11 +455,12 @@ route('GET', '/api/workspaces/removal-check', async (req, url) => {
   if (!raw) return [400, { error: tr('작업 공간 경로가 필요해요') }];
   let cwd;
   try { cwd = resolveCwd(raw); } catch (e) { return [400, { error: e.message }]; }
+  const activeRuns = listRuns().filter((r) => r.status === 'running');
   const [live, servers] = await Promise.all([
     decoratedSessions({ includeHidden: true }).then((xs) => xs.filter((s) => s.live || s.running)),
     listServers().catch(() => []),
   ]);
-  try { return await inspectWorkspaceForRemoval(cwd, { liveSessions: live, runningServers: servers }); }
+  try { return await inspectWorkspaceForRemoval(cwd, { liveSessions: live, activeRuns, runningServers: servers }); }
   catch (e) { return [e.code === 'NOT_FOUND' ? 404 : 400, { error: e.message, code: e.code || null }]; }
 });
 
@@ -469,29 +470,48 @@ route('POST', '/api/workspaces/remove', async (req) => {
   if (!b?.path) return [400, { error: tr('작업 공간 경로가 필요해요') }];
   let cwd;
   try { cwd = resolveCwd(String(b.path)); } catch (e) { return [400, { error: e.message }]; }
+  const getActiveRuns = () => listRuns().filter((r) => r.status === 'running');
   const [live, servers] = await Promise.all([
     decoratedSessions({ includeHidden: true }).then((xs) => xs.filter((s) => s.live || s.running)),
     listServers().catch(() => []),
   ]);
   const stopServersFn = async (list) => {
+    const failed = [];
     for (const s of list) {
-      if (s.id) await stopServer(s.id).catch(() => {});
-      else if (s.pid) await stopPort(s.pid).catch(() => {});
+      try {
+        if (s.id) await stopServer(s.id);
+        else if (s.pid) {
+          const r = await stopPort(s.pid);
+          if (r && r.ok === false) failed.push(s);
+        }
+      } catch {
+        failed.push(s);
+      }
     }
     invalidatePorts();
+    const after = await listServers().catch(() => []);
+    for (const s of list) {
+      if (failed.includes(s)) continue;
+      const stillUp = after.some((x) => x.running && x.port === s.port && x.rawCwd && isInside(realDir(x.rawCwd), realDir(cwd)));
+      if (stillUp) failed.push(s);
+    }
+    return { failed };
   };
   try {
     const r = await removeWorkspace(cwd, {
       force: Boolean(b.force),
       deleteBranch: b.deleteBranch !== false,
       liveSessions: live,
+      activeRuns: getActiveRuns(),
+      getActiveRuns,
       runningServers: servers,
       stopServersFn,
     });
     await forceRefresh();
     return r;
   } catch (e) {
-    const status = e.code === 'NOT_FOUND' ? 404 : (e.code === 'RUNNING' || e.code === 'NEEDS_CONFIRM' ? 409 : 400);
+    const status = e.code === 'NOT_FOUND' ? 404
+      : (e.code === 'RUNNING' || e.code === 'NEEDS_CONFIRM' || e.code === 'SERVER_STOP_FAILED' ? 409 : 400);
     return [status, { error: e.message, code: e.code || null, ...(e.check ? { check: e.check } : {}) }];
   }
 });
@@ -524,21 +544,29 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const fresh = url.searchParams.get('fresh') === '1';
   const all = await decoratedSessions();
   const sessions = all.filter((s) => s.project === id).map(sessionView);
-  const activeAreas = workspacesOf(id).filter((w) => !isGone(w));
+  const activeAreas = workspacesOf(id).filter((w) => !isGone(w)).slice().reverse(); // newest first, never hide recent areas
+  const loadAreas = async () => {
+    const out = [];
+    for (let i = 0; i < activeAreas.length; i += 6) {
+      const batch = await Promise.all(activeAreas.slice(i, i + 6).map(async (w) => {
+        const view = workspaceView(w.path);
+        const gi = await gitInfo(w.path, { fresh }).catch(() => null);
+        return {
+          ...view,
+          dirty: gi?.dirty || 0,
+          ahead: gi?.ahead || 0,
+          behind: gi?.behind || 0,
+        };
+      }));
+      out.push(...batch);
+    }
+    return out;
+  };
   const [git, services, servers, workAreas] = await Promise.all([
     gitInfo(id, { fresh }),
     projectServices(id).catch(() => []),
     listServers({ project: id }).catch(() => []),
-    Promise.all(activeAreas.slice(0, 12).map(async (w) => {
-      const view = workspaceView(w.path);
-      const gi = await gitInfo(w.path, { fresh }).catch(() => null);
-      return {
-        ...view,
-        dirty: gi?.dirty || 0,
-        ahead: gi?.ahead || 0,
-        behind: gi?.behind || 0,
-      };
-    })),
+    loadAreas(),
   ]);
   return { project: p, sessions, git, services, servers, workspaces: activeAreas.length, workAreas };
 });

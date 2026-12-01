@@ -936,8 +936,8 @@ function wsSlug(name) {
   if (s.length < 2) return '';
   return /^(assets-src|assets|concept|scratchpad|node_modules|dist|build)$/.test(s) ? `${s}-work` : s;
 }
-/** Same rule as server resolveNaming(): supports explicit "fix/login-bug" or selector prefix ("feat", "fix", "chore", ""). */
-function wsPreview(name, prefix = 'feat') {
+/** Same rule as server resolveNaming(): supports explicit "fix/login-bug", selector prefix, and an all-Latin first prompt. */
+function wsPreview(name, prefix = 'feat', prompt = '') {
   const raw = String(name || '').trim();
   const cleanPre = (p) => {
     const v = String(p ?? '').trim().toLowerCase();
@@ -953,6 +953,14 @@ function wsPreview(name, prefix = 'feat') {
   const p = cleanPre(prefix);
   const slug = wsSlug(raw);
   if (slug) return { branch: p ? `${p}/${slug}` : slug, explicitPrefix: false, autoNamed: false };
+  const pr = String(prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (!raw && pr) {
+    const letters = pr.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/\p{L}/gu) || [];
+    if (letters.length > 0 && letters.every((c) => /[A-Za-z]/.test(c))) {
+      const fromPrompt = wsSlug(pr.split(/\s+/).slice(0, 5).join(' '));
+      if (fromPrompt.length >= 3) return { branch: p ? `${p}/${fromPrompt}` : fromPrompt, explicitPrefix: false, autoNamed: false };
+    }
+  }
   const d = new Date();
   const auto = `task-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
   return { branch: p ? `${p}/${auto}` : auto, explicitPrefix: false, autoNamed: true };
@@ -1613,17 +1621,26 @@ function removeWorkspaceSheet(area, onRemoved) {
       const blocked = check.runningSessions?.length > 0;
       if (blocked) {
         notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에서 AI가 작업 중이에요. 응답이 끝난 뒤 정리할 수 있어요.')}</span></div>`);
-      } else if (check.pr?.state === 'MERGED') {
+      } else if (check.pr?.state === 'MERGED' && check.prMergedCurrent) {
         notes.push(`<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('PR #{n}이 머지됐어요. 안심하고 정리할 수 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
+      } else if (check.pr?.state === 'MERGED' && !check.prMergedCurrent) {
+        const msg = check.commitsAfterMerge > 0
+          ? t('PR #{n} 머지 이후 로컬에 새 커밋 {c}개가 더 있어요.', { n: check.pr.number || '', c: check.commitsAfterMerge })
+          : t('PR #{n}이 머지됐지만 현재 커밋과 일치하는지 확인하지 못했어요.', { n: check.pr.number || '' });
+        notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${msg}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
       } else if (check.pr?.state === 'OPEN') {
         notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('PR #{n}이 아직 열려 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
       }
+      if (check.moved) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
       if (check.dirty > 0) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('커밋하지 않은 변경 {n}개가 사라져요.', { n: check.dirty })}</span></div>`);
-      if (check.unmergedCommits > 0 && check.pr?.state !== 'MERGED') notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('아직 머지되지 않은 커밋 {n}개가 있어요.', { n: check.unmergedCommits })}</span></div>`);
+      if (check.unmergedCommits > 0 && !check.prMergedCurrent && !(check.pr?.state === 'MERGED' && check.commitsAfterMerge > 0)) {
+        notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('아직 머지되지 않은 커밋 {n}개가 있어요.', { n: check.unmergedCommits })}</span></div>`);
+      }
       if (check.uniqueEnvFiles?.length) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에만 있거나 바뀐 설정 파일({files})도 함께 지워져요.', { files: esc(check.uniqueEnvFiles.slice(0, 4).join(', ')) })}</span></div>`);
+      if (check.envScanIncomplete) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('폴더가 커서 설정 파일(.env) 전체를 확인하지 못했어요. 중요한 설정 파일이 없는지 확인해주세요.')}</span></div>`);
       if (check.runningServers?.length) notes.push(`<div class="banner">${glyph('alert', 'inl')}<span class="bt">${t('실행 중인 개발 서버({ports})도 함께 중지해요.', { ports: check.runningServers.map((s) => `:${s.port}`).join(', ') })}</span></div>`);
 
-      const canDelBranch = Boolean(check.branch && !check.detached && !/^(main|master|head)$/i.test(check.branch));
+      const canDelBranch = Boolean(!check.moved && check.branch && !check.detached && !/^(main|master|head)$/i.test(check.branch));
       box.innerHTML = `<div class="wsrm-head">${glyph('branch', 'inl')}<b>${esc(title)}</b><span class="small muted">${esc(check.path)}</span></div>
         ${notes.join('')}
         ${canDelBranch && !blocked ? `<label class="ck wsrm-ck"><input type="checkbox" data-wsrm-br checked><span>${t('로컬 브랜치({branch})도 함께 삭제', { branch: esc(check.branch) })}</span></label>` : ''}
@@ -1709,21 +1726,31 @@ function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea 
 /** ctx = { projectId, path, sessions, git, repo, workAreas, areaPath, attr }: supports switching work areas & cleanup. */
 function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
   if (!el) return;
+  let currentNode = el;
+  let switchSeq = 0;
+  const swap = (nextCtx, html) => {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    const freshEl = tmp.firstElementChild;
+    if (freshEl && currentNode.isConnected) {
+      currentNode.replaceWith(freshEl);
+      currentNode = freshEl;
+      wire(freshEl, nextCtx);
+    }
+  };
   const wire = (node, curCtx) => {
     $('[data-git-refresh]', node)?.addEventListener('click', async () => {
       if (!curCtx.areaPath) { onRefresh?.(); return; }
+      const my = ++switchSeq;
       try {
         const r = await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git?area=${encodeURIComponent(curCtx.areaPath)}&fresh=1`);
-        if (!node.isConnected) return;
+        if (my !== switchSeq || !currentNode.isConnected) return;
         const nextCtx = { ...curCtx, git: r.git };
         if (r.workspace) {
           nextCtx.workAreas = (curCtx.workAreas || []).map((a) => (a.path === curCtx.areaPath ? { ...a, ...r.workspace, dirty: r.git?.dirty || 0 } : a));
         }
-        const tmp = document.createElement('div');
-        tmp.innerHTML = gitPanelHtml(r.git, { attr: curCtx.attr || '', repo: curCtx.repo, workAreas: nextCtx.workAreas, activeArea: curCtx.areaPath, rootGit: curCtx.rootGit });
-        const freshEl = tmp.firstElementChild;
-        if (freshEl) { node.replaceWith(freshEl); wire(freshEl, nextCtx); }
-      } catch (e) { toast(e.message, true); onRefresh?.(); }
+        swap(nextCtx, gitPanelHtml(r.git, { attr: curCtx.attr || '', repo: curCtx.repo, workAreas: nextCtx.workAreas, activeArea: curCtx.areaPath, rootGit: curCtx.rootGit }));
+      } catch (e) { if (my === switchSeq) { toast(e.message, true); onRefresh?.(); } }
     });
     $('[data-git-diff-all]', node)?.addEventListener('click', () => openGitDiffSheet(curCtx, null));
     $$('[data-git-file]', node).forEach((b) => {
@@ -1739,21 +1766,23 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
       b.onclick = async () => {
         const nextArea = b.dataset.gitArea || '';
         if (nextArea === (curCtx.areaPath || '')) return;
+        const my = ++switchSeq;
         onAreaChange?.(nextArea);
-        b.disabled = true;
+        // Highlight the tapped chip immediately so rapid A -> B taps always reflect the latest click.
+        $$('[data-git-area]', currentNode).forEach((c) => {
+          const on = (c.dataset.gitArea || '') === nextArea;
+          c.classList.toggle('on', on);
+          c.setAttribute('aria-selected', String(on));
+        });
         try {
           const r = nextArea
             ? await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git?area=${encodeURIComponent(nextArea)}`)
             : { git: curCtx.rootGit || curCtx.git, workspace: null };
-          if (!node.isConnected) return;
+          if (my !== switchSeq || !currentNode.isConnected) return;
           const nextCtx = { ...curCtx, git: r.git, areaPath: nextArea };
-          const tmp = document.createElement('div');
-          tmp.innerHTML = gitPanelHtml(r.git, { attr: curCtx.attr || '', repo: curCtx.repo, workAreas: curCtx.workAreas, activeArea: nextArea, rootGit: curCtx.rootGit });
-          const freshEl = tmp.firstElementChild;
-          if (freshEl) { node.replaceWith(freshEl); wire(freshEl, nextCtx); }
+          swap(nextCtx, gitPanelHtml(r.git, { attr: curCtx.attr || '', repo: curCtx.repo, workAreas: curCtx.workAreas, activeArea: nextArea, rootGit: curCtx.rootGit }));
         } catch (e) {
-          toast(e.message, true);
-          b.disabled = false;
+          if (my === switchSeq) toast(e.message, true);
         }
       };
     });
@@ -3916,7 +3945,8 @@ function mountNewChatPane(root, opts = {}) {
       </div>` : ''}<div class="wsbusy" data-ref="nwsbusy" hidden><i class="spin"></i><span>${t('새 작업 공간을 만드는 중…')}</span></div>`;
     const drawSlug = () => {
       const el = $('[data-ref="nwsslug"]', box);
-      const pv = wsPreview(area.name, area.prefix);
+      const promptText = $('[data-ref="input"]', root)?.value || '';
+      const pv = wsPreview(area.name, area.prefix, promptText);
       if (el) el.textContent = pv.branch;
       const preEl = $('[data-ref="nwsprefix"]', box);
       if (preEl && !area.creating) preEl.disabled = pv.explicitPrefix;
@@ -3924,6 +3954,7 @@ function mountNewChatPane(root, opts = {}) {
       if (noteEl) noteEl.hidden = !pv.autoNamed;
     };
     drawSlug();
+    area.drawSlug = drawSlug;
     const switchMode = (next) => {
       if (area.creating) return;
       area.mode = next;
@@ -4027,6 +4058,7 @@ function mountNewChatPane(root, opts = {}) {
     $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { if (area.creating) return; tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
     $('[data-ref="ndir"]', root).onclick = () => { if (!area.creating) pickDir(); };
     comp = wireComposer(root, tool, send, draftKey, () => ({ cwd }), { sessionOnly: sessionDraft });
+    $('[data-ref="input"]', root)?.addEventListener('input', () => area.drawSlug?.());
     if (!opts.attach) loadArea();
   };
   render2();
