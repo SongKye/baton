@@ -44,7 +44,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
-import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, sameDir, realDir } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, inspectRepoSync, syncRepoFastForward, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -398,6 +398,7 @@ route('POST', '/api/run', async (req) => {
           base: b.workspace.base === 'current' ? 'current' : 'default',
           prefix: b.workspace.prefix !== undefined ? String(b.workspace.prefix) : undefined,
           copySettings: b.workspace.copySettings !== false,
+          linkNodeModules: Boolean(b.workspace.linkNodeModules),
         });
       } catch (e) { return [400, { error: e.message, code: e.code || 'WORKSPACE_FAILED' }]; }
       cwd = created.cwd;
@@ -421,23 +422,27 @@ route('POST', '/api/run', async (req) => {
       }
     }
     const prompt1 = sessionKey ? consumeMoveNote(sessionKey, prompt0) : prompt0;
+    const splitMeta = sessionKey ? store.getKV(`split_ws_note:${sessionKey}`, null) : null;
     const mem = await memory.withMemory({ tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt1 });
     assertWorkspaceUsable(cwd);
-    // First turn of a new session in a work area: which folder/branch it owns and how to push (hidden from the chat).
-    const wsNote = b.sessionId ? '' : workspaceNote(cwd, created || {});
+    // First turn of a new or newly-split session in a work area: which folder/branch it owns and how to push (hidden from the chat).
+    const wsNote = (!b.sessionId || splitMeta) ? workspaceNote(cwd, created || splitMeta || {}) : '';
     const run = startRun({
       tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
       model: b.model || null, effort: b.effort || null, perm: b.perm || store.getSettings().defaultPerm,
       title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
     });
-    // Consume pending_ask only after the new run is accepted and spawned (4xx failures preserve it).
-    if (sessionKey) store.clearPendingAsk(sessionKey);
+    // Consume pending_ask and split note only after the new run is accepted and spawned (4xx failures preserve them).
+    if (sessionKey) {
+      store.clearPendingAsk(sessionKey);
+      if (splitMeta) store.setKV(`split_ws_note:${sessionKey}`, null);
+    }
     if (run.sessionId) mem.markSeen(run.sessionId);
     else {
       const listener = (ev) => { if (ev.t === 'session') { mem.markSeen(ev.id); run.listeners.delete(listener); } };
       run.listeners.add(listener);
     }
-    const workspace = created ? { name: created.name, branch: created.branch, path: created.path, repo: created.repo, project: shortHome(created.repo), base: created.base, copied: created.copied, warnings: created.warnings } : undefined;
+    const workspace = created ? { name: created.name, branch: created.branch, path: created.path, repo: created.repo, project: shortHome(created.repo), base: created.base, copied: created.copied, linkedDeps: Boolean(created.linkedDeps), warnings: created.warnings } : undefined;
     return { run: publicRun(run), workspace };
   } catch (e) {
     const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
@@ -507,6 +512,7 @@ route('POST', '/api/workspaces/remove', async (req) => {
     return { failed };
   };
   try {
+    const wRepo = workspaceFor(cwd)?.repo || null;
     const r = await removeWorkspace(cwd, {
       force: Boolean(b.force),
       deleteBranch: b.deleteBranch !== false,
@@ -523,8 +529,9 @@ route('POST', '/api/workspaces/remove', async (req) => {
       if (!s.saved || !s.id || !s.rawCwd || !isInside(realDir(s.rawCwd), r.rawPath)) continue;
       await removeServer(s.id).catch(() => {});
     }
+    const repoSync = wRepo ? await inspectRepoSync(wRepo, { fetch: true }).catch(() => null) : null;
     await forceRefresh();
-    return r;
+    return { ...r, repoSync };
   } catch (e) {
     const status = e.code === 'NOT_FOUND' ? 404
       : (e.code === 'RUNNING' || e.code === 'NEEDS_CONFIRM' || e.code === 'STATE_CHANGED' || e.code === 'SERVER_STOP_FAILED' ? 409 : 400);
@@ -562,24 +569,52 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const sessions = all.filter((s) => s.project === id).map(sessionView);
   const activeAreas = workspacesOf(id).filter((w) => !isGone(w)).slice().reverse(); // newest first, never hide recent areas
   const loadAreas = async () => {
+    const [mergedMap] = await Promise.all([mergedStatesOf(id, activeAreas, { fresh }).catch(() => new Map())]);
     const out = [];
     for (let i = 0; i < activeAreas.length; i += 6) {
-      // the chips only show the changed-file count: one `git status` per work area, not a full gitInfo
-      const batch = await Promise.all(activeAreas.slice(i, i + 6).map(async (w) => ({
-        ...workspaceView(w.path),
-        dirty: await gitDirtyCount(w.path, { fresh }),
-      })));
+      // the chips only show the changed-file count and merge badge: one `git status` per work area, not a full gitInfo
+      const batch = await Promise.all(activeAreas.slice(i, i + 6).map(async (w) => {
+        const view = workspaceView(w.path);
+        const dirty = await gitDirtyCount(w.path, { fresh });
+        const m = mergedMap.get(w.path);
+        return {
+          ...view,
+          dirty,
+          merged: Boolean(m?.merged && dirty === 0),
+          prNumber: m?.pr?.number || null,
+          prUrl: m?.pr?.url || null,
+        };
+      }));
       out.push(...batch);
     }
     return out;
   };
-  const [git, services, servers, workAreas] = await Promise.all([
+  const [git, services, servers, workAreas, repoSync] = await Promise.all([
     gitInfo(id, { fresh }),
     projectServices(id).catch(() => []),
     listServers({ project: id }).catch(() => []),
     loadAreas(),
+    inspectRepoSync(id, { fetch: false }).catch(() => null),
   ]);
-  return { project: p, sessions, git, services, servers, workspaces: activeAreas.length, workAreas };
+  return { project: p, sessions, git, services, servers, workspaces: activeAreas.length, workAreas, repoSync };
+});
+
+// Phase 3 (#137): safely fast-forward the original project checkout to origin/<default> after merging work areas.
+route('POST', '/api/projects/:pid/git/sync', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const activeRuns = listRuns().filter((r) => r.status === 'running');
+  const live = (await decoratedSessions({ includeHidden: true })).filter((s) => s.live || s.running);
+  try {
+    const r = await syncRepoFastForward(id, { liveSessions: live, activeRuns });
+    await gitInfo(id, { fresh: true }).catch(() => null);
+    await forceRefresh();
+    return r;
+  } catch (e) {
+    const status = (e.code === 'RUNNING' || e.code === 'DIRTY' || e.code === 'DIVERGED') ? 409 : 400;
+    return [status, { error: e.message, code: e.code || null }];
+  }
 });
 
 route('GET', '/api/projects/:pid/git', async (req, url, { pid }) => {
@@ -785,6 +820,62 @@ route('POST', '/api/sessions/:tool/:id/move', async (req, url, { tool, id }) => 
   const d = (await decoratedSessions({ includeHidden: true })).find((x) => x.key === `${tool}:${sid}`);
   try { return await moveSession({ tool, id: sid, cwd: b.cwd, live: Boolean(d?.live || d?.running) }); }
   catch (e) { return [400, { error: e.message }]; }
+});
+
+// Phase 3 (#137): split an existing session in the original folder into its own Baton work area (+ optional change transfer).
+route('POST', '/api/sessions/:tool/:id/split-workspace', async (req, url, { tool, id }) => {
+  const b = await body(req);
+  const sid = decodeURIComponent(id);
+  const s = await findSession(tool, sid);
+  if (!s) return [404, { error: tr('세션을 찾을 수 없어요') }];
+  const all = await decoratedSessions({ includeHidden: true });
+  const live = all.filter((x) => x.live || x.running);
+  const self = live.find((x) => x.key === `${tool}:${sid}`);
+  const activeRuns = listRuns().filter((r) => r.status === 'running');
+  if (self || activeRuns.some((r) => r.tool === tool && r.sessionId === sid)) {
+    return [409, { error: tr('AI 응답이 끝난 뒤 작업 공간으로 분리할 수 있어요'), code: 'RUNNING' }];
+  }
+  if (workspaceFor(s.cwd)) {
+    return [400, { error: tr('이미 독립 작업 공간에서 작업 중인 대화예요'), code: 'ALREADY_WORKSPACE' }];
+  }
+  try {
+    const res = await prepareSplitWorkspace({
+      cwd: s.cwd,
+      name: String(b?.name || ''),
+      prefix: b?.prefix !== undefined ? String(b.prefix) : undefined,
+      base: b?.base === 'default' ? 'default' : 'current',
+      copySettings: b?.copySettings !== false,
+      linkNodeModules: Boolean(b?.linkNodeModules),
+      moveChanges: b?.moveChanges !== false,
+      liveSessions: live,
+      activeRuns,
+    });
+    const move = await moveSession({ tool, id: sid, cwd: res.workspace.cwd, live: false });
+    store.setKV(`split_ws_note:${tool}:${sid}`, {
+      copied: res.workspace.copied || [],
+      skipped: res.workspace.skipped || [],
+      linkedDeps: Boolean(res.workspace.linkedDeps),
+    });
+    return {
+      ok: true,
+      workspace: {
+        name: res.workspace.name,
+        branch: res.workspace.branch,
+        path: res.workspace.path,
+        repo: res.workspace.repo,
+        base: res.workspace.base,
+        copied: res.workspace.copied,
+        linkedDeps: Boolean(res.workspace.linkedDeps),
+        warnings: res.workspace.warnings,
+      },
+      movedChanges: res.movedChanges,
+      movedFilesCount: res.movedFilesCount,
+      move,
+    };
+  } catch (e) {
+    const status = (e.code === 'BUSY_ORIGINAL' || e.code === 'RUNNING') ? 409 : 400;
+    return [status, { error: e.message, code: e.code || null }];
+  }
 });
 
 // ---------- scheduled messages (send when the limit resets) ----------

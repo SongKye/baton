@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { db } from './store.js';
 import { HOME, oneLine, shortHome } from './util.js';
@@ -616,6 +616,66 @@ async function copySettings(top, dest, files) {
   return { copied, warnings };
 }
 
+function unlinkLink(p) {
+  try { fs.unlinkSync(p); return true; }
+  catch { try { fs.rmdirSync(p); return true; } catch { return false; } }
+}
+
+/**
+ * Opt-in `node_modules` link from the original project into a new work area so tests/builds work right away without
+ * copying hundreds of MB. Uses a directory symlink on Unix and a junction on Windows (no admin needed), and verifies
+ * Git ignores `node_modules` in the work area before keeping it.
+ */
+async function linkNodeModules(srcRepo, destWt) {
+  const src = path.join(srcRepo, 'node_modules');
+  const dest = path.join(destWt, 'node_modules');
+  let isDir = false;
+  try { isDir = fs.statSync(src).isDirectory(); } catch { return { linked: false, warnings: [] }; }
+  if (!isDir) return { linked: false, warnings: [] };
+  try { fs.lstatSync(dest); return { linked: false, warnings: [] }; } catch { /* absent: good */ }
+  const warnings = [];
+  // First confirm the repository itself intends to ignore `node_modules` (real directory in `srcRepo`).
+  const srcIg = await checkIgnoredPaths(srcRepo, ['node_modules']);
+  if (srcIg.failed || !srcIg.ignored.has('node_modules')) {
+    warnings.push(tr('node_modules는 새 작업 공간에서 Git이 무시하지 않아 연결하지 않았어요'));
+    return { linked: false, warnings };
+  }
+  try {
+    fs.symlinkSync(src, dest, IS_WIN ? 'junction' : 'dir');
+  } catch (e) {
+    warnings.push(tr('node_modules를 연결하지 못했어요: {msg}', { msg: oneLine(e.message).slice(0, 120) }));
+    return { linked: false, warnings };
+  }
+  let dstIg = await checkIgnoredPaths(destWt, ['node_modules']);
+  if (!dstIg.failed && !dstIg.ignored.has('node_modules')) {
+    // `.gitignore` rules with a trailing slash (`node_modules/`) only match real directories, not symlinks.
+    // Since the repo already ignores `node_modules`, add `/node_modules` to local-only `.git/info/exclude`
+    // so the symlink never shows up as untracked or gets committed by `git add .`.
+    const gd = gitCommonDir(destWt);
+    if (gd) {
+      try {
+        const exFile = path.join(gd, 'info', 'exclude');
+        fs.mkdirSync(path.dirname(exFile), { recursive: true });
+        const cur = fs.existsSync(exFile) ? fs.readFileSync(exFile, 'utf8') : '';
+        if (!cur.split(/\r?\n/).some((l) => l.trim() === '/node_modules' || l.trim() === 'node_modules')) {
+          fs.appendFileSync(exFile, `${cur && !cur.endsWith('\n') ? '\n' : ''}/node_modules\n`);
+        }
+      } catch { /* re-check below will fail closed */ }
+      dstIg = await checkIgnoredPaths(destWt, ['node_modules']);
+    }
+  }
+  if (dstIg.failed || !dstIg.ignored.has('node_modules')) {
+    unlinkLink(dest);
+    warnings.push(tr('node_modules는 새 작업 공간에서 Git이 무시하지 않아 연결하지 않았어요'));
+    return { linked: false, warnings };
+  }
+  return { linked: true, warnings };
+}
+
+function hasNodeModulesDir(dir) {
+  try { return fs.statSync(path.join(dir, 'node_modules')).isDirectory(); } catch { return false; }
+}
+
 // ---------------------------------------------------------------- inspect / create
 /**
  * What the new-chat screen needs for a folder: can a work area be made here, where would it start, which settings
@@ -628,7 +688,13 @@ export async function inspectFolder(cwd, { liveSessions = [] } = {}) {
   const why = ineligible(info.project);
   if (why) return { git: true, eligible: false, reason: why };
   const settingsSrc = info.workspace && fs.existsSync(info.project) ? info.project : info.top;
-  const [cur, d, settings] = await Promise.all([currentBranch(info.top), defaultBase(info.top), ignoredSettings(settingsSrc)]);
+  const [cur, d, settings, statusOut] = await Promise.all([
+    currentBranch(info.top),
+    defaultBase(info.top),
+    ignoredSettings(settingsSrc),
+    git(info.top, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 5000 }).catch(() => ''),
+  ]);
+  const dirty = countPorcelainZ(statusOut);
   // No fetch here: compare with what was last fetched. Local commits not pushed yet make the two start points differ.
   const [headSha, baseSha] = await Promise.all([commitOf(info.top, 'HEAD'), commitOf(info.top, defaultRef(d))]);
   const sub = subdirOf(info.top, cwd);
@@ -648,6 +714,8 @@ export async function inspectFolder(cwd, { liveSessions = [] } = {}) {
     workspace: info.workspace ? workspaceView(info.top) : null,
     settings: settings.files,
     include: settings.include,
+    hasNodeModules: hasNodeModulesDir(settingsSrc),
+    dirty,
     busy,
   };
 }
@@ -657,7 +725,7 @@ export async function inspectFolder(cwd, { liveSessions = [] } = {}) {
  * (e.g. feat/<slug>, fix/<slug>, no upstream), started from the default branch (fetched first, best effort) or from
  * the current branch. Throws on any failure: the caller must not fall back to the original folder.
  */
-export async function createWorkspace({ cwd, name = '', prompt = '', base = 'default', prefix, copySettings: copy = true } = {}) {
+export async function createWorkspace({ cwd, name = '', prompt = '', base = 'default', prefix, copySettings: copy = true, linkNodeModules: linkDeps = false } = {}) {
   const info = await repoOf(cwd);
   if (!info) throw fail(tr('Git 저장소가 아니라서 새 작업 공간을 만들 수 없어요'), 'NOT_GIT');
   const { top, project } = info;
@@ -711,12 +779,18 @@ export async function createWorkspace({ cwd, name = '', prompt = '', base = 'def
       copied = r.copied;
       warnings.push(...r.warnings);
     }
+    let linkedDeps = false;
+    if (linkDeps) {
+      const lr = await linkNodeModules(settingsSrc, real);
+      linkedDeps = lr.linked;
+      warnings.push(...lr.warnings);
+    }
     db.prepare('UPDATE worktrees SET copied_paths = ? WHERE path = ?').run(JSON.stringify(copied), real);
     cache = null;
     const skipped = settings.files.filter((f) => !copied.includes(f));
     // keep the sub-folder the user picked (a package in a monorepo; checked above to exist at the start point)
     const runCwd = sub && fs.existsSync(path.join(real, sub)) ? path.join(real, sub) : real;
-    return { ...workspaceView(real), cwd: runCwd, rawPath: real, copied, skipped, warnings };
+    return { ...workspaceView(real), cwd: runCwd, rawPath: real, copied, skipped, linkedDeps, warnings };
   });
 }
 
@@ -1229,13 +1303,25 @@ export async function removeWorkspace(areaPath, {
       if (lastSha !== check.headSha || (lastHead?.branch || w.branch) !== check.branch || Boolean(lastHead?.detached) !== check.detached) {
         throw stateChanged(await inspectWorkspaceForRemoval(w.path, { liveSessions, activeRuns: latestRuns, runningServers: remainingServers }));
       }
+      // Unlink an opt-in `node_modules` symlink/junction before `git worktree remove` so Windows never refuses
+      // or touches the original project's `node_modules`. Restore the link if Git refuses removal (e.g. locked).
+      const nmPath = path.join(w.path, 'node_modules');
+      let nmTarget = null;
+      try {
+        if (fs.lstatSync(nmPath).isSymbolicLink()) {
+          nmTarget = fs.readlinkSync(nmPath);
+          if (!unlinkLink(nmPath)) nmTarget = null;
+        }
+      } catch { /* no node_modules link */ }
       const rmArgs = ['worktree', 'remove', ...(force || (check.dirty ?? 0) > 0 ? ['--force'] : []), w.path];
       try {
         await git(w.repo, rmArgs, { timeout: 30000 });
       } catch (e) {
+        if (nmTarget) { try { fs.symlinkSync(nmTarget, nmPath, IS_WIN ? 'junction' : 'dir'); } catch { /* best effort */ } }
         throw fail(tr('작업 공간을 정리하지 못했어요: {msg}', { msg: gitErr(e) }), 'REMOVE_FAILED');
       }
       headCache.delete(w.path);
+      mergedPrCache.delete(realDir(w.repo));
 
       let branchDeleted = false;
       if (placeholderSha) {
@@ -1267,7 +1353,7 @@ export async function removeWorkspace(areaPath, {
  * Told to the AI on the first turn of a new session in a work area (appended after the user's message, like the
  * shared-memory block, and hidden from the chat by cleanPrompt()).
  */
-export function workspaceNote(cwd, { copied = [], skipped = [] } = {}) {
+export function workspaceNote(cwd, { copied = [], skipped = [], linkedDeps = false } = {}) {
   const w = workspaceFor(cwd);
   if (!w) return '';
   const code = (s) => `\`${s}\``;
@@ -1287,11 +1373,294 @@ export function workspaceNote(cwd, { copied = [], skipped = [] } = {}) {
     );
   }
   lines.push(
-    '- Git-ignored files (.env, node_modules, build output) are not here unless listed as copied below. If dependencies are missing, ask the user before installing them.',
+    '- Git-ignored files (.env, node_modules, build output) are not here unless listed as copied/linked below. If dependencies are missing, ask the user before installing them.',
     '- A dev server from another work area may already use a port: do not reuse or stop it, start yours on a free port.',
   );
+  if (linkedDeps) lines.push(`- Linked from the original folder (symlink): ${code('node_modules')}. You can run tests/builds right away; do not run package installs into this shared link without asking the user first.`);
   if (copied.length) lines.push(`- Copied from the original folder: ${copied.map(code).join(', ')}.`);
   if (skipped.length) lines.push(`- Only in the original folder (not copied; ask the user before copying secrets): ${skipped.map(code).join(', ')}.`);
   lines.push('</baton-workspace>');
   return lines.join('\n');
+}
+
+// ---------------------------------------------------------------- phase 3: merge badges, repo sync, session split
+let prListOverride = null;
+/** Test hook: override `gh pr list --state merged` lookup for offline tests. */
+export function setPrListFn(fn) { prListOverride = fn || null; mergedPrCache.clear(); }
+
+const mergedPrCache = new Map(); // realRepo -> { at, map: Map<branch, { number, url, headRefOid }> }
+async function loadMergedPrs(repo, { fresh = false } = {}) {
+  const key = realDir(repo);
+  if (prListOverride) {
+    const raw = await prListOverride(repo);
+    const map = new Map();
+    for (const p of Array.isArray(raw) ? raw : []) {
+      if (p?.headRefName && !map.has(p.headRefName)) {
+        map.set(p.headRefName, { number: p.number || null, url: p.url || null, headRefOid: p.headRefOid ? String(p.headRefOid).trim() : null });
+      }
+    }
+    return map;
+  }
+  const c = mergedPrCache.get(key);
+  if (!fresh && c && Date.now() - c.at < 60_000) return c.map;
+  const map = new Map();
+  try {
+    const { stdout } = await execFileP('gh', ['pr', 'list', '--state', 'merged', '--limit', '40', '--json', 'headRefName,headRefOid,number,url'], {
+      cwd: repo, timeout: 5000, maxBuffer: 2 << 20, windowsHide: true,
+    });
+    const list = JSON.parse(stdout);
+    for (const p of Array.isArray(list) ? list : []) {
+      if (p?.headRefName && !map.has(p.headRefName)) {
+        map.set(p.headRefName, { number: p.number || null, url: p.url || null, headRefOid: p.headRefOid ? String(p.headRefOid).trim() : null });
+      }
+    }
+  } catch { /* gh unavailable or not a GitHub repo */ }
+  mergedPrCache.set(key, { at: Date.now(), map });
+  return map;
+}
+
+/**
+ * Compute lightweight merge badges for all active work areas of a project (at most 1 `gh pr list` cached 60s + 1-2
+ * local `git branch --merged` calls regardless of work area count). Empty untouched work areas (HEAD === base_sha)
+ * are never flagged as "merged" from local ancestry alone.
+ */
+export async function mergedStatesOf(repo, areas, { fresh = false } = {}) {
+  const out = new Map();
+  if (!repo || !areas?.length) return out;
+  const [prMap, d] = await Promise.all([loadMergedPrs(repo, { fresh }), defaultBase(repo)]);
+  const mergedLocal = new Set();
+  if (d?.branch) {
+    const targets = [`refs/heads/${d.branch}`, ...(d.remote ? [`refs/remotes/${d.remote}/${d.branch}`] : [])];
+    const tips = [...new Set((await Promise.all(targets.map((ref) => commitOf(repo, ref)))).filter(Boolean))];
+    await Promise.all(tips.map(async (tip) => {
+      const txt = await git(repo, ['branch', '--merged', tip, '--format=%(refname:short)'], { timeout: 4000 }).catch(() => '');
+      for (const line of txt.split(/\r?\n/)) { const br = line.trim(); if (br) mergedLocal.add(br); }
+    }));
+  }
+  for (const w of areas) {
+    const view = workspaceView(w.path);
+    if (!view || view.gone || view.moved) { out.set(w.path, { merged: false, pr: null }); continue; }
+    const headSha = readLocalRef(w.repo, view.branch);
+    const pr = prMap.get(view.branch);
+    if (pr && headSha && pr.headRefOid && headSha.toLowerCase() === pr.headRefOid.toLowerCase()) {
+      out.set(w.path, { merged: true, pr: { number: pr.number, url: pr.url } });
+    } else if (mergedLocal.has(view.branch) && headSha && w.base_sha && headSha.toLowerCase() !== w.base_sha.toLowerCase()) {
+      out.set(w.path, { merged: true, pr: null });
+    } else {
+      out.set(w.path, { merged: false, pr: null });
+    }
+  }
+  return out;
+}
+
+/**
+ * Inspect whether the original project checkout is on its default branch and behind `origin/<default>` (e.g. after
+ * merging a work area's PR on GitHub). Returns null when there is no remote or the folder is on another branch.
+ */
+export async function inspectRepoSync(repoPath, { fetch = false } = {}) {
+  if (!repoPath || !fs.existsSync(repoPath)) return null;
+  const [cur, d] = await Promise.all([currentBranch(repoPath), defaultBase(repoPath)]);
+  if (cur.detached || !cur.branch || !d?.remote || cur.branch !== d.branch) return null;
+  if (fetch) {
+    await git(repoPath, ['fetch', '--no-tags', '--quiet', d.remote, d.branch], { timeout: 10000 }).catch(() => {});
+  }
+  const remoteRef = `refs/remotes/${d.remote}/${d.branch}`;
+  if (!(await commitOf(repoPath, remoteRef))) return null;
+  try {
+    const [lr, st] = await Promise.all([
+      git(repoPath, ['rev-list', '--left-right', '--count', `HEAD...${remoteRef}`], { timeout: 5000 }),
+      git(repoPath, ['status', '--porcelain=v1', '-z'], { timeout: 5000 }),
+    ]);
+    const [ahead, behind] = lr.trim().split(/\s+/).map((n) => Number.parseInt(n, 10) || 0);
+    const dirty = countPorcelainZ(st);
+    return {
+      branch: cur.branch,
+      remote: `${d.remote}/${d.branch}`,
+      ahead,
+      behind,
+      dirty,
+      canFastForward: behind > 0 && ahead === 0 && dirty === 0,
+    };
+  } catch { return null; }
+}
+
+/** Check whether any AI session or run is currently active directly inside the original checkout (not in a work area). */
+function collectRunningInOriginal(repoPath, liveSessions, activeRuns) {
+  const realRepo = realDir(repoPath);
+  const out = [];
+  for (const s of liveSessions || []) {
+    if (!(s.live || s.running) || !s.cwd) continue;
+    if (workspaceFor(s.cwd)) continue;
+    if (isInside(realDir(s.cwd), realRepo)) out.push(s);
+  }
+  for (const r of activeRuns || []) {
+    if (r.status && r.status !== 'running') continue;
+    if (!r.cwd || workspaceFor(r.cwd)) continue;
+    if (isInside(realDir(r.cwd), realRepo)) out.push(r);
+  }
+  return out;
+}
+
+/**
+ * Safely fast-forward the original project checkout to `origin/<default>`. Never runs a non-FF merge, rebase, or reset,
+ * and refuses while an AI session is running in the original folder or while uncommitted changes exist.
+ */
+export async function syncRepoFastForward(repoPath, { liveSessions = [], activeRuns = [] } = {}) {
+  const realRepo = realDir(repoPath);
+  return serialize(realRepo, async () => {
+    if (collectRunningInOriginal(realRepo, liveSessions, activeRuns).length > 0) {
+      throw fail(tr('원래 폴더에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 받아주세요'), 'RUNNING');
+    }
+    const [cur, d] = await Promise.all([currentBranch(realRepo), defaultBase(realRepo)]);
+    if (cur.detached || !cur.branch) throw fail(tr('원래 폴더가 브랜치에 연결돼 있지 않아 자동으로 받을 수 없어요'), 'DETACHED');
+    if (!d?.remote) throw fail(tr('원격 저장소가 연결돼 있지 않아요'), 'NO_REMOTE');
+    if (cur.branch !== d.branch) {
+      throw fail(tr('지금 원래 폴더가 기본 브랜치({base})가 아니에요 ({cur})', { base: d.branch, cur: cur.branch }), 'NOT_DEFAULT');
+    }
+    const st = await git(realRepo, ['status', '--porcelain=v1', '-z'], { timeout: 6000 });
+    if (countPorcelainZ(st) > 0) {
+      throw fail(tr('원래 폴더에 커밋하지 않은 변경이 있어 자동으로 받을 수 없어요'), 'DIRTY');
+    }
+    try {
+      await git(realRepo, ['fetch', '--no-tags', '--quiet', d.remote, d.branch], { timeout: 20000 });
+    } catch (e) {
+      throw fail(tr('원격 저장소에서 최신 코드를 받아오지 못했어요: {msg}', { msg: gitErr(e) }), 'FETCH_FAILED');
+    }
+    const remoteRef = `refs/remotes/${d.remote}/${d.branch}`;
+    const lr = await git(realRepo, ['rev-list', '--left-right', '--count', `HEAD...${remoteRef}`], { timeout: 5000 });
+    const [ahead, behind] = lr.trim().split(/\s+/).map((n) => Number.parseInt(n, 10) || 0);
+    if (behind === 0) return { ok: true, branch: cur.branch, pulled: 0, alreadyUpToDate: true };
+    if (ahead > 0) {
+      throw fail(tr('원래 폴더에만 있는 커밋 {n}개가 있어 자동으로 합칠 수 없어요', { n: ahead }), 'DIVERGED');
+    }
+    try {
+      await git(realRepo, ['merge', '--ff-only', remoteRef], { timeout: 15000 });
+    } catch (e) {
+      throw fail(tr('최신 코드를 반영하지 못했어요: {msg}', { msg: gitErr(e) }), 'MERGE_FAILED');
+    }
+    headCache.delete(realRepo);
+    mergedPrCache.delete(realRepo);
+    return { ok: true, branch: cur.branch, pulled: behind, alreadyUpToDate: false };
+  });
+}
+
+function gitDiffBinary(cwd) {
+  const pre = ['-c', 'core.quotePath=false', ...(IS_WIN ? ['-c', 'core.longpaths=true'] : [])];
+  return new Promise((resolve, reject) => {
+    execFile('git', [...pre, 'diff', '--binary', 'HEAD'], {
+      cwd, timeout: 20000, maxBuffer: 32 << 20, encoding: 'buffer', windowsHide: true,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+  });
+}
+
+function gitApplyPatch(cwd, patchBuf) {
+  const pre = ['-c', 'core.quotePath=false', ...(IS_WIN ? ['-c', 'core.longpaths=true'] : [])];
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', [...pre, 'apply', '--whitespace=nowarn'], {
+      cwd, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    let stderr = '';
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* noop */ } reject(new Error('git apply timed out')); }, 20000);
+    child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(Object.assign(new Error(stderr || `git apply exited ${code}`), { stderr }));
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(patchBuf);
+  });
+}
+
+/**
+ * Create a new work area to split an existing original-folder session into (#137 phase 3).
+ * When `moveChanges` is true and the original checkout has uncommitted changes, applies the exact binary diff and
+ * copies untracked files into the new work area first; ONLY after everything succeeds does it clean those moved
+ * changes from the original folder (refusing to touch the original folder if another AI is running there).
+ */
+export async function prepareSplitWorkspace({
+  cwd, name = '', prefix, base = 'current', copySettings = true, linkNodeModules: linkDeps = false,
+  moveChanges = true, liveSessions = [], activeRuns = [],
+} = {}) {
+  const info = await repoOf(cwd);
+  if (!info) throw fail(tr('Git 저장소가 아니라서 새 작업 공간을 만들 수 없어요'), 'NOT_GIT');
+  if (info.workspace) throw fail(tr('이미 독립 작업 공간에서 작업 중인 대화예요'), 'ALREADY_WORKSPACE');
+  const why = ineligible(info.project);
+  if (why) throw fail(why, 'NOT_ELIGIBLE');
+
+  const statusOut = await git(info.top, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 6000 });
+  const dirty = countPorcelainZ(statusOut);
+  const willMove = Boolean(moveChanges && dirty > 0);
+  if (willMove && collectRunningInOriginal(info.top, liveSessions, activeRuns).length > 0) {
+    throw fail(tr('원래 폴더에서 다른 AI가 작업 중이라 변경 파일을 옮길 수 없어요. 변경 없이 분리해주세요'), 'BUSY_ORIGINAL');
+  }
+
+  let patchBuf = Buffer.alloc(0);
+  let untracked = [];
+  if (willMove) {
+    patchBuf = await gitDiffBinary(info.top);
+    const utOut = await git(info.top, ['ls-files', '--others', '--exclude-standard', '-z'], { timeout: 6000 });
+    untracked = utOut.split('\0').filter(Boolean);
+  }
+
+  // Moving uncommitted changes requires starting from the exact same HEAD commit so the patch applies cleanly.
+  const effectiveBase = willMove ? 'current' : (base === 'default' ? 'default' : 'current');
+  const created = await createWorkspace({
+    cwd, name, prefix, base: effectiveBase, copySettings, linkNodeModules: linkDeps,
+  });
+
+  if (!willMove) {
+    return { workspace: created, movedChanges: false, movedFilesCount: 0 };
+  }
+
+  const copiedUntracked = [];
+  const rollbackNew = async () => {
+    try {
+      const nm = path.join(created.rawPath, 'node_modules');
+      if (fs.lstatSync(nm).isSymbolicLink()) unlinkLink(nm);
+    } catch { /* no link */ }
+    await git(info.project, ['worktree', 'remove', '--force', created.rawPath], { timeout: 20000 }).catch(() => {});
+    await git(info.project, ['branch', '-D', '--', created.branch], { timeout: 10000 }).catch(() => {});
+    db.prepare('DELETE FROM worktrees WHERE path = ?').run(created.rawPath);
+    cache = null;
+    headCache.delete(created.rawPath);
+    await fsp.rmdir(path.dirname(created.rawPath)).catch(() => {});
+  };
+
+  try {
+    if (patchBuf.length > 0) await gitApplyPatch(created.rawPath, patchBuf);
+    const realSrcRoot = realDir(info.top);
+    const realDestRoot = realDir(created.rawPath);
+    for (const rel of untracked) {
+      const src = path.join(info.top, rel);
+      const dst = path.join(created.rawPath, rel);
+      const st = fs.lstatSync(src);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      if (!isInside(realDir(src), realSrcRoot) || !isInside(realDir(path.dirname(dst)), realDestRoot)) continue;
+      await fsp.mkdir(path.dirname(dst), { recursive: true });
+      await fsp.copyFile(src, dst);
+      copiedUntracked.push(rel);
+    }
+  } catch (e) {
+    await rollbackNew();
+    throw fail(tr('변경 파일을 새 작업 공간으로 옮기지 못했어요: {msg}', { msg: gitErr(e) }), 'TRANSFER_FAILED');
+  }
+
+  // New work area has every change verified; now revert only those moved changes in the original checkout.
+  if (patchBuf.length > 0) {
+    await git(info.top, ['reset', '--hard', 'HEAD'], { timeout: 15000 });
+  }
+  for (const rel of copiedUntracked) {
+    const src = path.join(info.top, rel);
+    await fsp.unlink(src).catch(() => {});
+    // Prune now-empty parent directories inside info.top only.
+    let dir = path.dirname(src);
+    while (dir !== info.top && isInside(dir, info.top)) {
+      try { await fsp.rmdir(dir); dir = path.dirname(dir); } catch { break; }
+    }
+  }
+  headCache.delete(info.top);
+  return { workspace: created, movedChanges: true, movedFilesCount: dirty };
 }
