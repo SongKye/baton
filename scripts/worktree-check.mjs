@@ -747,8 +747,10 @@ try {
 
   db.prepare('UPDATE worktrees SET copied_paths = NULL WHERE path = ?').run(configWs.rawPath);
   wt.reloadWorkspaces();
+  write(path.join(configWs.rawPath, 'node_modules', 'dep', 'index.js'), 'module.exports = 1;\n');
   const legacyConfig = await wt.inspectWorkspaceForRemoval(configWs.rawPath);
   assert.equal(legacyConfig.safe, false, 'old rows retain settings protection after the include file is removed');
+  assert.equal(legacyConfig.envScanIncomplete, false, 'old rows still skip ignored heavy dirs like node_modules');
   assert.deepEqual(legacyConfig.uniqueEnvFiles.sort(), configCheck.uniqueEnvFiles);
 
   // Renaming the placeholder then switching to a different existing branch does not transfer ownership.
@@ -826,6 +828,15 @@ try {
   assert.equal(rewindCheck.safe, false);
   await assert.rejects(wt.removeWorkspace(rewound.rawPath), { code: 'NEEDS_CONFIRM' });
   assert.equal(git(appDir, 'rev-parse', rewound.branch), formerTip);
+
+  // Conversely, when origin/main advances with a new commit from elsewhere (unfetched locally), an untouched
+  // work area started from origin/main still reports 0 unmerged commits and safe=true.
+  const untouched = await wt.createWorkspace({ cwd: appDir, name: 'untouched-advanced', copySettings: false });
+  git(other, 'commit', '--allow-empty', '-qm', 'teammate push on main');
+  git(other, 'push', '-q', 'origin', 'main');
+  const advancedCheck = await wt.inspectWorkspaceForRemoval(untouched.rawPath);
+  assert.equal(advancedCheck.unmergedCommits, 0, 'unfetched advance on origin/main does not mark an untouched work area as unmerged');
+  assert.equal(advancedCheck.safe, true);
 
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
 } finally {

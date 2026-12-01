@@ -791,7 +791,9 @@ async function uniqueSettingsOf(w) {
       const ignored = await git(w.path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']);
       const paths = ignored.split('\0').filter(Boolean);
       incomplete = paths.length > ENV_SCAN_MAX_ENTRIES;
-      copied = paths.slice(0, ENV_SCAN_MAX_ENTRIES).map((rel) => rel.replace(/\/$/, ''));
+      copied = paths.slice(0, ENV_SCAN_MAX_ENTRIES)
+        .map((rel) => rel.replace(/\/$/, ''))
+        .filter((rel) => !rel.split('/').some((seg) => seg === '.git' || seg === '.baton' || HEAVY_IGNORED_DIRS.has(seg)));
     } catch { copied = []; incomplete = true; }
   } else {
     copied = JSON.parse(w.copied_paths);
@@ -931,7 +933,13 @@ async function countUnmergedCommits(w, headSha, current) {
     const localCount = await count();
     if (localCount === null || localCount === 0 || !remote.size) return localCount;
     const advertised = await liveRemoteTips(w.path, 'origin', [...remote]);
-    const known = (await Promise.all(advertised.map((oid) => commitOf(w.path, oid)))).filter(Boolean);
+    let known = (await Promise.all(advertised.map((oid) => commitOf(w.path, oid)))).filter(Boolean);
+    // Remote default branch moved ahead (e.g. a teammate pushed or a PR merged on GitHub) and hasn't been fetched
+    // locally yet: fetch just those remote base branches so commits already on the live default aren't flagged unmerged.
+    if (advertised.length > known.length) {
+      await git(w.path, ['fetch', '--no-tags', '--quiet', 'origin', ...remote], { timeout: 8000 }).catch(() => {});
+      known = (await Promise.all(advertised.map((oid) => commitOf(w.path, oid)))).filter(Boolean);
+    }
     tips.push(...known);
     return known.length ? await count() : localCount;
   } catch { return null; }
