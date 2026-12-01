@@ -3,7 +3,7 @@
 // next message and Baton sends it as soon as the limit window resets (re-checking live limits first,
 // and postponing again if it's still exhausted).
 import crypto from 'node:crypto';
-import { db } from './store.js';
+import { db, sessionTitle } from './store.js';
 import { startRun, activeRunFor, bus } from './runner.js';
 import { findSession } from './indexer.js';
 import { allLimits } from './limits.js';
@@ -52,7 +52,7 @@ export async function schedule({ tool, sessionId, prompt, model, effort, perm, w
   }
   const id = crypto.randomUUID();
   db.prepare(`INSERT INTO scheduled (id, tool, session_id, prompt, model, effort, perm, when_type, run_at, created, title)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, tool, sessionId, String(prompt), model || null, effort || null, perm || 'auto', when, runAt, Date.now(), s.title || null);
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, tool, sessionId, String(prompt), model || null, effort || null, perm || 'auto', when, runAt, Date.now(), sessionTitle(s.key, s.title) || null);
   return pub(db.prepare('SELECT * FROM scheduled WHERE id = ?').get(id));
 }
 
@@ -82,23 +82,24 @@ async function fire(r) {
   }
   const s = await findSession(r.tool, r.session_id);
   if (!s) { set(r.id, { status: 'failed', error: tr('세션을 찾을 수 없어요') }); return; }
+  const title = sessionTitle(s.key, s.title);
   let cwd;
   let releaseWorkspace;
   // Its work area was removed (or is being removed): stop here instead of sending the message to the original project folder.
   try {
     cwd = sessionFolder(s);
-    releaseWorkspace = holdWorkspace(cwd, { tool: r.tool, title: s.title || '' });
+    releaseWorkspace = holdWorkspace(cwd, { tool: r.tool, title: title || '' });
   } catch (e) { set(r.id, { status: 'failed', error: e.message }); return; }
   try {
     const mem = await withMemory({ tool: r.tool, sessionId: r.session_id, cwd, prompt: r.prompt });
     assertWorkspaceUsable(cwd);
     const run = startRun({
       tool: r.tool, sessionId: r.session_id, cwd, prompt: r.prompt, wirePrompt: mem.wirePrompt,
-      model: r.model, effort: r.effort, perm: r.perm, title: s.title, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
+      model: r.model, effort: r.effort, perm: r.perm, title, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
     });
     mem.markSeen(r.session_id);
     set(r.id, { status: 'sent', run_id: run.id, attempts: r.attempts + 1 });
-    notify({ kind: 'scheduled', title: tr('⏰ 예약 메시지를 보냈어요'), body: `${clip(s.title || '', 40)} · ${clip(r.prompt, 80)}`, url: `/#/s/${r.tool}/${encodeURIComponent(r.session_id)}`, tag: `sched-${r.id}` }).catch(() => {});
+    notify({ kind: 'scheduled', title: tr('⏰ 예약 메시지를 보냈어요'), body: `${clip(title || '', 40)} · ${clip(r.prompt, 80)}`, url: `/#/s/${r.tool}/${encodeURIComponent(r.session_id)}`, tag: `sched-${r.id}` }).catch(() => {});
   } catch (e) {
     set(r.id, { status: 'failed', error: e.message, attempts: r.attempts + 1 });
   } finally {

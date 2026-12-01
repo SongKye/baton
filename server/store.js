@@ -116,6 +116,10 @@ export function allSessionMeta() {
 export function getSessionMeta(key) {
   return q('SELECT * FROM session_meta WHERE key = ?').get(key) || null;
 }
+/** Name to show for a session: the user's rename in Baton wins over the title the CLI gave it. */
+export function sessionTitle(key, fallback) {
+  return getSessionMeta(key)?.title || fallback;
+}
 /** Same patch for many sessions in one transaction (bulk hide from the list or the cleanup page). */
 export function patchSessionMetaMany(keys, patch) {
   db.exec('BEGIN');

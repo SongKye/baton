@@ -19,7 +19,7 @@ import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import { summarizeTool } from './sources/common.js';
 import { agyArtifactsInArgs, agyArtifactBlock } from './sources/agy.js';
-import { getKV, setKV, patchSessionMeta } from './store.js';
+import { getKV, setKV, patchSessionMeta, sessionTitle } from './store.js';
 import { codexDefaultFallback } from './providers.js';
 import { clip, ONESHOT_DIR, ROOT } from './util.js';
 import { noteMcpStatus, stripJsonc, isServer } from './mcp.js';
@@ -62,10 +62,14 @@ export function activeRunFor(key) {
 export function listRuns() {
   return [...runs.values()].map(publicRun).sort((a, b) => b.startedAt - a.startedAt);
 }
+/** A run's session name, read live so a rename made while it runs shows up in the pill and the alerts. */
+export function runTitle(r) {
+  return r.sessionId ? sessionTitle(`${r.tool}:${r.sessionId}`, r.title) : r.title;
+}
 export function publicRun(r) {
   return {
     id: r.id, tool: r.tool, sessionId: r.sessionId, cwd: r.cwd, status: r.status, startedAt: r.startedAt,
-    endedAt: r.endedAt, prompt: clip(r.prompt, 200), model: r.model, perm: r.perm, error: r.error, title: r.title,
+    endedAt: r.endedAt, prompt: clip(r.prompt, 200), model: r.model, perm: r.perm, error: r.error, title: runTitle(r),
     waiting: Boolean(r.pendingAsk?.input?.questions?.length || r.deferredAsk?.questions?.length),
   };
 }
