@@ -7468,9 +7468,11 @@ function limitWarn(session, lim) {
   const u = toolUsage(lim, session.tool);
   if (!u || u.usedPercent < 80) return '';
   const others = INSTALLED().some((id) => id !== session.tool);
+  const full = u.usedPercent >= 100; // already used up: offer to queue the next message even if the error wording wasn't recognized
   const reset = u.resetsAt ? ` · ${resetText(u.resetsAt)}` : '';
+  const btns = `${full ? `<button class="btn sm" data-sched-now>${t('⏰ 예약')}</button>` : ''}${others ? `<button class="btn sm" data-newhere>${t('새 세션')}</button><button class="btn sm" data-handoff>${t('다른 CLI로')}</button>` : ''}`;
   return `<div class="banner warn"><span class="bt">⚡ ${t('{name} {label} 한도 {p}% 사용', { name: TOOL[session.tool].name, label: u.weekly ? t('주간') : t('5시간'), p: u.usedPercent })}${reset}</span>
-    ${others ? `<span class="bb"><button class="btn sm" data-newhere>${t('새 세션')}</button><button class="btn sm" data-handoff>${t('다른 CLI로')}</button></span>` : ''}</div>`;
+    ${btns ? `<span class="bb">${btns}</span>` : ''}</div>`;
 }
 
 /** How the session's last run ended (limit hit / tools blocked / error): stays until the next run or ✕. */
