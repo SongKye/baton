@@ -593,14 +593,13 @@ try {
   const explicitRemoved = await wt.removeWorkspace(explicitDel.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true, confirmToken: checkExplicit.confirmToken });
   assert.equal(explicitRemoved.branchDeleted, true, 'the user explicitly chose to drop the unmerged branch');
 
-  // Review round 3 P2: the AI used `git checkout -b` instead of `git branch -m` on its temporary branch
+  // Review round 3 P2: the AI used `git checkout -b` instead of `git branch -m` on its temporary branch (even within the same second)
   const cb = await wt.createWorkspace({ cwd: appDir, name: '체크아웃 테스트', copySettings: false });
   assert.equal(cb.autoNamed, true);
   const cbPlaceholder = cb.branch;
-  await new Promise((r) => setTimeout(r, 1100)); // the reflog has 1-second resolution: born strictly after the work area
   git(cb.rawPath, 'checkout', '-q', '-b', 'fix/checkout-named');
   const cbView = wt.workspaceView(cb.rawPath);
-  assert.equal(cbView.branch, 'fix/checkout-named', 'a branch made off the placeholder is adopted');
+  assert.equal(cbView.branch, 'fix/checkout-named', 'a branch made off the placeholder is adopted even within the same second');
   assert.equal(cbView.moved, false);
   assert.equal(cbView.autoNamed, false);
   write(path.join(cb.rawPath, 'cb.txt'), 'cb\n');
@@ -613,6 +612,13 @@ try {
   assert.equal(cbRemoved.branchDeleted, false, 'the user kept the work branch');
   assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${cbPlaceholder}`], { cwd: appDir }).status, 1, 'the leftover placeholder is cleaned up');
   assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/fix/checkout-named'], { cwd: appDir }).status, 0, 'the work branch stays');
+  // a pre-existing branch at the exact same commit created right before the work area (even same second) is never adopted
+  git(appDir, 'branch', 'made-just-before', 'refs/remotes/origin/main');
+  const oldSameSec = await wt.createWorkspace({ cwd: appDir, name: '방금 전 브랜치', copySettings: false });
+  git(oldSameSec.rawPath, 'checkout', '-q', 'made-just-before');
+  const oldSameSecView = wt.workspaceView(oldSameSec.rawPath);
+  assert.equal(oldSameSecView.branch, oldSameSec.branch, 'a branch created right before the work area in the same second is not adopted');
+  assert.equal(oldSameSecView.moved, true);
   // an older branch at the very same commit, merely checked out, is never adopted (Codex round 1 P1 #4 still holds)
   const oldAtBase = await wt.createWorkspace({ cwd: appDir, name: '기존 브랜치', copySettings: false });
   git(appDir, 'branch', 'made-before', git(oldAtBase.rawPath, 'rev-parse', 'HEAD'));

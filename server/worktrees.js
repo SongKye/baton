@@ -183,17 +183,19 @@ function readLocalRef(repoPath, branchName) {
 function branchBirth(repoPath, branchName) {
   const gd = gitCommonDir(repoPath);
   if (!gd || !branchName) return null;
-  let first;
+  let first, fileMs = null;
   try {
     const fd = fs.openSync(path.join(gd, 'logs', 'refs', 'heads', ...branchName.split('/')), 'r');
     try {
       const buf = Buffer.alloc(1024);
       first = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0)).split('\n')[0];
+      const st = fs.fstatSync(fd);
+      fileMs = st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
     } finally { fs.closeSync(fd); }
   } catch { return null; }
   // "<old> <new> <name> <email> <unix-seconds> <tz>\t<message>"
   const m = /^([0-9a-f]+) ([0-9a-f]+) .*> (\d+) [+-]\d{4}/i.exec(first || '');
-  return m ? { old: m[1].toLowerCase(), sha: m[2].toLowerCase(), ts: Number(m[3]) * 1000 } : null;
+  return m ? { old: m[1].toLowerCase(), sha: m[2].toLowerCase(), ts: Number(m[3]) * 1000, fileMs } : null;
 }
 
 /**
@@ -206,8 +208,17 @@ function renamedFromPlaceholder(w, current) {
   if (tip === undefined) return null;
   if (tip === null) return { leftover: null };
   const born = branchBirth(w.repo, current);
-  if (born && /^0+$/.test(born.old) && born.ts >= w.created && born.sha === tip) return { leftover: w.branch };
-  return null;
+  if (!born || !/^0+$/.test(born.old) || born.sha !== tip) return null;
+  // Git reflog timestamps have 1-second resolution: when born in the same Unix second as the work area, break the tie
+  // using the reflog files' sub-second creation times on the same FS clock so fast `checkout -b` is adopted while a
+  // pre-existing branch created moments earlier is never adopted.
+  const createdSecMs = Math.floor(w.created / 1000) * 1000;
+  let bornAfter = born.ts >= w.created;
+  if (!bornAfter && born.ts === createdSecMs && born.fileMs != null && born.fileMs < createdSecMs + 1500) {
+    const ph = branchBirth(w.repo, w.branch);
+    bornAfter = ph?.fileMs != null ? born.fileMs > ph.fileMs : born.fileMs >= w.created;
+  }
+  return bornAfter ? { leftover: w.branch } : null;
 }
 
 function isDefaultBranchName(br, base) {
