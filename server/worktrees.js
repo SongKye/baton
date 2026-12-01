@@ -1458,9 +1458,24 @@ export async function mergedStatesOf(repo, areas, { fresh = false } = {}) {
   return out;
 }
 
+/** Fast zero-subprocess check: does `cwd` (or any ancestor below HOME) contain a `.git` entry? */
+export function hasGitDir(cwd) {
+  if (!cwd) return false;
+  let dir;
+  try { dir = path.resolve(cwd); } catch { return false; }
+  const stop = path.dirname(HOME);
+  while (dir && path.dirname(dir) !== dir && dir !== stop && dir !== HOME) {
+    if (fs.existsSync(path.join(dir, '.git'))) return true;
+    dir = path.dirname(dir);
+  }
+  return false;
+}
+
 /**
  * Inspect whether the original project checkout is on its default branch and behind `origin/<default>` (e.g. after
  * merging a work area's PR on GitHub). Returns null when there is no remote or the folder is on another branch.
+ * Untracked files are ignored (`--untracked-files=no`): `git merge --ff-only` handles non-conflicting untracked files
+ * safely and refuses on its own (`MERGE_FAILED`) if an incoming file would collide with one.
  */
 export async function inspectRepoSync(repoPath, { fetch = false } = {}) {
   if (!repoPath || !fs.existsSync(repoPath)) return null;
@@ -1474,7 +1489,7 @@ export async function inspectRepoSync(repoPath, { fetch = false } = {}) {
   try {
     const [lr, st] = await Promise.all([
       git(repoPath, ['rev-list', '--left-right', '--count', `HEAD...${remoteRef}`], { timeout: 5000 }),
-      git(repoPath, ['status', '--porcelain=v1', '-z'], { timeout: 5000 }),
+      git(repoPath, ['status', '--porcelain=v1', '--untracked-files=no', '-z'], { timeout: 5000 }),
     ]);
     const [ahead, behind] = lr.trim().split(/\s+/).map((n) => Number.parseInt(n, 10) || 0);
     const dirty = countPorcelainZ(st);
@@ -1522,7 +1537,7 @@ export async function syncRepoFastForward(repoPath, { liveSessions = [], activeR
     if (cur.branch !== d.branch) {
       throw fail(tr('지금 원래 폴더가 기본 브랜치({base})가 아니에요 ({cur})', { base: d.branch, cur: cur.branch }), 'NOT_DEFAULT');
     }
-    const st = await git(realRepo, ['status', '--porcelain=v1', '-z'], { timeout: 6000 });
+    const st = await git(realRepo, ['status', '--porcelain=v1', '--untracked-files=no', '-z'], { timeout: 6000 });
     if (countPorcelainZ(st) > 0) {
       throw fail(tr('원래 폴더에 커밋하지 않은 변경이 있어 자동으로 받을 수 없어요'), 'DIRTY');
     }

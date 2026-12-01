@@ -459,9 +459,10 @@ body.kb-open .newbar { max-height: 40%; }
 .wsrm-risk { display: block; margin-top: 2px; font-size: 12.5px; color: var(--warn); }
 .wsbulk-list { display: flex; flex-direction: column; gap: 8px; }
 .wsbulk-row { align-items: flex-start; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
-.wsbulk-row > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wsbulk-row > span { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .wsbulk-row b { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
-.wsbulk-row.is-skip { opacity: .6; }
+.wsbulk-row.is-skip { opacity: .85; }
+.wsbulk-one { flex: 0 0 auto; align-self: center; }
 .banner.ok { background: color-mix(in srgb, var(--ok, #16a34a) 12%, transparent); color: var(--text); }
 
 /* ---------- sheets / toasts ---------- */

@@ -44,7 +44,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
-import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, inspectRepoSync, syncRepoFastForward, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, hasGitDir, inspectRepoSync, syncRepoFastForward, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -274,7 +274,7 @@ route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
     const run = activeRunFor(`${tool}:${decodeURIComponent(id)}`);
     const row = run && runOnlySession(run);
     if (!row) return [404, { error: tr('세션을 찾을 수 없어요') }];
-    return { session: sessionView(row), ...pageMessages([], null, 80), messages: [], run: publicRun(run), outcome: null, pendingAsk: null, askMcpStrict: false, links: { from: [], to: [] } };
+    return { session: { ...sessionView(row), inGit: hasGitDir(row.cwd) }, ...pageMessages([], null, 80), messages: [], run: publicRun(run), outcome: null, pendingAsk: null, askMcpStrict: false, links: { from: [], to: [] } };
   }
   const before = url.searchParams.has('before') ? Number(url.searchParams.get('before')) : null;
   const msgs = await readMessages(s);
@@ -302,7 +302,7 @@ route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
   // Runs where Baton verified structured ask tooling (Claude AskUserQuestion or loaded MCP ask_user) use strict plain-text fallback
   // unless the session was later continued outside Baton (e.g. PC terminal).
   const askMcpStrict = Boolean(metaRow?.ask_mcp_at && !continuedOutside(s, metaRow.ask_mcp_at));
-  return { session: sessionView(view), ...page, messages: page.messages.map((message) => {
+  return { session: { ...sessionView(view), inGit: hasGitDir(view.cwd) }, ...page, messages: page.messages.map((message) => {
     const { imageRefs, ...m } = slimMessage(message);
     return { ...m, ...(imageRefs?.length ? { imageUrls: imageRefs.map((ref) => `/api/sessions/claude/${encodeURIComponent(s.id)}/images/${ref}`) } : {}) };
   }), run: run ? publicRun(run) : null, outcome, pendingAsk, askMcpStrict, links };
@@ -595,7 +595,7 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
     projectServices(id).catch(() => []),
     listServers({ project: id }).catch(() => []),
     loadAreas(),
-    inspectRepoSync(id, { fetch: false }).catch(() => null),
+    inspectRepoSync(id, { fetch: fresh }).catch(() => null),
   ]);
   return { project: p, sessions, git, services, servers, workspaces: activeAreas.length, workAreas, repoSync };
 });

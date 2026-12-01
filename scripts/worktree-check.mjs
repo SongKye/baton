@@ -866,27 +866,56 @@ try {
     wt.setPrListFn(null);
   }
 
-  // 2. inspectRepoSync & syncRepoFastForward: safe --ff-only sync on clean clone, blocks on RUNNING / DIRTY / DIVERGED
+  // 2. inspectRepoSync & syncRepoFastForward: safe --ff-only sync allows non-conflicting untracked files,
+  // blocks on RUNNING / tracked DIRTY / colliding untracked MERGE_FAILED / DIVERGED
   const syncClone = path.join(ws, 'sync-clone');
   execFileSync('git', ['clone', '-q', remote, syncClone], { env: GIT_ENV, stdio: 'ignore' });
   git(syncClone, 'config', 'core.autocrlf', 'false');
+  assert.equal(wt.hasGitDir(syncClone), true, 'hasGitDir detects git root');
+  assert.equal(wt.hasGitDir(path.join(syncClone, 'nested', 'dir')), true, 'hasGitDir detects subdirectory inside git repo');
+  const nonGitDir = path.join(ws, 'plain-folder');
+  fs.mkdirSync(nonGitDir, { recursive: true });
+  assert.equal(wt.hasGitDir(nonGitDir), false, 'hasGitDir returns false for non-git folder');
+  assert.equal(wt.hasGitDir(HOME), false, 'hasGitDir returns false for HOME');
+
   git(other, 'commit', '--allow-empty', '-qm', 'sync-target commit');
   git(other, 'push', '-q', 'origin', 'main');
+  // Untracked local files do not block fast-forward sync when they do not collide with incoming commits
+  write(path.join(syncClone, 'local-notes.txt'), 'untracked note\n');
   const syncInfo = await wt.inspectRepoSync(syncClone, { fetch: true });
   assert.equal(syncInfo.behind, 1);
   assert.equal(syncInfo.ahead, 0);
+  assert.equal(syncInfo.dirty, 0, 'untracked files do not mark repo dirty for --ff-only');
   assert.equal(syncInfo.canFastForward, true);
   await assert.rejects(
     wt.syncRepoFastForward(syncClone, { liveSessions: [{ live: true, cwd: syncClone, tool: 'codex', id: 's1' }] }),
     { code: 'RUNNING' },
   );
-  write(path.join(syncClone, 'dirty-sync.txt'), 'dirty\n');
+  // Tracked uncommitted edit blocks fast-forward sync with DIRTY
+  const origReadme = fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8');
+  write(path.join(syncClone, 'README.md'), `${origReadme}local edit\n`);
+  assert.equal((await wt.inspectRepoSync(syncClone, { fetch: false })).canFastForward, false);
   await assert.rejects(wt.syncRepoFastForward(syncClone), { code: 'DIRTY' });
-  fs.unlinkSync(path.join(syncClone, 'dirty-sync.txt'));
+  write(path.join(syncClone, 'README.md'), origReadme);
+
   const synced = await wt.syncRepoFastForward(syncClone);
   assert.equal(synced.ok, true);
   assert.equal(synced.pulled, 1);
   assert.equal(synced.alreadyUpToDate, false);
+  assert.equal(fs.readFileSync(path.join(syncClone, 'local-notes.txt'), 'utf8'), 'untracked note\n', 'non-conflicting untracked file survives --ff-only');
+  fs.unlinkSync(path.join(syncClone, 'local-notes.txt'));
+
+  // Colliding untracked file at the same path as an incoming remote file is refused by Git (MERGE_FAILED)
+  write(path.join(other, 'incoming-collide.txt'), 'from remote\n');
+  git(other, 'add', 'incoming-collide.txt');
+  git(other, 'commit', '-qm', 'add incoming-collide.txt');
+  git(other, 'push', '-q', 'origin', 'main');
+  write(path.join(syncClone, 'incoming-collide.txt'), 'local untracked\n');
+  await assert.rejects(wt.syncRepoFastForward(syncClone), { code: 'MERGE_FAILED' });
+  assert.equal(fs.readFileSync(path.join(syncClone, 'incoming-collide.txt'), 'utf8'), 'local untracked\n', 'colliding untracked file is never overwritten');
+  fs.unlinkSync(path.join(syncClone, 'incoming-collide.txt'));
+  assert.equal((await wt.syncRepoFastForward(syncClone)).pulled, 1);
+
   const syncedAgain = await wt.syncRepoFastForward(syncClone);
   assert.equal(syncedAgain.alreadyUpToDate, true);
   git(syncClone, 'commit', '--allow-empty', '-qm', 'local ahead');

@@ -1726,6 +1726,9 @@ function removeWorkspaceSheet(area, onRemoved) {
   });
 }
 
+const wsLinkDepsPref = (project) => (project ? store.get(`ws_link_deps:${project}`, false) === true : false);
+const setWsLinkDepsPref = (project, val) => { if (project) store.set(`ws_link_deps:${project}`, Boolean(val)); };
+
 /** Phase 3 (#137): inspect and remove multiple merged work areas safely (only `check.safe === true` items are selectable). */
 function bulkRemoveWorkspacesSheet(areas, onDone, projectId = '') {
   sheet({
@@ -1766,7 +1769,9 @@ function bulkRemoveWorkspacesSheet(areas, onDone, projectId = '') {
         const sub = safe
           ? (c.pr?.state === 'MERGED' && c.pr?.number ? t('PR #{n} 머지됨 · 안전하게 정리 가능', { n: c.pr.number }) : t('안전하게 정리 가능'))
           : whyUnsafe(c, it.error);
-        return `<label class="ck wsbulk-row${safe ? '' : ' is-skip'}"><input type="checkbox" data-wsbulk-idx="${idx}" ${safe ? 'checked' : 'disabled'}><span><b>${esc(br)}</b><small class="muted">${esc(sub)}</small></span></label>`;
+        return safe
+          ? `<label class="ck wsbulk-row"><input type="checkbox" data-wsbulk-idx="${idx}" checked><span><b>${esc(br)}</b><small class="muted">${esc(sub)}</small></span></label>`
+          : `<div class="ck wsbulk-row is-skip"><input type="checkbox" disabled><span><b>${esc(br)}</b><small class="muted">${esc(sub)}</small></span><button type="button" class="btn sm ghost wsbulk-one" data-wsbulk-one="${idx}">${t('개별 정리')}</button></div>`;
       }).join('')}</div>
       <div class="wshint">${t('안전하게 확인된 작업 공간만 한 번에 정리해요. 변경이나 설정 파일이 남은 공간은 개별 정리에서 확인할 수 있어요.')}</div>`;
 
@@ -1776,6 +1781,14 @@ function bulkRemoveWorkspacesSheet(areas, onDone, projectId = '') {
         okBtn.textContent = n > 0 ? t('선택한 {n}개 정리', { n }) : t('선택한 작업 공간 정리');
       };
       $$('[data-wsbulk-idx]', box).forEach((cb) => { cb.onchange = syncBtn; });
+      $$('[data-wsbulk-one]', box).forEach((btn) => {
+        btn.onclick = () => {
+          const it = items[Number(btn.dataset.wsbulkOne)];
+          if (!it?.area) return;
+          close(false);
+          removeWorkspaceSheet(it.area, () => onDone?.());
+        };
+      });
       syncBtn();
 
       okBtn.onclick = async () => {
@@ -1843,7 +1856,7 @@ function splitWorkspaceSheet(s, onSplit) {
       const otherBusy = (info.busy || []).filter((b) => !(b.tool === s.tool && b.id === s.id));
       const dirty = info.dirty || 0;
       const canMoveChanges = dirty > 0 && otherBusy.length === 0;
-      let prefix = 'feat', name = '', moveChanges = canMoveChanges, copySettings = true, linkDeps = false;
+      let prefix = 'feat', name = '', moveChanges = canMoveChanges, copySettings = true, linkDeps = Boolean(info.hasNodeModules && wsLinkDepsPref(info.project));
 
       box.innerHTML = `
         <div class="wsname-row">
@@ -1860,7 +1873,7 @@ function splitWorkspaceSheet(s, onSplit) {
         ${dirty > 0 && otherBusy.length > 0 ? `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('원래 폴더에서 다른 AI가 작업 중이라 변경 파일은 옮기지 않고 깨끗한 작업 공간으로만 분리해요.')}</span></div>` : ''}
         ${canMoveChanges ? `<label class="ck"><input type="checkbox" data-sp-move checked><span>${t('커밋하지 않은 변경 {n}개도 새 작업 공간으로 옮기기', { n: dirty })}</span></label>` : ''}
         ${info.settings?.length ? `<label class="ck"><input type="checkbox" data-sp-copy checked><span>${t('설정 파일도 복사')} <code>${esc(info.settings.slice(0, 3).join(', '))}${info.settings.length > 3 ? ' …' : ''}</code></span></label>` : ''}
-        ${info.hasNodeModules ? `<label class="ck"><input type="checkbox" data-sp-deps><span>${t('의존성(node_modules) 연결')} <span class="muted small">${t('설치 없이 바로 실행·테스트')}</span></span></label>` : ''}
+        ${info.hasNodeModules ? `<label class="ck"><input type="checkbox" data-sp-deps${linkDeps ? ' checked' : ''}><span>${t('의존성(node_modules) 연결')} <span class="muted small">${t('설치 없이 바로 실행·테스트')}</span></span></label>` : ''}
         <div class="wshint">${t('이 대화의 작업 폴더를 새 작업 공간으로 옮기고, 다음 메시지부터 새 폴더·브랜치에서 이어서 작업해요.')}</div>`;
 
       const preEl = $('[data-sp-pre]', box);
@@ -1876,7 +1889,7 @@ function splitWorkspaceSheet(s, onSplit) {
       nameEl.oninput = () => { name = nameEl.value; draw(); };
       if ($('[data-sp-move]', box)) $('[data-sp-move]', box).onchange = (e) => { moveChanges = e.target.checked; };
       if ($('[data-sp-copy]', box)) $('[data-sp-copy]', box).onchange = (e) => { copySettings = e.target.checked; };
-      if ($('[data-sp-deps]', box)) $('[data-sp-deps]', box).onchange = (e) => { linkDeps = e.target.checked; };
+      if ($('[data-sp-deps]', box)) $('[data-sp-deps]', box).onchange = (e) => { linkDeps = e.target.checked; setWsLinkDepsPref(info.project, linkDeps); };
       okBtn.disabled = false;
 
       okBtn.onclick = async () => {
@@ -1981,6 +1994,8 @@ function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea 
   </div>`;
 }
 
+const gitSyncFetchAt = new Map();
+
 /**
  * ctx = { projectId, path, sessions, git, repo, workAreas, areaPath, rootGit, attr }: supports switching work areas &
  * cleanup. onAreaChange(area, git) tells the caller what is shown, so its next reload can keep the same work area.
@@ -1991,6 +2006,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
   let switchSeq = 0;
   let renderedArea = ctx.areaPath || '';
   let pendingArea = renderedArea;
+  let liveCtx = { ...ctx, rootGit: ctx.rootGit || (!ctx.areaPath ? ctx.git : null) };
   const setSwitching = (targetArea, loading) => {
     if (!currentNode.isConnected) return;
     currentNode.classList.toggle('is-switching', loading);
@@ -2015,6 +2031,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
     }
   };
   const wire = (node, curCtx) => {
+    liveCtx = curCtx;
     $('[data-git-refresh]', node)?.addEventListener('click', async () => {
       if (!curCtx.areaPath) { onRefresh?.(); return; }
       const my = ++switchSeq;
@@ -2100,6 +2117,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
         syncBtn.textContent = t('받는 중…');
         try {
           const r = await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git/sync`, { method: 'POST' });
+          gitSyncFetchAt.set(curCtx.projectId, Date.now());
           toast(r.alreadyUpToDate
             ? t('이미 최신 상태예요 ({branch})', { branch: r.branch })
             : t('원래 폴더({branch})에 최신 커밋 {n}개를 반영했어요', { branch: r.branch, n: r.pulled }));
@@ -2112,7 +2130,21 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
       };
     }
   };
-  wire(el, { ...ctx, rootGit: ctx.rootGit || (!ctx.areaPath ? ctx.git : null) });
+  wire(el, liveCtx);
+  // Refresh remote behind/ahead status in the background (with a 45s cooldown) so PR merges show the pull banner
+  // without blocking initial project rendering or requiring a manual refresh click.
+  if (ctx.projectId && !ctx.fresh && Date.now() - (gitSyncFetchAt.get(ctx.projectId) || 0) > 45_000) {
+    gitSyncFetchAt.set(ctx.projectId, Date.now());
+    api(`/api/projects/${encodeURIComponent(ctx.projectId)}/git/sync?fetch=1`).then((r) => {
+      if (!currentNode.isConnected) return;
+      const nextSync = r?.repoSync || null;
+      if (JSON.stringify(nextSync) === JSON.stringify(liveCtx.repoSync || null)) return;
+      liveCtx = { ...liveCtx, repoSync: nextSync };
+      if (renderedArea === '') {
+        swap(liveCtx, gitPanelHtml(liveCtx.git, { attr: liveCtx.attr || '', repo: liveCtx.repo, workAreas: liveCtx.workAreas, activeArea: '', rootGit: liveCtx.rootGit, repoSync: liveCtx.repoSync }));
+      }
+    }).catch(() => {});
+  }
 }
 
 async function viewProject([id]) {
@@ -2278,7 +2310,8 @@ async function viewProject([id]) {
       },
     });
     if ($('#pgit')) {
-      bindGitPanel($('#pgit'), { projectId: p.id, path: p.path, sessions: d.sessions, git: shownGit, rootGit: git, repoSync: d.repoSync || null, areaPath: shownGit === git ? '' : gitSel.area, repo, workAreas, attr: 'data-m="git" data-s="git"' },
+      if (fresh) gitSyncFetchAt.set(p.id, Date.now());
+      bindGitPanel($('#pgit'), { projectId: p.id, path: p.path, sessions: d.sessions, git: shownGit, rootGit: git, repoSync: d.repoSync || null, fresh, areaPath: shownGit === git ? '' : gitSel.area, repo, workAreas, attr: 'data-m="git" data-s="git"' },
         () => load({ fresh: true }), (area, g) => { gitSel = { area, git: g || null }; });
     }
     if ($('#psrv')) {
@@ -2799,7 +2832,7 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
     { value: 'newhere', icon: glyph('plus'), label: t('이 프로젝트에서 새 세션'), desc: gone ? t('원래 프로젝트에서 원하는 CLI로 새 작업을 시작해요') : t('같은 폴더에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)') },
     { value: 'mcp', icon: glyph('plug'), label: t('MCP 서버 보기'), desc: t('이 세션이 불러오는 MCP와 실제로 호출한 도구') },
     { value: 'move', icon: glyph('folder'), label: t('작업 폴더 옮기기'), desc: s.moved ? t('지금: {p}', { p: s.cwd }) : t('실제 작업하는 프로젝트 폴더로 이 세션을 옮겨요') },
-    ...(!gone && !s.workspace && s.cwd ? [{ value: 'wsSplit', icon: glyph('branch'), label: t('새 작업 공간으로 분리'), desc: t('이 대화를 별도 폴더·브랜치로 옮겨서 다른 AI와 섞이지 않게 이어가요') }] : []),
+    ...(!gone && !s.workspace && s.cwd && s.inGit !== false ? [{ value: 'wsSplit', icon: glyph('branch'), label: t('새 작업 공간으로 분리'), desc: t('이 대화를 별도 폴더·브랜치로 옮겨서 다른 AI와 섞이지 않게 이어가요') }] : []),
     ...(!gone && s.workspace ? [{ value: 'wsRemove', icon: glyph('trash'), label: t('작업 공간 정리'), desc: t('{branch} 폴더와 브랜치를 정리해요', { branch: s.workspace.current || s.workspace.branch }), danger: true }] : []),
     ...(!gone ? [{ value: 'handoff', icon: glyph('shuffle'), label: t('다른 CLI로 이어가기'), desc: t('토큰이 부족할 때 다른 도구가 이 세션을 이어받아요') }] : []),
     { value: 'pin', icon: glyph('pin'), label: s.pinned ? t('고정 해제') : t('고정') },
@@ -4191,11 +4224,11 @@ function mountNewChatPane(root, opts = {}) {
   };
   // Separate work area (#137): offered only for a git project. "This folder" stays the default; when another AI
   // is already working in this folder, a new work area is recommended instead.
-  const area = { mode: 'here', name: '', prefix: 'feat', base: 'default', copy: true, baseTouched: false, info: null, for: null, seq: 0, creating: false, sending: false, loading: null };
+  const area = { mode: 'here', name: '', prefix: 'feat', base: 'default', copy: true, linkDeps: false, linkDepsTouched: false, baseTouched: false, info: null, for: null, seq: 0, creating: false, sending: false, loading: null };
   // The choice is part of the draft: after a reload the message comes back, and so must "new work area" (#137 review).
   const areaKey = `${draftKey}:area`;
   const saveArea = () => {
-    try { sessionStorage.setItem(areaKey, JSON.stringify({ cwd, mode: area.mode, name: area.name, prefix: area.prefix, base: area.base, copy: area.copy, linkDeps: area.linkDeps, baseTouched: area.baseTouched })); } catch { /* storage full / private mode */ }
+    try { sessionStorage.setItem(areaKey, JSON.stringify({ cwd, mode: area.mode, name: area.name, prefix: area.prefix, base: area.base, copy: area.copy, linkDeps: area.linkDeps, linkDepsTouched: area.linkDepsTouched, baseTouched: area.baseTouched })); } catch { /* storage full / private mode */ }
   };
   const savedArea = () => { try { return JSON.parse(sessionStorage.getItem(areaKey) || 'null'); } catch { return null; } };
   const setCreating = (on) => {
@@ -4209,9 +4242,9 @@ function mountNewChatPane(root, opts = {}) {
   const loadArea = () => {
     if (area.for === cwd) { renderArea(); return area.loading; }
     const my = ++area.seq;
-    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'feat'; area.copy = true; area.linkDeps = false; area.baseTouched = false;
+    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'feat'; area.copy = true; area.linkDeps = false; area.linkDepsTouched = false; area.baseTouched = false;
     const saved = savedArea();
-    if (saved && saved.cwd === cwd) Object.assign(area, { mode: saved.mode === 'new' ? 'new' : 'here', name: String(saved.name || ''), prefix: saved.prefix !== undefined ? String(saved.prefix) : 'feat', base: saved.base === 'current' ? 'current' : 'default', copy: saved.copy !== false, linkDeps: Boolean(saved.linkDeps), baseTouched: Boolean(saved.baseTouched) });
+    if (saved && saved.cwd === cwd) Object.assign(area, { mode: saved.mode === 'new' ? 'new' : 'here', name: String(saved.name || ''), prefix: saved.prefix !== undefined ? String(saved.prefix) : 'feat', base: saved.base === 'current' ? 'current' : 'default', copy: saved.copy !== false, linkDeps: Boolean(saved.linkDeps), linkDepsTouched: Boolean(saved.linkDepsTouched), baseTouched: Boolean(saved.baseTouched) });
     renderArea();
     area.loading = (async () => {
       let info = null;
@@ -4219,6 +4252,7 @@ function mountNewChatPane(root, opts = {}) {
       if (destroyed || my !== area.seq) return;
       area.info = info;
       if (!info?.git || !info.eligible) area.mode = 'here';
+      if (info?.git && info.eligible && info.hasNodeModules && !area.linkDepsTouched) area.linkDeps = wsLinkDepsPref(info.project);
       // the picked sub-folder only exists on the current branch: start there unless the user chose otherwise
       const sub = info?.subdir;
       if (sub && !sub.inBase && sub.inCurrent && !area.baseTouched) area.base = 'current';
@@ -4327,7 +4361,7 @@ function mountNewChatPane(root, opts = {}) {
     const copyEl = $('[data-ref="nwscopy"]', box);
     if (copyEl) copyEl.onchange = () => { area.copy = copyEl.checked; saveArea(); };
     const depsEl = $('[data-ref="nwsdeps"]', box);
-    if (depsEl) depsEl.onchange = () => { area.linkDeps = depsEl.checked; saveArea(); };
+    if (depsEl) depsEl.onchange = () => { area.linkDeps = depsEl.checked; area.linkDepsTouched = true; setWsLinkDepsPref(area.info?.project, area.linkDeps); saveArea(); };
     if (area.creating) setCreating(true);
   };
   const send = async (text, prefs, imgs) => {

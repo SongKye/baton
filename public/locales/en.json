@@ -1724,5 +1724,6 @@
  "원래 폴더를 정리하지 못해 추적 파일 변경이 두 곳에 남아 있어요": "Couldn't clean up the original folder, so tracked file changes remain in both places",
  "원래 폴더에서 파일({file})을 정리하지 못해 두 곳에 남아 있어요": "Couldn't remove {file} from the original folder, so it remains in both places",
  "새 작업 공간({branch})으로 분리했어요 · {moved}개 옮김, {kept}개는 두 곳에 남음": "Split into a new work area ({branch}) · {moved} moved, {kept} kept in both places",
- "새 작업 공간({branch})으로 분리했어요 · 변경 {n}개는 두 곳에 남아 있어요": "Split into a new work area ({branch}) · {n} change(s) remain in both places"
+ "새 작업 공간({branch})으로 분리했어요 · 변경 {n}개는 두 곳에 남아 있어요": "Split into a new work area ({branch}) · {n} change(s) remain in both places",
+ "개별 정리": "Clean up"
 }
