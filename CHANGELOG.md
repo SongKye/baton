@@ -15,6 +15,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Easier split-pane session picking.** "Open session in split pane" now lists the newest sessions first (pinned sessions no longer crowd the top), adds a search box, and offers a new session in another project.
 - **Switch projects from the project panel.** Click the project name at the top of the side panel to show another project's sessions, memory and environment, even when none of its sessions are open.
 
+### Fixed
+- **"Send when the limit resets" shows up again for Claude Code.** Claude Code changed its limit message to "You've hit your 5-hour limit · resets …", so Baton treated it as a plain error and only showed the error card without the schedule button. Limit detection now covers this wording (plus weekly limits and Google-style `RESOURCE_EXHAUSTED` messages), and the "limit 100% used" banner also has a **Schedule** button in case a future wording slips through.
+
 ## [0.15.0] - 2026-11-29
 
 ### Added
