@@ -14,6 +14,8 @@ const SIDEBAR_KEY = 'baton:sidebar';
 const ICON_PANEL = '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16M15 9l-3 3 3 3"/></svg>';
 const ICON_SEARCH = '<svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
 const ICON_SPLIT = '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M12 4v16"/></svg>';
+const ICON_USAGE = '<svg class="i" viewBox="0 0 24 24"><path d="M4 20h16"/><rect x="5" y="11" width="3.5" height="6" rx="1"/><rect x="10.25" y="6" width="3.5" height="11" rx="1"/><rect x="15.5" y="13" width="3.5" height="4" rx="1"/></svg>';
+const ICON_REFRESH = '<svg class="i" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>';
 
 const brand = document.createElement('div');
 brand.className = 'studio-brand';
@@ -30,6 +32,18 @@ cmdBtn.onclick = () => window.dispatchEvent(new CustomEvent('baton:cmdk'));
 const runsDock = document.createElement('div');
 runsDock.className = 'side-runs';
 runsDock.setAttribute('aria-label', copy('진행 중인 세션', 'Running sessions'));
+
+const usageDock = document.createElement('div');
+usageDock.className = 'side-usage';
+usageDock.id = 'side-usage';
+usageDock.innerHTML = `<a class="side-usage-btn" href="#/usage" aria-haspopup="dialog" aria-expanded="false" aria-label="${copy('사용량 · 한도', 'Usage & limits')}">
+    ${ICON_USAGE}<span class="su-lbl">${copy('사용량 · 한도', 'Usage & limits')}</span><span class="su-pill" hidden></span><i class="su-dot" aria-hidden="true" hidden></i>
+  </a>
+  <div class="side-usage-pop" role="region" aria-label="${copy('남은 토큰 및 사용 한도', 'Remaining tokens & usage limits')}"></div>`;
+const usageBtn = usageDock.querySelector('.side-usage-btn');
+const usagePill = usageDock.querySelector('.su-pill');
+const usageDot = usageDock.querySelector('.su-dot');
+const usagePop = usageDock.querySelector('.side-usage-pop');
 
 const foot = document.createElement('div');
 foot.className = 'studio-foot';
@@ -111,6 +125,283 @@ function renderSideRuns(runs = []) {
   }
 }
 
+// ---------- sidebar usage & remaining-token hover popover ----------
+const TOOL_ORDER = ['claude', 'codex', 'agy', 'opencode', 'cursor'];
+const TOOL_NAME = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode', cursor: 'Cursor' };
+const USAGE_TTL = 60_000;
+const locale = window.LOCALE || (ko ? 'ko-KR' : 'en-US');
+
+const usageState = {
+  installed: null, // array of installed tool ids once known
+  limits: null,
+  usage: null,
+  updatedAt: 0,
+  loading: false,
+  error: null,
+  seq: 0,
+};
+let usageCloseTimer = null;
+
+function fmtTok(n) {
+  n = n || 0;
+  if (n < 1000) return String(n);
+  if (n < 1e6) return `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}K`;
+  if (n < 1e9) return `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)}M`;
+  return `${(n / 1e9).toFixed(2)}B`;
+}
+const tokTotal = (u) => (u?.input || 0) + (u?.cacheWrite || 0) + (u?.cacheRead || 0) + (u?.output || 0);
+
+function agoShort(ts) {
+  if (!ts) return '';
+  const s = Math.max(0, (Date.now() - ts) / 1000);
+  if (s < 60) return copy('방금', 'just now');
+  if (s < 3600) return copy(`${Math.floor(s / 60)}분 전`, `${Math.floor(s / 60)}m ago`);
+  if (s < 86400) return copy(`${Math.floor(s / 3600)}시간 전`, `${Math.floor(s / 3600)}h ago`);
+  return copy(`${Math.floor(s / 86400)}일 전`, `${Math.floor(s / 86400)}d ago`);
+}
+
+function resetShort(ms) {
+  if (!ms) return '';
+  if (ms <= Date.now()) return copy('초기화됨', 'Reset');
+  const d = new Date(ms), n = new Date();
+  const time = d.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
+  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5);
+  if (days === 0) return copy(`${time} 초기화`, `Resets ${time}`);
+  if (days === 1) return copy(`내일 ${time} 초기화`, `Resets tomorrow ${time}`);
+  const wd = d.toLocaleDateString(locale, { weekday: 'short' });
+  return copy(`(${wd}) ${time} 초기화`, `Resets ${wd} ${time}`);
+}
+
+function windowRemain(w) {
+  if (!w) return null;
+  if (w.resetsAt && w.resetsAt <= Date.now()) return 100;
+  if (w.usedPercent == null) return null;
+  return Math.max(0, Math.min(100, Math.round(100 - w.usedPercent)));
+}
+
+function remainLevel(remain) {
+  if (remain == null) return '';
+  if (remain <= 15) return 'hi';
+  if (remain <= 40) return 'mid';
+  return 'ok';
+}
+
+function visibleUsageTools() {
+  if (Array.isArray(usageState.installed)) return usageState.installed;
+  const set = new Set([
+    ...Object.keys(usageState.limits || {}),
+    ...Object.keys(usageState.usage?.tools || {}),
+  ]);
+  const ordered = TOOL_ORDER.filter((id) => set.has(id));
+  for (const id of set) if (!ordered.includes(id)) ordered.push(id);
+  return ordered;
+}
+
+function updateUsageTrigger() {
+  const tools = visibleUsageTools();
+  let minRemain = null;
+  for (const tid of tools) {
+    const L = usageState.limits?.[tid];
+    if (!L || L.noLimits || !L.windows?.length) continue;
+    for (const w of L.windows) {
+      const r = windowRemain(w);
+      if (r != null && (minRemain == null || r < minRemain)) minRemain = r;
+    }
+  }
+  if (minRemain != null) {
+    const lvl = remainLevel(minRemain);
+    usagePill.textContent = `${minRemain}%`;
+    usagePill.className = `su-pill ${lvl}`;
+    usagePill.hidden = false;
+    usageDot.className = `su-dot ${lvl}`;
+    usageDot.hidden = false;
+    usageBtn.setAttribute('aria-label', copy(`사용량 · 한도 (최소 남은 한도 ${minRemain}%)`, `Usage & limits (lowest remaining ${minRemain}%)`));
+  } else {
+    usagePill.hidden = true;
+    usageDot.hidden = true;
+    usageBtn.setAttribute('aria-label', copy('사용량 · 한도', 'Usage & limits'));
+  }
+}
+
+function renderUsagePop() {
+  updateUsageTrigger();
+  const tools = visibleUsageTools();
+  const hasAny = Boolean(usageState.limits || usageState.usage);
+  const head = `<div class="su-head">
+    <b>${copy('남은 토큰 · 한도', 'Remaining tokens & limits')}</b>
+    <button type="button" class="su-refresh${usageState.loading ? ' spin' : ''}" title="${copy('새로고침', 'Refresh')}" aria-label="${copy('새로고침', 'Refresh')}">${ICON_REFRESH}</button>
+  </div>`;
+
+  let body = '';
+  if (!hasAny && usageState.loading) {
+    body = `<div class="su-loading"><div class="su-skel"></div><div class="su-skel"></div><span>${copy('남은 토큰 불러오는 중…', 'Loading remaining tokens…')}</span></div>`;
+  } else if (!hasAny && usageState.error) {
+    body = `<div class="su-empty">${copy('사용량 정보를 불러오지 못했어요', 'Couldn’t load usage info')}</div>`;
+  } else if (!tools.length) {
+    body = `<div class="su-empty">${copy('설치된 AI 도구가 없어요', 'No AI CLI installed')}</div>`;
+  } else {
+    const blocks = tools.map((tid) => {
+      const L = usageState.limits?.[tid];
+      const td = usageState.usage?.tools?.[tid];
+      const todayTok = td?.periods?.today ? tokTotal(td.periods.today) : null;
+      const d7Tok = td?.periods?.d7 ? tokTotal(td.periods.d7) : null;
+      const plan = L?.plan ? `<span class="su-plan">${escHtml(String(L.plan).toUpperCase())}</span>` : '';
+      const todayHtml = todayTok != null
+        ? `<span class="su-tok">${copy('오늘', 'Today')} <b>${fmtTok(todayTok)}</b></span>`
+        : '';
+
+      let detail = '';
+      if (L?.noLimits) {
+        const prov = L.provider || L.plan || '';
+        detail = `<div class="su-note">${prov ? `${escHtml(prov)} · ` : ''}${copy('구독 한도 없음', 'No subscription limit')}</div>`;
+      } else if (L?.windows?.length) {
+        const rows = L.windows.map((w) => {
+          const r = windowRemain(w);
+          const lvl = remainLevel(r);
+          const pctLabel = r == null ? '–' : copy(`${r}% 남음`, `${r}% left`);
+          const reset = resetShort(w.resetsAt);
+          return `<div class="su-win">
+            <div class="su-wt">
+              <span class="su-wlbl">${escHtml(w.label)}</span>
+              <b class="su-wpct ${lvl}">${escHtml(pctLabel)}</b>
+            </div>
+            <div class="su-bar ${lvl}"><i style="width:${r ?? 0}%"></i></div>
+            ${reset ? `<div class="su-reset">${escHtml(reset)}</div>` : ''}
+          </div>`;
+        }).join('');
+        const stale = L.error ? `<div class="su-err">⚠ ${escHtml(L.error)}</div>` : '';
+        detail = `<div class="su-wins">${rows}${stale}</div>`;
+      } else if (L?.error) {
+        detail = `<div class="su-err">${escHtml(L.error)}</div>`;
+      } else if (d7Tok != null) {
+        detail = `<div class="su-note">${copy('최근 7일', 'Last 7d')} <b>${fmtTok(d7Tok)}</b> ${copy('토큰', 'tokens')}</div>`;
+      } else {
+        detail = `<div class="su-note">${copy('한도 정보 없음', 'No quota data')}</div>`;
+      }
+
+      return `<div class="su-tool">
+        <div class="su-th"><span class="tool-badge ${escHtml(tid)}">${escHtml(TOOL_NAME[tid] || tid)}</span>${plan}${todayHtml}</div>
+        ${detail}
+      </div>`;
+    }).join('');
+    body = `<div class="su-list">${blocks}</div>`;
+  }
+
+  const stamp = usageState.loading
+    ? copy('업데이트 중…', 'Updating…')
+    : usageState.updatedAt
+      ? copy(`${agoShort(usageState.updatedAt)} 업데이트`, `Updated ${agoShort(usageState.updatedAt)}`)
+      : '';
+  const footer = `<div class="su-foot">
+    <span class="su-stamp">${escHtml(stamp)}</span>
+    <a class="su-more" href="#/usage">${copy('자세히 보기 ›', 'Details ›')}</a>
+  </div>`;
+
+  usagePop.innerHTML = head + body + footer;
+  const refBtn = usagePop.querySelector('.su-refresh');
+  if (refBtn) {
+    refBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fetchUsageData({ force: true });
+    };
+  }
+  const moreLink = usagePop.querySelector('.su-more');
+  if (moreLink) moreLink.onclick = () => closeUsagePop();
+}
+
+async function fetchUsageData({ force = false } = {}) {
+  if (!enabled()) return;
+  if (usageState.loading && !force) return;
+  const seq = ++usageState.seq;
+  usageState.loading = true;
+  usageState.error = null;
+  renderUsagePop();
+  try {
+    const getJson = (u) => fetch(u).then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))));
+    const [limRes, useRes] = await Promise.allSettled([
+      getJson(force ? '/api/limits?force=1' : '/api/limits'),
+      getJson('/api/usage'),
+    ]);
+    if (seq !== usageState.seq) return;
+    if (limRes.status === 'fulfilled' && limRes.value) usageState.limits = limRes.value;
+    if (useRes.status === 'fulfilled' && useRes.value) usageState.usage = useRes.value;
+    if (limRes.status === 'fulfilled' || useRes.status === 'fulfilled') {
+      usageState.updatedAt = Date.now();
+      usageState.error = null;
+    } else {
+      usageState.error = 'fetch';
+    }
+  } catch {
+    if (seq !== usageState.seq) return;
+    usageState.error = 'fetch';
+  } finally {
+    if (seq === usageState.seq) {
+      usageState.loading = false;
+      renderUsagePop();
+    }
+  }
+}
+
+function openUsagePop() {
+  if (!enabled()) return;
+  clearTimeout(usageCloseTimer);
+  const wasOpen = usageDock.classList.contains('open');
+  usageDock.classList.add('open');
+  usageBtn.setAttribute('aria-expanded', 'true');
+  const stale = !usageState.updatedAt || (Date.now() - usageState.updatedAt > USAGE_TTL);
+  if (stale) fetchUsageData({ force: false });
+  else if (!wasOpen) renderUsagePop();
+}
+
+function closeUsagePop() {
+  clearTimeout(usageCloseTimer);
+  usageDock.classList.remove('open');
+  usageBtn.setAttribute('aria-expanded', 'false');
+}
+
+function scheduleCloseUsagePop() {
+  clearTimeout(usageCloseTimer);
+  usageCloseTimer = setTimeout(closeUsagePop, 150);
+}
+
+function syncUsageActive() {
+  const on = /^#\/usage(?:[?/]|$)/.test(location.hash || '');
+  usageBtn.classList.toggle('on', on);
+}
+
+usageDock.addEventListener('mouseenter', openUsagePop);
+usageDock.addEventListener('mouseleave', scheduleCloseUsagePop);
+usageDock.addEventListener('focusin', openUsagePop);
+usageDock.addEventListener('focusout', (e) => {
+  if (!usageDock.contains(e.relatedTarget) && !usageDock.matches(':hover')) closeUsagePop();
+});
+usageBtn.addEventListener('click', () => closeUsagePop());
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && usageDock.classList.contains('open')) closeUsagePop();
+});
+window.addEventListener('hashchange', () => { syncUsageActive(); closeUsagePop(); });
+
+window.addEventListener('baton:tools', (e) => {
+  const list = e.detail?.tools;
+  if (!Array.isArray(list)) return;
+  usageState.installed = list.filter((x) => x.installed).map((x) => x.id);
+  if (usageDock.classList.contains('open') || usageState.limits || usageState.usage) renderUsagePop();
+  else updateUsageTrigger();
+});
+
+window.addEventListener('baton:usage', (e) => {
+  const { limits, usage } = e.detail || {};
+  if (limits) usageState.limits = limits;
+  if (usage) usageState.usage = usage;
+  if (limits || usage) {
+    usageState.updatedAt = Date.now();
+    usageState.error = null;
+    if (usageDock.classList.contains('open')) renderUsagePop();
+    else updateUsageTrigger();
+  }
+});
+
 window.addEventListener('baton:runs', (e) => renderSideRuns(e.detail?.runs || []));
 window.addEventListener('baton:toggle-sidebar', () => setCollapsed(!isCollapsed(), { persist: true }));
 window.addEventListener('baton:workspace-density', (e) => {
@@ -151,11 +442,19 @@ function decorate() {
   view.append(primary, secondary);
 }
 new MutationObserver(decorate).observe(document.querySelector('#app'), { childList: true, subtree: true });
+let usagePrefetchScheduled = false;
 function syncLayout() {
   if (enabled()) {
     nav.prepend(brand, cmdBtn);
-    nav.append(runsDock, foot);
+    nav.append(runsDock, usageDock, foot);
     syncTabTooltips();
+    syncUsageActive();
+    if (!usagePrefetchScheduled) {
+      usagePrefetchScheduled = true;
+      setTimeout(() => {
+        if (enabled() && !usageState.updatedAt && !usageState.loading) fetchUsageData({ force: false });
+      }, 1200);
+    }
     try {
       const saved = localStorage.getItem(SIDEBAR_KEY);
       if (saved === 'collapsed') document.documentElement.dataset.sidebar = 'collapsed';
@@ -163,9 +462,11 @@ function syncLayout() {
     } catch { /* ignore */ }
     decorate();
   } else {
+    closeUsagePop();
     brand.remove();
     cmdBtn.remove();
     runsDock.remove();
+    usageDock.remove();
     foot.remove();
     delete document.documentElement.dataset.sidebar;
     const view = document.querySelector('main.view.studio-home');
