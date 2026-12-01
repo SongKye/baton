@@ -697,7 +697,8 @@ export async function createWorkspace({ cwd, name = '', prompt = '', base = 'def
       throw fail(tr('작업 공간을 만들지 못했어요: {msg}', { msg: gitErr(e) }), 'CREATE_FAILED');
     }
     const real = realDir(pick.dir);
-    const display = String(name || '').trim().slice(0, 60) || oneLine(String(prompt || '')).slice(0, 40) || pick.slug;
+    // only a name the user typed; the first message is not a name (it made chips read like a sentence)
+    const display = String(name || '').trim().slice(0, 60) || null;
     db.prepare('INSERT OR REPLACE INTO worktrees (path, repo, branch, name, base, base_sha, created, auto_named) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(real, project, pick.branch, display, label, sha, Date.now(), naming.autoNamed ? 1 : 0);
     cache = null;
