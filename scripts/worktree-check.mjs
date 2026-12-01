@@ -149,6 +149,8 @@ try {
   const e = await wt.createWorkspace({ cwd: path.join(appDir, 'web'), prompt: 'Add dark mode toggle to the settings page', copySettings: false });
   assert.equal(e.branch, 'feat/add-dark-mode-toggle-to');
   assert.equal(e.cwd, path.join(e.rawPath, 'web'), 'the picked sub-folder is kept inside the work area');
+  assert.equal(e.name, e.branch, 'the first message is not kept as a name: chips show the branch, not a sentence');
+  assert.equal(wt.workspaceView(e.rawPath).name, e.branch);
   const c = await wt.createWorkspace({ cwd: appDir, name: 'from current', base: 'current', copySettings: false });
   assert.equal(git(c.rawPath, 'rev-parse', 'HEAD'), localTip, 'current branch start includes local commits');
   assert.equal(c.base, 'main');

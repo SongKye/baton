@@ -918,16 +918,17 @@ function sessionRow(s, { showProject = true, focusAttention = false } = {}) {
     </div><span class="srow-acts"><span class="srow-split" role="button" tabindex="0" title="${t('옆 창에 분할 열기')}" aria-label="${t('옆 창에 분할 열기')}">${WS_ICON.split}</span><span class="srow-more" role="button" tabindex="0" aria-label="${t('세션 메뉴')}">${ICON.more}</span></span></a>`;
 }
 /** A separate work area (#137): its own folder and branch. Shown wherever a session or server lives in one. */
-function wsFlag(w, { branch = false } = {}) {
+/** A work area's chip always shows its real branch (the user's own words stay in the tooltip). */
+function wsFlag(w) {
   if (!w) return '';
+  const named = w.name && w.name !== w.branch ? `${w.name} · ` : '';
   // switched to another branch outside Baton: show the branch the AI will really work on
   if (w.moved && !w.gone) {
     const tip = t('지금 {current} 브랜치예요 (처음 만든 브랜치: {branch})', { current: w.current, branch: w.branch });
-    return `<span class="flag ws moved" title="${esc(tip)}">${glyph('alert', 'inl')}<span>${esc(branch ? `${w.branch} → ${w.current}` : `${w.name || w.branch} → ${w.current}`)}</span></span>`;
+    return `<span class="flag ws moved" title="${esc(named + tip)}">${glyph('alert', 'inl')}<span>${esc(`${w.branch} → ${w.current}`)}</span></span>`;
   }
-  const label = branch ? w.branch : (w.name || w.branch);
   const tip = w.gone ? t('정리된 작업 공간 · {branch}', { branch: w.branch }) : `${w.branch} · ${w.path || ''}`;
-  return `<span class="flag ws${w.gone ? ' gone' : ''}" title="${esc(tip)}">${glyph('branch', 'inl')}<span>${esc(label)}</span></span>`;
+  return `<span class="flag ws${w.gone ? ' gone' : ''}" title="${esc(named + tip)}">${glyph('branch', 'inl')}<span>${esc(w.branch)}</span></span>`;
 }
 /** Same rule as the server's slugify(): the branch name a work-area name turns into ('' = Baton picks one). */
 function wsSlug(name) {
@@ -1760,8 +1761,8 @@ function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea 
     ? `<div class="git-areas" role="tablist">${`<button type="button" class="garea-chip${!activeObj ? ' on' : ''}" data-git-area="" role="tab" aria-selected="${!activeObj}">${glyph('folder', 'inl')}<span>${t('원래 폴더')}</span>${rGit?.branch ? `<em class="muted">${esc(rGit.branch)}</em>` : ''}${rGit?.dirty ? `<b class="garea-n">${rGit.dirty}</b>` : ''}</button>`}${areas.map((a) => {
         const on = activeObj?.path === a.path;
         const br = a.current || a.branch;
-        const label = a.name && a.name !== a.branch ? a.name : br;
-        return `<button type="button" class="garea-chip${on ? ' on' : ''}${a.moved ? ' moved' : ''}" data-git-area="${esc(a.path)}" role="tab" aria-selected="${on}" title="${esc(`${br} · ${a.path}`)}">${glyph(a.moved ? 'alert' : 'branch', 'inl')}<span>${esc(label)}</span>${a.dirty ? `<b class="garea-n">${a.dirty}</b>` : ''}</button>`;
+        const named = a.name && a.name !== a.branch ? `${a.name} · ` : '';
+        return `<button type="button" class="garea-chip${on ? ' on' : ''}${a.moved ? ' moved' : ''}" data-git-area="${esc(a.path)}" role="tab" aria-selected="${on}" title="${esc(`${named}${br} · ${a.path}`)}">${glyph(a.moved ? 'alert' : 'branch', 'inl')}<span>${esc(br)}</span>${a.dirty ? `<b class="garea-n">${a.dirty}</b>` : ''}</button>`;
       }).join('')}</div>`
     : '';
   const selectedBar = activeObj
@@ -3402,7 +3403,7 @@ function mountChatPane(root, opts = {}) {
     if (destroyed || !msgsEl.isConnected) return;
     session = d.session; start = d.start; links = d.links || links;
     $('[data-ref="ctitle"]', root).textContent = session.title;
-    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projectName(session.project || session.cwd))}</span>${wsFlag(session.workspace, { branch: true })}${session.model ? `<span>· ${esc(session.model)}</span>` : ''}${session.notify < 0 ? `<span class="flag bell">${t('🔕 알림 꺼짐')}</span>` : ''}<span data-ref="cmcp"></span><span data-ref="cmem"></span>`;
+    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projectName(session.project || session.cwd))}</span>${wsFlag(session.workspace)}${session.model ? `<span>· ${esc(session.model)}</span>` : ''}${session.notify < 0 ? `<span class="flag bell">${t('🔕 알림 꺼짐')}</span>` : ''}<span data-ref="cmcp"></span><span data-ref="cmem"></span>`;
     mcpChip(root, session);
     memoryChip(root, session);
     renderWsControls();
@@ -4136,7 +4137,7 @@ function mountNewChatPane(root, opts = {}) {
     msgs.innerHTML = (opts.from ? `<div class="banner link">↩ ${t('{name} 세션을 이어받는 중', { name: TOOL[opts.from.split(':')[0]]?.name || '' })}</div>` : '') + warnBanners + userBubble(text, imgs);
     $('[data-ref="ctitle"]', root).textContent = text.slice(0, 60);
     const projLabel = projectName(workspace?.project || workspace?.repo || area.info?.project || cwd);
-    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projLabel)}</span>${wsFlag(workspace, { branch: true })}`;
+    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projLabel)}</span>${wsFlag(workspace)}`;
     const runCwd = run.cwd || cwd; // a new work area runs in its own folder, not the folder picked above
     let sid = null;
     live = liveRun(msgs, run.id, {
