@@ -3674,7 +3674,7 @@ function mountNewChatPane(root, opts = {}) {
   const loadArea = () => {
     if (area.for === cwd) { renderArea(); return area.loading; }
     const my = ++area.seq;
-    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.baseTouched = false;
+    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.copy = true; area.baseTouched = false;
     const saved = savedArea();
     if (saved && saved.cwd === cwd) Object.assign(area, { mode: saved.mode === 'new' ? 'new' : 'here', name: String(saved.name || ''), base: saved.base === 'current' ? 'current' : 'default', copy: saved.copy !== false, baseTouched: Boolean(saved.baseTouched) });
     renderArea();
@@ -3711,12 +3711,12 @@ function mountNewChatPane(root, opts = {}) {
     const busyWho = busyList.length > 1 ? t('{name} 외 {n}개', { name: firstName, n: busyList.length - 1 }) : firstName;
     const cur = info.current?.branch || '';
     const baseName = info.base?.label || cur;
-    const defLabel = info.base?.remote ? t('{base} 최신 상태에서 시작', { base: baseName }) : t('{base}에서 시작', { base: baseName });
+    const defLabel = info.base?.remote ? t('원격 최신 ({base})에서 시작', { base: baseName }) : t('기본 브랜치 ({base})에서 시작', { base: baseName });
     // offered unless it is literally the same start point (e.g. local main = origin/main): unpushed commits differ
     const canCurrent = Boolean(cur) && cur !== baseName && !(baseName.endsWith(`/${cur}`) && info.current?.sameAsBase);
     if (!canCurrent && area.base === 'current') area.base = 'default';
     const baseCtl = canCurrent
-      ? `<select data-ref="nwsbase" aria-label="${t('시작 기준')}"><option value="default"${area.base === 'default' ? ' selected' : ''}>${esc(defLabel)}</option><option value="current"${area.base === 'current' ? ' selected' : ''}>${esc(t('지금 브랜치({branch})에서 시작', { branch: cur }))}</option></select>`
+      ? `<select data-ref="nwsbase" aria-label="${t('시작 기준')}"><option value="default"${area.base === 'default' ? ' selected' : ''}>${esc(defLabel)}</option><option value="current"${area.base === 'current' ? ' selected' : ''}>${esc(t('지금 작업 중인 브랜치 ({branch})에서 시작', { branch: cur }))}</option></select>`
       : `<span>${esc(defLabel)}</span>`;
     const sub = info.subdir;
     let subHint = '';
@@ -3737,7 +3737,7 @@ function mountNewChatPane(root, opts = {}) {
         <button type="button" class="${isNew ? '' : 'on'}" data-m="here">${glyph('folder')}${t('이 폴더에서')}</button>
         <button type="button" class="${isNew ? 'on' : ''}" data-m="new">${glyph('branch')}${t('새 작업 공간')}</button>
       </div>${hint}${isNew ? `<div class="wsnew">
-        <input type="text" data-ref="nwsname" maxlength="60" autocomplete="off" placeholder="${t('작업 이름 (예: login-bug)')}" value="${esc(area.name)}">
+        <input type="text" data-ref="nwsname" maxlength="60" autocomplete="off" placeholder="${t('작업 이름 (예: 로그인 버그, login-bug)')}" value="${esc(area.name)}">
         <div class="wsline"><span class="wsbr">${glyph('branch', 'inl')}<code data-ref="nwsslug"></code></span>${baseCtl}</div>
         ${subHint}
         <div class="wshint" data-ref="nwslugnote" hidden>${t('브랜치는 영문 자동 이름으로 만들고, 화면에는 입력한 이름이 보여요')}</div>
