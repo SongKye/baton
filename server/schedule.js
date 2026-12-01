@@ -11,7 +11,7 @@ import { notify } from './push.js';
 import { clip } from './util.js';
 import { tr } from './i18n.js';
 import { withMemory } from './memory.js';
-import fs from 'node:fs';
+import { assertWorkspaceUsable, sessionFolder } from './worktrees.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS scheduled (
   id TEXT PRIMARY KEY, tool TEXT NOT NULL, session_id TEXT NOT NULL, prompt TEXT NOT NULL,
@@ -40,6 +40,7 @@ export async function schedule({ tool, sessionId, prompt, model, effort, perm, w
   if (!String(prompt || '').trim()) throw new Error('empty prompt');
   const s = await findSession(tool, sessionId);
   if (!s) throw new Error(tr('세션을 찾을 수 없어요'));
+  assertWorkspaceUsable(s.cwd); // a removed work area can't take new messages
   let runAt;
   if (when === 'time') {
     runAt = Number(at);
@@ -81,7 +82,9 @@ async function fire(r) {
   }
   const s = await findSession(r.tool, r.session_id);
   if (!s) { set(r.id, { status: 'failed', error: tr('세션을 찾을 수 없어요') }); return; }
-  const cwd = s.cwd && fs.existsSync(s.cwd) ? s.cwd : s.project;
+  let cwd;
+  // Its work area was removed: stop here instead of sending the message to the original project folder.
+  try { cwd = sessionFolder(s); } catch (e) { set(r.id, { status: 'failed', error: e.message }); return; }
   try {
     const mem = await withMemory({ tool: r.tool, sessionId: r.session_id, cwd, prompt: r.prompt });
     const run = startRun({

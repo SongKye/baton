@@ -398,6 +398,27 @@ body.kb-open .composer { padding-bottom: 8px; }
 .newbar { display: flex; flex-direction: column; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
 .dirpick { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; border-radius: 12px; background: var(--surface-2); font-size: 14px; }
 .dirpick .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+/* New chat: "this folder" or a separate work area (#137) */
+.wsopt { display: flex; flex-direction: column; gap: 8px; }
+.wsopt[hidden] { display: none; }
+.wsopt .seg button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.wsopt .seg svg.i { width: 15px; height: 15px; flex: none; }
+.wsnew { display: flex; flex-direction: column; gap: 8px; }
+.wsnew input[type=text] { height: 40px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); padding: 0 12px; font-size: 16px; color: var(--text); outline: none; }
+.wsnew input[type=text]:focus { border-color: var(--accent); }
+.wsline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; color: var(--text-2); }
+.wsbr { display: inline-flex; align-items: center; min-width: 0; }
+.wsline code, .wsnew .ck code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
+.wsline select { height: 32px; max-width: 100%; border-radius: 9px; border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: 0 8px; font-size: 13px; }
+.wsnew .ck { font-size: 13px; color: var(--text-2); align-items: flex-start; }
+.wshint { font-size: 12.5px; line-height: 1.45; color: var(--text-3); }
+.wshint.warn { color: var(--warn); }
+.wshint svg.i.inl, .wsline svg.i.inl { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; }
+.flag.ws { display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: 200px; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); }
+.flag.ws > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flag.ws svg.i.inl { flex: none; margin-right: 0; }
+.flag.ws.gone { background: var(--surface-2); color: var(--text-3); }
+.flag.ws.gone > span { text-decoration: line-through; }
 
 /* ---------- sheets / toasts ---------- */
 .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 60; opacity: 0; transition: opacity .18s; }
@@ -1074,6 +1095,8 @@ details.card.env[open] > summary { border-bottom: 1px solid var(--border); }
   .msgs { padding-left: 16px; padding-right: 16px; }
   .newbar { flex-direction: row; flex-wrap: wrap; align-items: center; }
   .newbar .dirpick { flex: 1; min-width: 220px; }
+  .newbar .wsopt { flex-basis: 100%; }
+  .wsopt .seg { max-width: 420px; }
   /* Runs of other sessions stay in view while reading a chat — top right, clear of the composer. */
   body.chat-mode .runpill { display: flex; top: calc(var(--safe-t) + 68px); bottom: auto; left: auto; right: 24px; max-width: min(360px, calc(100% - 48px)); }
   body.chat-mode:has(.newbar) .runpill { top: calc(var(--safe-t) + 132px); }

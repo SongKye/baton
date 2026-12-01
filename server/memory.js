@@ -34,6 +34,7 @@ import { prettyCmd } from './servers.js';
 import { allLimits } from './limits.js';
 import { TOOLS, TOOL_IDS, binFor } from './tools.js';
 import { HOME, ROOT, clip, oneLine, shortHome, cleanPrompt } from './util.js';
+import { workspaceFor, isGone, groupOf, hasWorkspaces } from './worktrees.js';
 import { tr, lang } from './i18n.js';
 
 // ---------- schema ----------
@@ -180,7 +181,9 @@ export function memoryProject(cwd) {
   if (!cfg.projectRootFn && /^\/(?:var\/)?tmp(?:\/|$)/.test(String(cwd))) return null;
   const abs = normDir(cwd);
   if (/[\\/]\.claude[\\/]worktrees(?:[\\/]|$)|[\\/]\.codex(?:[\\/]|$)/.test(abs)) return null;
-  const root = (cfg.projectRootFn || projectRoot)(abs);
+  // A Baton work area (#137) shares the memory of the project it was made from.
+  const area = workspaceFor(abs);
+  const root = area ? area.repo : (cfg.projectRootFn || projectRoot)(abs);
   if (!root) return null;
   const nr = normDir(root);
   if (nr === normDir(HOME) || nr === normDir(path.join(HOME, 'workspace'))) return null;
@@ -241,7 +244,7 @@ const STOP_WORDS = new Set([
 ]);
 
 export function tokenizeSearch(text) {
-  const raw = String(text || '').replace(/<baton-memory>[\s\S]*?<\/baton-memory>/g, ' ');
+  const raw = String(text || '').replace(/<baton-(memory|workspace)>[\s\S]*?<\/baton-\1>/g, ' ');
   const out = new Set();
   const chunks = raw.split(/[\s,.;:!?()[\]{}"'`<>|+=*~@#$%^&]+/).filter(Boolean);
   for (const c of chunks) {
@@ -407,7 +410,8 @@ export async function mirrorMemoryFiles(project) {
       }
     }
     if (acts.length) {
-      indexLines.push('## Recent Activity', ...acts.map((a) => `- [${fmtIsoDate(a.ts)} · ${toolLabel(a.tool)}] ${a.line}`), '');
+      const br = hasWorkspaces(project) ? (a) => (a.branch ? ` · ${a.branch}` : '') : () => '';
+      indexLines.push('## Recent Activity', ...acts.map((a) => `- [${fmtIsoDate(a.ts)} · ${toolLabel(a.tool)}${br(a)}] ${a.line}`), '');
     }
     await fsp.writeFile(path.join(batonDir, 'memory.md'), indexLines.join('\n'));
   } catch (e) {
@@ -966,8 +970,10 @@ export async function saveSessionToMemory(tool, sessionId) {
     }
     const touched = filesTouched(msgs).filter(([, a]) => a === 'edited').map(([p]) => shortHome(p)).slice(-20);
     const picked = turns.length <= 10 ? turns : [turns[0], ...turns.slice(-9)];
-    const git = await gitInfo(project).catch(() => null);
-    const branch = git?.branch || null;
+    // where the work happened: a work area's own branch, not the original folder's (#137)
+    const area = workspaceFor(cwd);
+    const git = await gitInfo(area && !isGone(area) ? area.path : project).catch(() => null);
+    const branch = git?.branch || area?.branch || null;
     const formattedTurns = picked.map((t, idx) => ({
       tool,
       branch,
@@ -1026,8 +1032,9 @@ export function recordTurn(run) {
       .run(project, project, MAX_ACTIVITIES_PER_PROJECT);
     q('UPDATE project_memory_state SET pending_turn_seq = MAX(pending_turn_seq, ?) WHERE project = ?').run(seq, project);
 
-    // Update branch asynchronously if git repo (never block run_end)
-    gitInfo(project).then((g) => {
+    // Update branch asynchronously if git repo (never block run_end). A work area has its own branch (#137).
+    const area = workspaceFor(run.cwd);
+    gitInfo(area ? area.path : project).then((g) => {
       if (g?.branch) {
         q('UPDATE project_activity SET branch = ? WHERE project = ? AND seq = ?').run(g.branch, project, seq);
         const p = sessionPending.get(key);
@@ -1052,28 +1059,61 @@ export function recordTurn(run) {
 }
 
 // ---------- live dev server helper (fast + 30s-threshold-free) ----------
-async function liveProjectServers(project) {
+/**
+ * Running dev servers of `project` (listening ports from ports.js). `ownRoot` is the checkout the session works in:
+ * the project itself, or a separate work area of it (#137). A server of another work area runs another branch's
+ * code, so it is marked `elsewhere` (its branch, or 'original folder') and must not be reused.
+ */
+export function projectServersFrom(ports, project, ownRoot = project) {
+  const seen = new Set();
+  const out = [];
+  for (const p of ports || []) {
+    if (!p.mine || p.baton || !p.port || !p.project || groupOf(p.project) !== project) continue;
+    if (p.page?.kind === 'tcp') continue;
+    if (/^(claude|codex|agy|antigravity|gemini|opencode|cursor-agent)$/.test(String(p.name || '').split(' ')[0])) continue;
+    if (seen.has(p.port)) continue;
+    seen.add(p.port);
+    const who = p.agent ? `started by ${toolLabel(p.agent.tool)} session "${clip(p.agent.title || '', 40)}"` : (prettyCmd(p.cmd) || p.name || 'running');
+    const mine = path.resolve(p.project) === path.resolve(ownRoot);
+    const elsewhere = mine ? null : (workspaceFor(p.project)?.branch || 'original folder');
+    out.push({ port: p.port, url: `http://localhost:${p.port}`, phoneUrl: p.phoneUrl || null, who, elsewhere });
+  }
+  out.sort((a, b) => a.port - b.port);
+  return out;
+}
+
+async function liveProjectServers(project, ownRoot = project) {
   try {
     const res = await Promise.race([
       listPortsCached(15_000),
       new Promise((resolve) => setTimeout(() => resolve(null), PORT_TIMEOUT_MS)),
     ]);
     if (!res?.ports) return [];
-    const seen = new Set();
-    const out = [];
-    for (const p of res.ports) {
-      if (!p.mine || p.baton || !p.port || p.project !== project) continue;
-      if (p.page?.kind === 'tcp') continue;
-      if (/^(claude|codex|agy|antigravity|gemini|opencode|cursor-agent)$/.test(String(p.name || '').split(' ')[0])) continue;
-      if (seen.has(p.port)) continue;
-      seen.add(p.port);
-      const who = p.agent ? `started by ${toolLabel(p.agent.tool)} session "${clip(p.agent.title || '', 40)}"` : (prettyCmd(p.cmd) || p.name || 'running');
-      out.push({ port: p.port, url: `http://localhost:${p.port}`, phoneUrl: p.phoneUrl || null, who });
-    }
-    out.sort((a, b) => a.port - b.port);
-    return out;
+    return projectServersFrom(res.ports, project, ownRoot);
   } catch {
     return [];
+  }
+}
+
+/**
+ * The prompt points at `.baton/…` files relative to the session's folder. A work area (#137) is another folder
+ * (and Antigravity can't read outside its folder), so keep a copy there: `.baton/` ignores itself, git never sees it.
+ */
+async function copyMemoryFilesTo(project, areaPath, refs) {
+  try {
+    const src = path.join(project, '.baton');
+    if (!fs.existsSync(src)) return;
+    const dst = await ensureBatonDir(areaPath);
+    let topics = [];
+    try { topics = fs.readdirSync(path.join(src, 'memory')).filter((f) => f.endsWith('.md')).map((f) => `memory/${f}`); } catch { /* none yet */ }
+    for (const rel of ['memory.md', ...topics, ...[...refs].map((r) => r.replace(/^\.baton\//, ''))]) {
+      const from = path.join(src, rel);
+      if (!fs.existsSync(from)) continue;
+      await fsp.mkdir(path.dirname(path.join(dst, rel)), { recursive: true });
+      await fsp.copyFile(from, path.join(dst, rel));
+    }
+  } catch (e) {
+    console.warn('[memory] work area copy failed:', e.message);
   }
 }
 
@@ -1132,8 +1172,22 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
   const seen = sessionId ? getSeen(tool, sessionId) : null;
   const isFull = !seen || seen.project !== project;
 
-  const servers = await liveProjectServers(project);
-  const serversSig = servers.map((s) => s.port).join(',');
+  const area = workspaceFor(cwd);
+  const ownRoot = area ? area.path : project;
+  // With separate work areas (#137), say which branch each activity happened on.
+  const branchOf = hasWorkspaces(project) ? (a) => (a.branch ? ` · ${a.branch}` : '') : () => '';
+  const servers = await liveProjectServers(project, ownRoot);
+  const serversSig = servers.map((s) => `${s.port}${s.elsewhere ? '*' : ''}`).join(',');
+  const serverSections = (fresh) => {
+    let n = 0;
+    const line = (s) => `- ${s.url}${s.phoneUrl ? ` (phone: ${s.phoneUrl})` : ''} — ${s.who}`;
+    const mine = servers.filter((s) => !s.elsewhere);
+    const other = servers.filter((s) => s.elsewhere);
+    if (mine.length) n += pushSection(fresh ? 'Dev servers now running — reuse these, do NOT start another on a new port' : 'Dev servers already running — reuse these, do NOT start another on a new port', mine.map(line));
+    if (other.length) n += pushSection('Dev servers of other work areas (other branches) — do NOT reuse or stop these; start yours on a free port', other.map((s) => `${line(s)} · ${s.elsewhere}`));
+    return n;
+  };
+  const refsUsed = new Set();
 
   const sections = [];
   const toolsFrom = new Set();
@@ -1210,7 +1264,7 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
     const recalled = recallRelevant(project, prompt, { excludeMemIds: includedMemIds, excludeActIds: includedActIds, limit: 4 });
     const recallLines = [
       ...recalled.memories.map(fmtMemLine),
-      ...recalled.activities.map((a) => `- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}] ${a.line}`),
+      ...recalled.activities.map((a) => `- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}${branchOf(a)}] ${a.line}`),
     ];
     if (recallLines.length) {
       // Only what fits the budget counts as delivered; the rest stays eligible for later sections and turns.
@@ -1241,22 +1295,23 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
         if (ref) refFiles.add(ref);
         const unextracted = a.seq > (st.extracted_turn_seq || 0);
         if (unextracted && a.detail) {
-          actLines.push(`- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)} · latest] ${oneLine(a.detail)}`);
+          actLines.push(`- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}${branchOf(a)} · latest] ${oneLine(a.detail)}`);
         } else {
-          actLines.push(`- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}] ${a.line}`);
+          actLines.push(`- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}${branchOf(a)}] ${a.line}`);
         }
         toolsFrom.add(a.tool);
         includedActIds.add(a.id);
       }
-      if (refFiles.size) actLines.push(`Session detail logs (read if needed): ${[...refFiles].slice(0, 4).join(', ')}`);
+      if (refFiles.size) {
+        const shown = [...refFiles].slice(0, 4);
+        for (const r of shown) refsUsed.add(r);
+        actLines.push(`Session detail logs (read if needed): ${shown.join(', ')}`);
+      }
       actCount += pushSection('Recent activity in other sessions', actLines);
     }
 
-    // 7. Live dev servers
-    if (servers.length) {
-      const srvLines = servers.map((s) => `- ${s.url}${s.phoneUrl ? ` (phone: ${s.phoneUrl})` : ''} — ${s.who}`);
-      if (pushSection('Dev servers already running — reuse these, do NOT start another on a new port', srvLines) > 0) hasServerInfo = true;
-    }
+    // 7. Live dev servers (this checkout's to reuse; other work areas' to leave alone)
+    if (servers.length && serverSections(false) > 0) hasServerInfo = true;
 
     // 8. Bridge Claude Code's native auto-memory to non-Claude CLIs within remaining budget (clean line breaks, no orphan headings)
     if (tool !== 'claude' && includeClaudeMemory && budget > 220) {
@@ -1305,20 +1360,21 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
         if (ref) refFiles.add(ref);
         const unextracted = a.seq > (st.extracted_turn_seq || 0);
         actLines.push(unextracted && a.detail
-          ? `- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}] ${oneLine(a.detail)}`
-          : `- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}] ${a.line}`);
+          ? `- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}${branchOf(a)}] ${oneLine(a.detail)}`
+          : `- [${toolLabel(a.tool)} · ${fmtShortDate(a.ts)}${branchOf(a)}] ${a.line}`);
         toolsFrom.add(a.tool);
         includedActIds.add(a.id);
       }
-      if (refFiles.size) actLines.push(`Session detail logs: ${[...refFiles].slice(0, 3).join(', ')}`);
+      if (refFiles.size) {
+        const shown = [...refFiles].slice(0, 3);
+        for (const r of shown) refsUsed.add(r);
+        actLines.push(`Session detail logs: ${shown.join(', ')}`);
+      }
       actCount += pushSection('Recent activity in other sessions', actLines);
     }
 
     // Only inject dev servers if running set changed since seen
-    if (servers.length && serversSig !== seen.serversSig) {
-      const srvLines = servers.map((s) => `- ${s.url}${s.phoneUrl ? ` (phone: ${s.phoneUrl})` : ''} — ${s.who}`);
-      if (pushSection('Dev servers now running — reuse these, do NOT start another on a new port', srvLines) > 0) hasServerInfo = true;
-    }
+    if (servers.length && serversSig !== seen.serversSig && serverSections(true) > 0) hasServerInfo = true;
 
     // High-confidence Smart Recall for older topics not yet shown in this session
     const skipIds = new Set([...includedMemIds, ...(seen.recalledIds || [])]);
@@ -1339,6 +1395,7 @@ export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeS
 
   const block = `${HEADER}\n${sections.join('\n\n')}\n${FOOTER}`;
   const wirePrompt = `${prompt}\n\n${block}`;
+  if (area && !isGone(area)) await copyMemoryFilesTo(project, area.path, refsUsed);
   const memoryEvent = {
     t: 'memory',
     project,

@@ -1,0 +1,230 @@
+// Offline checks for separate work areas (#137, server/worktrees.js): creation from the real default branch with no
+// upstream, names (collisions, non-Latin names), git-ignored settings copies (and refusing ones git would commit),
+// grouping under the original project (sessions, shared memory, dev servers), the per-work-area server-card boundary,
+// and the "removed work area never falls back to the original folder" rule.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+// Run on its own this would write into the real data/baton.db and ~/.claude: re-run inside a throwaway copy.
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+if (process.env.BATON_WT_TEST_ISOLATED !== '1' && !ROOT.startsWith(os.tmpdir())) {
+  const iso = fs.mkdtempSync(path.join(os.tmpdir(), 'baton-wt-iso-'));
+  let status = 1;
+  try {
+    const app = path.join(iso, 'app'), home = path.join(iso, 'home');
+    fs.mkdirSync(path.join(app, 'scripts'), { recursive: true });
+    fs.mkdirSync(home);
+    for (const dir of ['server', 'public']) fs.cpSync(path.join(ROOT, dir), path.join(app, dir), { recursive: true });
+    fs.copyFileSync(fileURLToPath(import.meta.url), path.join(app, 'scripts', 'worktree-check.mjs'));
+    fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(app, 'package.json'));
+    fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(app, 'node_modules'), 'junction');
+    const env = { ...process.env, HOME: home, USERPROFILE: home, BATON_NO_SHELL_ENV: '1', BATON_WT_TEST_ISOLATED: '1' };
+    for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'GH_TOKEN', 'GITHUB_TOKEN']) delete env[key];
+    const r = spawnSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'worktree-check.mjs')], { cwd: app, env, stdio: 'inherit', timeout: 120000 });
+    status = r.status ?? 1;
+  } finally {
+    fs.rmSync(iso, { recursive: true, force: true });
+  }
+  process.exit(status);
+}
+
+const { HOME, cleanPrompt } = await import('../server/util.js');
+const { db } = await import('../server/store.js');
+const wt = await import('../server/worktrees.js');
+const { memoryProject, configureMemory, addMemoryItem, withMemory, projectServersFrom } = await import('../server/memory.js');
+const { resolveProposalCwd } = await import('../server/servers.js');
+const { forceRefresh, findSession } = await import('../server/indexer.js');
+
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com', GIT_CONFIG_NOSYSTEM: '1' };
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: GIT_ENV }).trim();
+const write = (p, text) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
+const real = (p) => fs.realpathSync.native(p);
+const mmdd = () => { const d = new Date(); return `${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`; };
+
+const ws = path.join(HOME, 'workspace');
+const remote = path.join(HOME, 'remote', 'app.git');
+const appDir = path.join(ws, 'app');
+const other = path.join(HOME, 'other-clone');
+fs.mkdirSync(path.dirname(remote), { recursive: true });
+fs.mkdirSync(ws, { recursive: true });
+
+try {
+  // ---- fixture: a clone with origin/HEAD, a pushed history, a commit only on the remote and one only local
+  execFileSync('git', ['init', '--bare', '-b', 'main', remote], { env: GIT_ENV, stdio: 'ignore' });
+  execFileSync('git', ['clone', '-q', remote, appDir], { env: GIT_ENV, stdio: 'ignore' });
+  git(appDir, 'checkout', '-q', '-b', 'main');
+  write(path.join(appDir, 'README.md'), '# app\n');
+  write(path.join(appDir, '.gitignore'), '.env\nnode_modules/\n');
+  write(path.join(appDir, 'web', 'index.js'), 'console.log(1)\n');
+  git(appDir, 'add', '.');
+  git(appDir, 'commit', '-qm', 'init');
+  git(appDir, 'push', '-q', '-u', 'origin', 'main');
+  git(appDir, 'remote', 'set-head', 'origin', 'main');
+  execFileSync('git', ['clone', '-q', remote, other], { env: GIT_ENV, stdio: 'ignore' });
+  write(path.join(other, 'remote.txt'), 'from elsewhere\n');
+  git(other, 'add', '.'); git(other, 'commit', '-qm', 'remote only'); git(other, 'push', '-q', 'origin', 'main');
+  const remoteTip = git(other, 'rev-parse', 'HEAD');
+  write(path.join(appDir, 'local.txt'), 'not pushed\n');
+  git(appDir, 'add', '.'); git(appDir, 'commit', '-qm', 'local only');
+  const localTip = git(appDir, 'rev-parse', 'HEAD');
+  // ignored settings: .env is ignored by the committed .gitignore, .env.local only by an uncommitted line
+  write(path.join(appDir, '.env'), 'TOKEN=secret\n');
+  write(path.join(appDir, '.env.local'), 'LOCAL=1\n');
+  write(path.join(appDir, 'node_modules', 'x', 'index.js'), '1\n');
+  fs.appendFileSync(path.join(appDir, '.gitignore'), '.env.local\n');
+  const APP = real(appDir);
+  configureMemory({ projectRootFn: (abs) => (abs === APP || abs.startsWith(APP + path.sep) ? APP : null) });
+
+  // 1. inspect (read only: no fetch, nothing created)
+  const info = await wt.inspectFolder(appDir);
+  assert.equal(info.git, true);
+  assert.equal(info.eligible, true);
+  assert.equal(info.base.label, 'origin/main', 'default branch comes from origin/HEAD');
+  assert.equal(info.base.remote, true);
+  assert.equal(info.current.branch, 'main');
+  assert.deepEqual([...info.settings].sort(), ['.env', '.env.local'], 'ignored .env files are offered, node_modules is not');
+  assert.equal(info.workspace, null);
+  assert.ok(!fs.existsSync(path.join(ws, 'app-worktrees')), 'inspect creates nothing');
+  const busy = await wt.inspectFolder(path.join(appDir, 'web'), { liveSessions: [{ live: true, cwd: appDir, tool: 'codex', id: 'x', title: 'busy' }, { live: false, cwd: appDir, tool: 'claude', id: 'y' }] });
+  assert.deepEqual(busy.busy.map((b) => b.tool), ['codex'], 'live sessions in the same checkout are reported');
+
+  // 2. create from the default branch: fetched first, no upstream, next to the project, settings copied
+  const a = await wt.createWorkspace({ cwd: appDir, name: 'Fix login bug!', prompt: '로그인 버그 고쳐줘' });
+  const A = path.join(real(ws), 'app-worktrees', 'fix-login-bug');
+  assert.equal(a.branch, 'baton/fix-login-bug');
+  assert.equal(a.rawPath, A);
+  assert.equal(a.name, 'Fix login bug!');
+  assert.equal(a.base, 'origin/main');
+  assert.equal(git(A, 'rev-parse', 'HEAD'), remoteTip, 'starts from the freshly fetched origin/main');
+  assert.ok(fs.existsSync(path.join(A, 'remote.txt')) && !fs.existsSync(path.join(A, 'local.txt')), 'unpushed local commits stay out');
+  assert.equal(git(A, 'branch', '--show-current'), 'baton/fix-login-bug');
+  assert.throws(() => git(A, 'rev-parse', '--abbrev-ref', '@{u}'), 'no upstream: a plain push can never land on main');
+  assert.equal(spawnSync('git', ['config', '--get', 'branch.baton/fix-login-bug.merge'], { cwd: A }).status, 1);
+  assert.deepEqual(a.copied, ['.env'], '.env copied');
+  assert.equal(fs.readFileSync(path.join(A, '.env'), 'utf8'), 'TOKEN=secret\n');
+  assert.ok(!fs.existsSync(path.join(A, '.env.local')), '.env.local is not ignored at the start point, so it is not copied');
+  assert.ok(a.warnings.some((w) => w.includes('.env.local')), 'and the user is told why');
+  assert.ok(!fs.existsSync(path.join(A, 'node_modules')), 'node_modules is never copied');
+  assert.equal(git(A, 'status', '--porcelain'), '', 'nothing the copy left behind shows up in git');
+  assert.equal(git(appDir, 'branch', '--show-current'), 'main', 'the original checkout is untouched');
+  assert.equal(git(appDir, 'rev-parse', 'HEAD'), localTip);
+
+  // 3. names: collision suffix, non-Latin names, English first message, sub-folder kept
+  const a2 = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', copySettings: false });
+  assert.equal(a2.branch, 'baton/fix-login-bug-2', 'taken name gets -2');
+  assert.deepEqual(a2.copied, []);
+  assert.ok(!fs.existsSync(path.join(a2.rawPath, '.env')), 'copy switched off');
+  const k = await wt.createWorkspace({ cwd: appDir, name: '로그인 버그', copySettings: false });
+  assert.equal(k.branch, `baton/task-${mmdd()}`, 'a Korean name gives a neutral branch');
+  assert.equal(k.name, '로그인 버그', 'the display name keeps the user words');
+  const e = await wt.createWorkspace({ cwd: path.join(appDir, 'web'), prompt: 'Add dark mode toggle to the settings page', copySettings: false });
+  assert.equal(e.branch, 'baton/add-dark-mode-toggle-to');
+  assert.equal(e.cwd, path.join(e.rawPath, 'web'), 'the picked sub-folder is kept inside the work area');
+  const c = await wt.createWorkspace({ cwd: appDir, name: 'from current', base: 'current', copySettings: false });
+  assert.equal(git(c.rawPath, 'rev-parse', 'HEAD'), localTip, 'current branch start includes local commits');
+  assert.equal(c.base, 'main');
+  assert.equal(wt.baseSlug('build'), 'build-work', 'names projectRoot() folds into the parent are avoided');
+  assert.equal(wt.baseSlug('', '버그 고쳐줘 server.js'), `task-${mmdd()}`, 'a mostly Korean message does not name the branch');
+  const [p1, p2] = await Promise.all([wt.createWorkspace({ cwd: appDir, name: 'race', copySettings: false }), wt.createWorkspace({ cwd: appDir, name: 'race', copySettings: false })]);
+  assert.notEqual(p1.branch, p2.branch, 'two creations at once never get the same name');
+
+  // 4. refusals: not git, outside home, no commit yet — never a silent fallback
+  const plain = path.join(ws, 'plain'); fs.mkdirSync(plain);
+  assert.deepEqual(await wt.inspectFolder(plain), { git: false });
+  await assert.rejects(wt.createWorkspace({ cwd: plain }), (err) => err.code === 'NOT_GIT');
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'baton-wt-outside-'));
+  try {
+    git(outside, 'init', '-q', '-b', 'main'); write(path.join(outside, 'a'), '1'); git(outside, 'add', '.'); git(outside, 'commit', '-qm', 'x');
+    await assert.rejects(wt.createWorkspace({ cwd: outside }), (err) => err.code === 'NOT_ELIGIBLE');
+    assert.equal((await wt.inspectFolder(outside)).eligible, false);
+  } finally { fs.rmSync(outside, { recursive: true, force: true }); }
+  const empty = path.join(ws, 'empty'); fs.mkdirSync(empty); git(empty, 'init', '-q', '-b', 'main');
+  await assert.rejects(wt.createWorkspace({ cwd: empty }), (err) => err.code === 'NO_COMMIT');
+  assert.ok(!fs.existsSync(path.join(ws, 'empty-worktrees', 'task-' + mmdd())), 'nothing made on failure');
+
+  // 5. grouping: sessions, memory and servers of a work area belong to the original project
+  assert.equal(wt.projectOf(A), APP);
+  assert.equal(wt.projectOf(path.join(A, 'web')), APP);
+  assert.equal(wt.workspaceFor(APP), null, 'the original folder is not a work area');
+  assert.equal(wt.groupOf(A), APP);
+  assert.equal(wt.groupOf(APP), APP);
+  assert.equal(memoryProject(A), APP, 'a work area shares the project memory');
+  assert.equal(memoryProject(path.join(A, 'web')), APP);
+  assert.equal(wt.workspaceView(path.join(A, 'web')).branch, 'baton/fix-login-bug');
+  assert.ok(wt.hasWorkspaces(APP));
+  assert.ok(wt.workspacePaths().includes(A), 'Cursor learns the work-area folders');
+
+  const slug = A.replace(/[^a-zA-Z0-9]/g, '-');
+  const ts = new Date().toISOString();
+  write(path.join(HOME, '.claude', 'projects', slug, 'wt-sess.jsonl'), [
+    JSON.stringify({ type: 'user', cwd: A, timestamp: ts, isSidechain: false, message: { role: 'user', content: 'fix it' } }),
+    JSON.stringify({ type: 'assistant', cwd: A, timestamp: ts, isSidechain: false, message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } }),
+  ].join('\n') + '\n');
+  await forceRefresh();
+  const sess = await findSession('claude', 'wt-sess');
+  assert.equal(sess.project, APP, 'a work-area session is listed under the original project');
+  assert.equal(sess.cwd, A, 'but keeps its own folder');
+
+  // dev servers: this checkout's are reusable, another work area's are not
+  const page = { kind: 'html' };
+  const ports = [
+    { mine: true, port: 3000, project: APP, page, name: 'node' },
+    { mine: true, port: 3001, project: A, page, name: 'node' },
+    { mine: true, port: 3002, project: path.join(ws, 'unrelated'), page, name: 'node' },
+  ];
+  const fromArea = projectServersFrom(ports, APP, A);
+  assert.deepEqual(fromArea.map((s) => [s.port, s.elsewhere]), [[3000, 'original folder'], [3001, null]]);
+  const fromMain = projectServersFrom(ports, APP, APP);
+  assert.deepEqual(fromMain.map((s) => [s.port, s.elsewhere]), [[3000, null], [3001, 'baton/fix-login-bug']]);
+  assert.deepEqual(projectServersFrom(ports.slice(0, 1), APP, APP), [{ port: 3000, url: 'http://localhost:3000', phoneUrl: null, who: 'node', elsewhere: null }], 'no work areas: same list as before');
+
+  // chat server cards: the work area is the boundary, never the original checkout
+  assert.equal(resolveProposalCwd('web', { sessionCwd: A, projectRoot: APP }).cwd, path.join(A, 'web'));
+  assert.throws(() => resolveProposalCwd(APP, { sessionCwd: A, projectRoot: APP }), /밖|outside/i, 'cannot start a server in the original folder from a work area');
+
+  // 6. first-turn note: the branch it owns and how to push; hidden from the chat
+  const note = wt.workspaceNote(path.join(A, 'web'), { copied: ['.env'], skipped: ['.env.local'] });
+  assert.match(note, /baton\/fix-login-bug/);
+  assert.match(note, /git push -u origin baton\/fix-login-bug/);
+  assert.match(note, /`\.env`/);
+  assert.equal(wt.workspaceNote(APP), '', 'no note outside a work area');
+  assert.equal(cleanPrompt(`고쳐줘\n\n${note}\n\n<baton-memory>\nx\n</baton-memory>`), '고쳐줘');
+  assert.equal(cleanPrompt(`고쳐줘\n\n<baton-workspace>\ncut off`), '고쳐줘');
+
+  // 7. shared memory inside a work area: files the prompt points to exist there, activity says which branch
+  await addMemoryItem(APP, { kind: 'decision', text: 'Use SQLite for local state', pinned: true });
+  db.prepare('INSERT INTO project_activity (project, key, tool, branch, ts, seq, line, detail, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(APP, 'codex:other-sess', 'codex', 'baton/dark-mode', Date.now(), 999, 'Codex changed the theme', null, '');
+  const mem = await withMemory({ tool: 'codex', cwd: A, prompt: 'continue' });
+  assert.match(mem.wirePrompt, /Use SQLite for local state/);
+  assert.match(mem.wirePrompt, /· baton\/dark-mode\] Codex changed the theme/, 'activity carries its branch once work areas exist');
+  assert.ok(fs.existsSync(path.join(A, '.baton', 'memory.md')), 'memory index copied into the work area');
+  assert.equal(git(A, 'status', '--porcelain'), '', '.baton/ in the work area is ignored by git');
+
+  // 8. a removed work area: readable, never continued in the original folder
+  git(appDir, 'worktree', 'remove', '--force', A);
+  assert.ok(wt.isGone(wt.workspaceFor(A)));
+  assert.equal(wt.projectOf(A), APP, 'its sessions stay under the project');
+  assert.equal(wt.workspaceView(A).gone, true);
+  assert.throws(() => wt.assertWorkspaceUsable(A), (err) => err.code === 'WORKSPACE_GONE');
+  assert.throws(() => wt.sessionFolder({ cwd: A, project: APP }), (err) => err.code === 'WORKSPACE_GONE', 'no fallback to the original project');
+  assert.equal(wt.sessionFolder({ cwd: path.join(APP, 'missing'), project: APP }), APP, 'ordinary sessions keep the old fallback');
+  const B = a2.rawPath;
+  fs.rmSync(path.join(B, 'web'), { recursive: true, force: true });
+  assert.equal(wt.sessionFolder({ cwd: path.join(B, 'web'), project: APP }), B, 'a deleted sub-folder falls back to the work area, not the project');
+  const inArea = await wt.inspectFolder(path.join(ws, 'app-worktrees', 'race'));
+  assert.equal(inArea.workspace?.branch, 'baton/race', 'inspecting a work area says so');
+  assert.equal(inArea.project, wt.workspaceView(path.join(real(ws), 'app-worktrees', 'race')).repo.replace(HOME, '~'), 'and points at the original project');
+  const again = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', copySettings: false });
+  assert.equal(again.branch, 'baton/fix-login-bug-3', 'a removed work area name is not reused');
+
+  console.log('PASS: work areas — default-branch start without upstream, names, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, removed-area guard');
+} finally {
+  fs.rmSync(ws, { recursive: true, force: true });
+  fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+  fs.rmSync(other, { recursive: true, force: true });
+}

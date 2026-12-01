@@ -44,7 +44,9 @@ try {
   const sessions = { s1: { cwd: repo }, gone: { cwd: path.join(tmp, 'deleted'), project: plain } };
   const ctx = vm.createContext({ fs, fsp, path, HOME: tmp, tr: (x) => x, store: { getSettings: () => ({}) }, TOOL_IDS: ['claude', 'codex'],
     mentionFiles, pickableSkills: async (tool, cwd) => ({ skills: [{ name: `${tool}-skill`, cwd }], others: [] }), mcpForPicker: (tool) => [{ name: `${tool}-mcp` }], projectRoot: (c) => c,
-    findSession: async (tool, id) => sessions[id] || null, route: (m, p, f) => routes.set(`${m} ${p}`, f) });
+    findSession: async (tool, id) => sessions[id] || null, route: (m, p, f) => routes.set(`${m} ${p}`, f),
+    // worktrees.js sessionFolder() for sessions outside a work area (work areas: scripts/worktree-check.mjs)
+    sessionFolder: (s, fallback) => (s.cwd && fs.existsSync(s.cwd) ? s.cwd : (s.project || fallback)) });
   vm.runInContext(src.slice(src.indexOf('function resolveCwd('), src.indexOf('const VERSION =')), ctx);
   vm.runInContext(src.slice(src.indexOf("route('GET', '/api/mention'"), src.indexOf("route('GET', '/api/dirs',")), ctx);
   const get = (qs) => routes.get('GET /api/mention')({}, new URL(`http://test/?${new URLSearchParams(qs)}`));
