@@ -198,6 +198,11 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   .sheet .sh { padding: 4px 20px 12px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
   .sheet .sh.has-close { padding-right: 14px; }
   .sheet .sb { padding: 4px 14px; }
+  .sheet.sheet-note {
+    width: min(760px, calc(100vw - var(--side-w) - 48px));
+    max-height: min(88dvh, 820px);
+  }
+  .sheet.sheet-note .sb textarea { height: clamp(260px, 52dvh, 480px); }
   .sheet.sheet-diff {
     width: min(1040px, calc(100vw - var(--side-w) - 48px));
     max-height: min(90dvh, 920px);

@@ -398,7 +398,7 @@ function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
 function promptSheet(title, value = '', { multiline = false, placeholder = '', okLabel = '' } = {}) {
   const field = multiline ? `<textarea placeholder="${esc(placeholder)}">${esc(value)}</textarea>` : `<input type="text" value="${esc(value)}" placeholder="${esc(placeholder)}">`;
   return sheet({
-    title, body: `<div style="padding:0 8px">${field}</div>`, footer: `<button class="btn ghost" data-x>${t('취소')}</button><button class="btn primary" data-ok>${okLabel || t('저장')}</button>`,
+    title, className: multiline ? 'sheet-note' : '', body: `<div style="padding:0 8px">${field}</div>`, footer: `<button class="btn ghost" data-x>${t('취소')}</button><button class="btn primary" data-ok>${okLabel || t('저장')}</button>`,
     onMount: (el, close) => {
       const f = $('input,textarea', el); setTimeout(() => f.focus(), 250);
       $('[data-x]', el).onclick = () => close(undefined);
