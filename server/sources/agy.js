@@ -107,7 +107,9 @@ export async function listAgy() {
       const cwd = ws[0] ? (String(ws[0]).startsWith('file:') ? fileURLToPath(ws[0]) : String(ws[0])) : null;
       const isSub = (r.nesting_depth || 0) > 0 || Boolean(r.parent_conversation_id);
       const automated = !batonIds.has(r.conversation_id) && (isSub || Boolean(cwd?.startsWith('/tmp')) || !typed.has(r.conversation_id));
-      const preview = cleanPrompt(r.preview || '');
+      // agy empties `preview` on very long conversations (seen at ~700 steps), which turned a named session into
+      // "(untitled)" mid-run. Fall back to the first prompt in the transcript itself.
+      const preview = cleanPrompt(r.preview || '') || (!r.title ? firstUserPrompt(r.conversation_id) : '');
       rows.push({
         tool: 'agy',
         id: r.conversation_id,
@@ -140,6 +142,24 @@ export async function listAgy() {
 }
 
 // ---------- generic protobuf wire decoding ----------
+const firstPromptCache = new Map(); // conversation id -> first user prompt (it never changes once written)
+/** First user message of a conversation, read from its transcript (one indexed row), or '' if there is none yet. */
+function firstUserPrompt(id) {
+  if (firstPromptCache.has(id)) return firstPromptCache.get(id);
+  let db;
+  try { db = openRO(path.join(CONV_DIR, `${id}.db`)); } catch { return ''; }
+  try {
+    const r = db.prepare('SELECT step_payload FROM steps WHERE step_type = 14 AND step_payload IS NOT NULL ORDER BY idx LIMIT 1').get();
+    if (!r) return '';
+    const lv = leaves(Buffer.from(r.step_payload));
+    const t = first(lv, '19.2') || first(lv, '19.3.1') || '';
+    const m = t.match(/\n*\[Baton 첨부 이미지 \d+장[^\]]*\][\s\S]*$/); // attachment footer Baton adds (see readAgy)
+    const text = cleanPrompt(m ? t.slice(0, m.index) : t);
+    if (text) firstPromptCache.set(id, text);
+    return text;
+  } catch { return ''; } finally { try { db.close(); } catch { /* ignore */ } }
+}
+
 function readVarint(b, i) {
   let r = 0, s = 0, x;
   do {

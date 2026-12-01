@@ -9,7 +9,7 @@ import { ROOT, HOME, DAY, clip, shortHome } from './util.js';
 import * as store from './store.js';
 import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
 import { gitInfo, gitDirtyCount, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
-import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
+import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, runTitle, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
 import { vapidPublicKey, notify, setPublicOrigin } from './push.js';
@@ -378,7 +378,7 @@ route('POST', '/api/run', async (req) => {
     if (!s) return [404, { error: tr('세션을 찾을 수 없어요') }];
     // A session in a removed work area must not continue in the original project folder.
     try { cwd = sessionFolder(s, HOME); } catch (e) { return [409, { error: e.message, code: e.code }]; }
-    title = s.title;
+    title = store.sessionTitle(s.key, s.title);
   } else {
     cwd = resolveCwd(b.cwd || defaultCwd());
     try { assertWorkspaceUsable(cwd); } catch (e) { return [409, { error: e.message, code: e.code }]; } // never re-create a removed work area as a plain folder
@@ -1033,7 +1033,7 @@ bus.on('run_ask', (run) => {
   if (run.listeners.size > 0 || !runNotifies(run)) return;
   const q = run.pendingAsk?.input?.questions?.[0]?.question || run.deferredAsk?.questions?.[0]?.question || '';
   const url = run.sessionId ? `/#/s/${run.tool}/${encodeURIComponent(run.sessionId)}` : '/#/';
-  notify({ kind: 'ask', title: fromLine(run.tool, run.model), body: `❓ ${clip(run.title || run.prompt, 40)}\n${clip(q, 140)}`, url, tag: `ask-${run.sessionId || run.id}` }).catch(() => {});
+  notify({ kind: 'ask', title: fromLine(run.tool, run.model), body: `❓ ${clip(runTitle(run) || run.prompt, 40)}\n${clip(q, 140)}`, url, tag: `ask-${run.sessionId || run.id}` }).catch(() => {});
 });
 
 // ---------- remember how a session's last run ended (limit / blocked / error / pending MCP ask) until the next run ----------
@@ -1058,7 +1058,7 @@ bus.on('run_end', (run) => {
   const settings = store.getSettings();
   const watching = run.listeners.size > 0;
   const url = run.sessionId ? `/#/s/${run.tool}/${encodeURIComponent(run.sessionId)}` : '/#/';
-  const label = clip(run.title || run.prompt, 40);
+  const label = clip(runTitle(run) || run.prompt, 40);
   const ok = run.status === 'done';
   // title = who answered ("From Claude Code - Opus 5.5"); body = which session + the reply
   const title = fromLine(run.tool, run.model);

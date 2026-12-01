@@ -16,6 +16,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Switch projects from the project panel.** Click the project name at the top of the side panel to show another project's sessions, memory and environment, even when none of its sessions are open.
 
 ### Fixed
+- **Renamed sessions keep their name in alerts.** The "responding" pill, reply/question alerts, scheduled-message alerts and alerts for sessions continued in a PC terminal now use the name you gave the session in Baton (even when renamed mid-run), not the CLI's own title.
+- **Long Antigravity chats no longer turn into "(untitled)".** Antigravity clears its saved first message on very long conversations (around 700 steps); Baton now reads the first message from the conversation itself, so the title stays.
 - **"Send when the limit resets" shows up again for Claude Code.** Claude Code changed its limit message to "You've hit your 5-hour limit · resets …", so Baton treated it as a plain error and only showed the error card without the schedule button. Limit detection now covers this wording (plus weekly limits and Google-style `RESOURCE_EXHAUSTED` messages), and the "limit 100% used" banner also has a **Schedule** button in case a future wording slips through.
 
 ## [0.15.0] - 2026-11-29

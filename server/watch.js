@@ -3,7 +3,7 @@
 // Every few seconds, for each followed session: the transcript file growing = working;
 // Claude's own registry says idle (or the file has been quiet for a while) after work = finished.
 import fsp from 'node:fs/promises';
-import { notifyAllowed, getSettings, addEvent } from './store.js';
+import { notifyAllowed, getSettings, addEvent, sessionTitle } from './store.js';
 import { getSnapshot, forceRefresh } from './indexer.js';
 import { liveSessions } from './live.js';
 import { activeRunFor, bus } from './runner.js';
@@ -97,8 +97,8 @@ async function tick() {
     if (!transcriptAdvanced(st, progressOf(fresh))) continue; // file touched, no new messages
     const allowed = notifyAllowed(key, { project: s.project, cwd: s.cwd });
     const body = clip(String(fresh.lastReply || tr('응답이 끝났어요')).replace(/\s+/g, ' '), 140);
-    if (!allowed) { addEvent('watch_done', fromLine(s.tool, fresh.model), `✅ ${clip(fresh.title || tr('세션'), 40)}\n${body}`, `/#/s/${s.tool}/${encodeURIComponent(s.id)}`, { quiet: true }); continue; }
-    notify({ kind: 'watch_done', title: fromLine(s.tool, fresh.model), body: `✅ ${clip(fresh.title || tr('세션'), 40)}\n${body}`, url: `/#/s/${s.tool}/${encodeURIComponent(s.id)}`, tag: `watch-${key}` }).catch(() => {});
+    if (!allowed) { addEvent('watch_done', fromLine(s.tool, fresh.model), `✅ ${clip(sessionTitle(key, fresh.title) || tr('세션'), 40)}\n${body}`, `/#/s/${s.tool}/${encodeURIComponent(s.id)}`, { quiet: true }); continue; }
+    notify({ kind: 'watch_done', title: fromLine(s.tool, fresh.model), body: `✅ ${clip(sessionTitle(key, fresh.title) || tr('세션'), 40)}\n${body}`, url: `/#/s/${s.tool}/${encodeURIComponent(s.id)}`, tag: `watch-${key}` }).catch(() => {});
   }
   const keep = new Set(watched.map((s) => `${s.key}\0${s.file}`));
   for (const k of state.keys()) if (!keep.has(k)) state.delete(k);
