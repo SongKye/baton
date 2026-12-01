@@ -33,8 +33,10 @@ if (process.env.BATON_WT_TEST_ISOLATED !== '1' && !ROOT.startsWith(os.tmpdir()))
 }
 
 const { HOME, cleanPrompt, shortHome } = await import('../server/util.js');
-const { db } = await import('../server/store.js');
+const { db, getSessionMeta, getKV } = await import('../server/store.js');
 const wt = await import('../server/worktrees.js');
+const { moveSession } = await import('../server/move.js');
+const { CLAUDE_HOME } = await import('../server/env.js');
 const { memoryProject, configureMemory, addMemoryItem, withMemory, projectServersFrom } = await import('../server/memory.js');
 const { resolveProposalCwd } = await import('../server/servers.js');
 const { forceRefresh, findSession } = await import('../server/indexer.js');
@@ -839,6 +841,275 @@ try {
   const advancedCheck = await wt.inspectWorkspaceForRemoval(untouched.rawPath);
   assert.equal(advancedCheck.unmergedCommits, 0, 'unfetched advance on origin/main does not mark an untouched work area as unmerged');
   assert.equal(advancedCheck.safe, true);
+
+  // ---- Phase 3 (#137): merge badges, original-folder sync, opt-in node_modules link, session split ----
+
+  // 1. mergedStatesOf: untouched work area is NOT "merged", squash-merged PR IS "merged" (invalidated by extra commit)
+  const mEmpty = await wt.createWorkspace({ cwd: appDir, name: 'merge-empty', copySettings: false });
+  const mPr = await wt.createWorkspace({ cwd: appDir, name: 'merge-pr', copySettings: false });
+  write(path.join(mPr.rawPath, 'pr.txt'), 'pr work\n');
+  git(mPr.rawPath, 'add', 'pr.txt');
+  git(mPr.rawPath, 'commit', '-qm', 'pr commit');
+  const mPrSha = git(mPr.rawPath, 'rev-parse', 'HEAD');
+  wt.setPrListFn(async () => [{ headRefName: mPr.branch, headRefOid: mPrSha, number: 201, url: 'https://example.com/pr/201' }]);
+  try {
+    const mMap = await wt.mergedStatesOf(appDir, [wt.workspaceFor(mEmpty.rawPath), wt.workspaceFor(mPr.rawPath)], { fresh: true });
+    assert.equal(mMap.get(mEmpty.rawPath)?.merged, false, 'untouched empty work area is never marked merged');
+    assert.equal(mMap.get(mPr.rawPath)?.merged, true, 'squash-merged PR matching HEAD is marked merged');
+    assert.equal(mMap.get(mPr.rawPath)?.pr?.number, 201);
+    write(path.join(mPr.rawPath, 'pr2.txt'), 'extra\n');
+    git(mPr.rawPath, 'add', 'pr2.txt');
+    git(mPr.rawPath, 'commit', '-qm', 'extra after pr');
+    const mMap2 = await wt.mergedStatesOf(appDir, [wt.workspaceFor(mPr.rawPath)], { fresh: true });
+    assert.equal(mMap2.get(mPr.rawPath)?.merged, false, 'post-merge local commit clears merged badge');
+  } finally {
+    wt.setPrListFn(null);
+  }
+
+  // 2. inspectRepoSync & syncRepoFastForward: safe --ff-only sync allows non-conflicting untracked files,
+  // blocks on RUNNING / tracked DIRTY / colliding untracked MERGE_FAILED / DIVERGED
+  const syncClone = path.join(ws, 'sync-clone');
+  execFileSync('git', ['clone', '-q', remote, syncClone], { env: GIT_ENV, stdio: 'ignore' });
+  git(syncClone, 'config', 'core.autocrlf', 'false');
+  assert.equal(wt.hasGitDir(syncClone), true, 'hasGitDir detects git root');
+  assert.equal(wt.hasGitDir(path.join(syncClone, 'nested', 'dir')), true, 'hasGitDir detects subdirectory inside git repo');
+  const nonGitDir = path.join(ws, 'plain-folder');
+  fs.mkdirSync(nonGitDir, { recursive: true });
+  assert.equal(wt.hasGitDir(nonGitDir), false, 'hasGitDir returns false for non-git folder');
+  assert.equal(wt.hasGitDir(HOME), false, 'hasGitDir returns false for HOME');
+
+  git(other, 'commit', '--allow-empty', '-qm', 'sync-target commit');
+  git(other, 'push', '-q', 'origin', 'main');
+  // Untracked local files do not block fast-forward sync when they do not collide with incoming commits
+  write(path.join(syncClone, 'local-notes.txt'), 'untracked note\n');
+  const syncInfo = await wt.inspectRepoSync(syncClone, { fetch: true });
+  assert.equal(syncInfo.behind, 1);
+  assert.equal(syncInfo.ahead, 0);
+  assert.equal(syncInfo.dirty, 0, 'untracked files do not mark repo dirty for --ff-only');
+  assert.equal(syncInfo.canFastForward, true);
+  await assert.rejects(
+    wt.syncRepoFastForward(syncClone, { liveSessions: [{ live: true, cwd: syncClone, tool: 'codex', id: 's1' }] }),
+    { code: 'RUNNING' },
+  );
+  // Tracked uncommitted edit blocks fast-forward sync with DIRTY
+  const origReadme = fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8');
+  write(path.join(syncClone, 'README.md'), `${origReadme}local edit\n`);
+  assert.equal((await wt.inspectRepoSync(syncClone, { fetch: false })).canFastForward, false);
+  await assert.rejects(wt.syncRepoFastForward(syncClone), { code: 'DIRTY' });
+  write(path.join(syncClone, 'README.md'), origReadme);
+
+  const synced = await wt.syncRepoFastForward(syncClone);
+  assert.equal(synced.ok, true);
+  assert.equal(synced.pulled, 1);
+  assert.equal(synced.alreadyUpToDate, false);
+  assert.equal(fs.readFileSync(path.join(syncClone, 'local-notes.txt'), 'utf8'), 'untracked note\n', 'non-conflicting untracked file survives --ff-only');
+  fs.unlinkSync(path.join(syncClone, 'local-notes.txt'));
+
+  // Colliding untracked file at the same path as an incoming remote file is refused by Git (MERGE_FAILED)
+  write(path.join(other, 'incoming-collide.txt'), 'from remote\n');
+  git(other, 'add', 'incoming-collide.txt');
+  git(other, 'commit', '-qm', 'add incoming-collide.txt');
+  git(other, 'push', '-q', 'origin', 'main');
+  write(path.join(syncClone, 'incoming-collide.txt'), 'local untracked\n');
+  await assert.rejects(wt.syncRepoFastForward(syncClone), { code: 'MERGE_FAILED' });
+  assert.equal(fs.readFileSync(path.join(syncClone, 'incoming-collide.txt'), 'utf8'), 'local untracked\n', 'colliding untracked file is never overwritten');
+  fs.unlinkSync(path.join(syncClone, 'incoming-collide.txt'));
+  assert.equal((await wt.syncRepoFastForward(syncClone)).pulled, 1);
+
+  const syncedAgain = await wt.syncRepoFastForward(syncClone);
+  assert.equal(syncedAgain.alreadyUpToDate, true);
+  git(syncClone, 'commit', '--allow-empty', '-qm', 'local ahead');
+  git(other, 'commit', '--allow-empty', '-qm', 'remote diverged');
+  git(other, 'push', '-q', 'origin', 'main');
+  await assert.rejects(wt.syncRepoFastForward(syncClone), { code: 'DIVERGED' });
+  git(syncClone, 'reset', '--hard', 'HEAD~1');
+  await wt.syncRepoFastForward(syncClone);
+
+  // 3. opt-in node_modules link (symlink on Unix, junction on Windows) + safe removal preserving original node_modules
+  assert.equal((await wt.inspectFolder(appDir)).hasNodeModules, true);
+  const depWs = await wt.createWorkspace({ cwd: appDir, name: 'linked-deps', copySettings: false, linkNodeModules: true });
+  assert.equal(depWs.linkedDeps, true);
+  assert.ok(fs.lstatSync(path.join(depWs.rawPath, 'node_modules')).isSymbolicLink(), 'node_modules is linked');
+  assert.equal(git(depWs.rawPath, 'status', '--porcelain'), '', 'linked node_modules symlink stays ignored even with trailing-slash node_modules/ in .gitignore');
+  assert.equal(fs.readFileSync(path.join(depWs.rawPath, 'node_modules', 'x', 'index.js'), 'utf8'), '1\n');
+  assert.match(wt.workspaceNote(depWs.rawPath, { linkedDeps: true }), /node_modules/);
+  // Locked worktree keeps its node_modules link intact when git worktree remove refuses
+  git(appDir, 'worktree', 'lock', depWs.rawPath);
+  await assert.rejects(wt.removeWorkspace(depWs.rawPath, { force: true }), { code: 'REMOVE_FAILED' });
+  assert.ok(fs.lstatSync(path.join(depWs.rawPath, 'node_modules')).isSymbolicLink(), 'link restored when removal fails');
+  git(appDir, 'worktree', 'unlock', depWs.rawPath);
+  const depRemoved = await wt.removeWorkspace(depWs.rawPath, { force: true });
+  assert.equal(depRemoved.ok, true);
+  assert.equal(fs.readFileSync(path.join(appDir, 'node_modules', 'x', 'index.js'), 'utf8'), '1\n', 'original node_modules is untouched');
+
+  // Non-ignored node_modules is refused and rolled back cleanly
+  const noIgRepo = path.join(ws, 'no-ignore-nm');
+  fs.mkdirSync(noIgRepo, { recursive: true });
+  git(noIgRepo, 'init', '-q', '-b', 'main');
+  git(noIgRepo, 'config', 'core.autocrlf', 'false');
+  write(path.join(noIgRepo, 'index.js'), '1\n');
+  git(noIgRepo, 'add', 'index.js');
+  git(noIgRepo, 'commit', '-qm', 'init');
+  write(path.join(noIgRepo, 'node_modules', 'a', 'index.js'), '2\n');
+  const noIgWs = await wt.createWorkspace({ cwd: noIgRepo, name: 'no-ig', copySettings: false, linkNodeModules: true });
+  assert.equal(noIgWs.linkedDeps, false, 'non-ignored node_modules is not kept linked');
+  assert.equal(fs.existsSync(path.join(noIgWs.rawPath, 'node_modules')), false);
+  assert.ok(noIgWs.warnings.some((w) => w.includes('node_modules')));
+
+  // 4. prepareSplitWorkspace: move staged + unstaged + binary + delete + rename + untracked safely,
+  // guard BUSY_ORIGINAL, GIT_IN_PROGRESS, concurrent edits during split, and beforeCleanup (moveSession) rollback
+  assert.equal((await wt.inspectFolder(syncClone)).dirty, undefined, 'inspectFolder skips dirty scan unless includeDirty=true');
+  write(path.join(syncClone, 'to-delete.txt'), 'bye\n');
+  write(path.join(syncClone, 'to-rename.txt'), 'rename me\n');
+  git(syncClone, 'add', 'to-delete.txt', 'to-rename.txt');
+  git(syncClone, 'commit', '-qm', 'setup split files');
+
+  write(path.join(syncClone, 'README.md'), '# edited for split\n');
+  write(path.join(syncClone, 'staged-new.txt'), 'staged content\n');
+  git(syncClone, 'add', 'staged-new.txt');
+  const binBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x10, 0x20]);
+  fs.writeFileSync(path.join(syncClone, 'staged.bin'), binBytes);
+  git(syncClone, 'add', 'staged.bin');
+  git(syncClone, 'rm', '-q', 'to-delete.txt');
+  git(syncClone, 'mv', 'to-rename.txt', 'renamed.txt');
+  write(path.join(syncClone, 'draft', 'note.txt'), 'untracked note\n');
+  assert.ok((await wt.inspectFolder(syncClone, { includeDirty: true })).dirty >= 5, 'includeDirty=true reports dirty count');
+
+  // Guard: merge/rebase in progress rejects moving changes without touching MERGE_HEAD or files
+  const mergeHeadFile = path.join(syncClone, '.git', 'MERGE_HEAD');
+  fs.writeFileSync(mergeHeadFile, `${git(syncClone, 'rev-parse', 'HEAD')}\n`);
+  await assert.rejects(
+    wt.prepareSplitWorkspace({ cwd: syncClone, name: 'split-merge', moveChanges: true }),
+    { code: 'GIT_IN_PROGRESS' },
+    'refuses to move changes while a merge is in progress',
+  );
+  fs.unlinkSync(mergeHeadFile);
+
+  // Guard: another AI active in original folder blocks moving changes
+  await assert.rejects(
+    wt.prepareSplitWorkspace({ cwd: syncClone, name: 'split-busy', moveChanges: true, liveSessions: [{ live: true, cwd: syncClone, tool: 'claude', id: 'other-ai' }] }),
+    { code: 'BUSY_ORIGINAL' },
+    'refuses to move changes while another AI is active in original folder',
+  );
+  assert.equal(fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8'), '# edited for split\n');
+
+  // Guard: beforeCleanup (moveSession) failure rolls back the new work area and leaves original folder 100% intact
+  let rolledBackPath = null;
+  let rolledBackBranch = null;
+  await assert.rejects(
+    wt.prepareSplitWorkspace({
+      cwd: syncClone, name: 'split-rollback', moveChanges: true, copySettings: false,
+      beforeCleanup: async (wsCreated) => {
+        rolledBackPath = wsCreated.rawPath;
+        rolledBackBranch = wsCreated.branch;
+        throw new Error('simulated moveSession failure');
+      },
+    }),
+    /simulated moveSession failure/,
+  );
+  assert.equal(fs.existsSync(rolledBackPath), false, 'failed moveSession rolls back new work area folder');
+  assert.equal(wt.workspaceFor(rolledBackPath), null, 'failed moveSession removes DB row');
+  assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${rolledBackBranch}`], { cwd: syncClone }).status, 1, 'failed moveSession deletes new branch');
+  assert.equal(fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8'), '# edited for split\n', 'original folder untouched on rollback');
+  assert.equal(fs.readFileSync(path.join(syncClone, 'draft', 'note.txt'), 'utf8'), 'untracked note\n');
+
+  // Guard: concurrent edit to an untracked file during split preserves the newer edit in the original folder
+  const splitRes = await wt.prepareSplitWorkspace({
+    cwd: syncClone, name: 'split-work', moveChanges: true, copySettings: false,
+    beforeCleanup: async () => {
+      // Simulate a concurrent edit to the untracked file right before original cleanup runs
+      write(path.join(syncClone, 'draft', 'note.txt'), 'edited concurrently\n');
+    },
+  });
+  assert.equal(splitRes.movedChanges, true);
+  assert.ok(splitRes.movedFilesCount >= 4, 'cleaned tracked changes counted in movedFilesCount');
+  assert.equal(splitRes.keptInOriginalCount, 1, 'concurrently edited untracked file counted in keptInOriginalCount');
+  assert.equal(splitRes.originalCleaned, false);
+  assert.equal(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'README.md'), 'utf8'), '# edited for split\n');
+  assert.equal(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'staged-new.txt'), 'utf8'), 'staged content\n');
+  assert.ok(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'staged.bin')).equals(binBytes), 'binary staged file transferred intact');
+  assert.equal(fs.existsSync(path.join(splitRes.workspace.rawPath, 'to-delete.txt')), false, 'deleted file removed in new work area');
+  assert.equal(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'renamed.txt'), 'utf8'), 'rename me\n', 'renamed file transferred');
+  assert.equal(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'draft', 'note.txt'), 'utf8'), 'untracked note\n');
+  assert.equal(fs.readFileSync(path.join(syncClone, 'draft', 'note.txt'), 'utf8'), 'edited concurrently\n', 'concurrently edited untracked file is preserved in original folder');
+  assert.ok(splitRes.workspace.warnings.some((w) => w.includes('draft/note.txt')), 'user is warned about preserved concurrently edited file');
+  fs.rmSync(path.join(syncClone, 'draft'), { recursive: true, force: true });
+  assert.equal(git(syncClone, 'status', '--porcelain'), '', 'original folder tracked changes are cleanly reverted');
+
+  // Guard: concurrent edit to a tracked file during split skips `git reset --hard` and preserves the newer edit
+  write(path.join(syncClone, 'README.md'), '# tracked before split\n');
+  write(path.join(syncClone, 'clean-untracked.txt'), 'will be moved cleanly\n');
+  const splitTrackedRace = await wt.prepareSplitWorkspace({
+    cwd: syncClone, name: 'split-tracked-race', moveChanges: true, copySettings: false,
+    beforeCleanup: async () => {
+      write(path.join(syncClone, 'README.md'), '# tracked edited mid-split\n');
+    },
+  });
+  assert.equal(splitTrackedRace.movedFilesCount, 1, 'only the cleaned untracked file counts as moved');
+  assert.equal(splitTrackedRace.keptInOriginalCount, 1, 'tracked file kept in original counts separately');
+  assert.equal(splitTrackedRace.originalCleaned, false);
+  assert.equal(fs.readFileSync(path.join(splitTrackedRace.workspace.rawPath, 'README.md'), 'utf8'), '# tracked before split\n');
+  assert.equal(fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8'), '# tracked edited mid-split\n', 'concurrent tracked edit is NOT wiped by reset --hard');
+  assert.equal(fs.existsSync(path.join(syncClone, 'clean-untracked.txt')), false, 'unchanged untracked file is moved cleanly');
+  assert.equal(fs.readFileSync(path.join(splitTrackedRace.workspace.rawPath, 'clean-untracked.txt'), 'utf8'), 'will be moved cleanly\n');
+  assert.ok(splitTrackedRace.workspace.warnings.length >= 1, 'user is warned that tracked changes were kept in original folder');
+
+  // Guard: cleanup failure (e.g. .git/index.lock) after beforeCleanup returns success + warning instead of throwing
+  const indexLock = path.join(syncClone, '.git', 'index.lock');
+  const splitLockRes = await wt.prepareSplitWorkspace({
+    cwd: syncClone, name: 'split-lock-warn', moveChanges: true, copySettings: false,
+    beforeCleanup: async () => {
+      fs.writeFileSync(indexLock, 'locked\n');
+    },
+  });
+  fs.unlinkSync(indexLock);
+  assert.equal(splitLockRes.originalCleaned, false, 'index.lock cleanup failure marks originalCleaned=false');
+  assert.equal(splitLockRes.movedFilesCount, 0);
+  assert.equal(splitLockRes.keptInOriginalCount, 1);
+  assert.ok(splitLockRes.workspace.warnings.length >= 1, 'cleanup failure emits warning instead of 400 error');
+  assert.equal(fs.readFileSync(path.join(splitLockRes.workspace.rawPath, 'README.md'), 'utf8'), '# tracked edited mid-split\n');
+  git(syncClone, 'reset', '--hard', 'HEAD');
+
+  // Guard: moveSession failure inside moveClaudeFile leaves cwd_override and moved_note completely untouched
+  const claudeSid = 'split-move-atomic-1';
+  const claudeSrcDir = path.join(CLAUDE_HOME, 'projects', path.resolve(syncClone).replace(/[^a-zA-Z0-9]/g, '-'));
+  const claudeFile = path.join(claudeSrcDir, `${claudeSid}.jsonl`);
+  write(claudeFile, `${JSON.stringify({ type: 'user', cwd: syncClone, message: { role: 'user', content: 'hello atomic move' }, timestamp: new Date().toISOString() })}\n`);
+  await forceRefresh();
+  assert.ok(await findSession('claude', claudeSid), 'fixture claude session is indexed');
+  let blockedDest = null;
+  let failedWsPath = null;
+  await assert.rejects(
+    wt.prepareSplitWorkspace({
+      cwd: syncClone, name: 'split-move-fail', moveChanges: false, copySettings: false,
+      beforeCleanup: async (wsCreated) => {
+        failedWsPath = wsCreated.rawPath;
+        blockedDest = path.join(CLAUDE_HOME, 'projects', path.resolve(wsCreated.cwd).replace(/[^a-zA-Z0-9]/g, '-'));
+        write(blockedDest, 'block mkdir\n');
+        await moveSession({ tool: 'claude', id: claudeSid, cwd: wsCreated.cwd, live: false });
+      },
+    }),
+  );
+  if (blockedDest) fs.unlinkSync(blockedDest);
+  assert.equal(fs.existsSync(failedWsPath), false, 'work area rolled back when moveClaudeFile fails');
+  assert.equal(getSessionMeta(`claude:${claudeSid}`)?.cwd_override || null, null, 'cwd_override stays untouched when moveSession fails');
+  assert.equal(getKV(`moved_note:claude:${claudeSid}`, null), null, 'moved_note stays untouched when moveSession fails');
+  assert.ok(fs.existsSync(claudeFile), 'original claude transcript remains intact');
+
+  // Clean split reports movedFilesCount accurately with originalCleaned=true
+  write(path.join(syncClone, 'README.md'), '# clean split tracked\n');
+  write(path.join(syncClone, 'clean-split-untracked.txt'), 'clean split untracked\n');
+  const cleanSplit = await wt.prepareSplitWorkspace({ cwd: syncClone, name: 'split-clean', moveChanges: true, copySettings: false });
+  assert.equal(cleanSplit.movedChanges, true);
+  assert.equal(cleanSplit.movedFilesCount, 2);
+  assert.equal(cleanSplit.keptInOriginalCount, 0);
+  assert.equal(cleanSplit.originalCleaned, true);
+  assert.equal(git(syncClone, 'status', '--porcelain'), '');
+
+  await assert.rejects(
+    wt.prepareSplitWorkspace({ cwd: splitRes.workspace.rawPath, name: 'nested-split' }),
+    { code: 'ALREADY_WORKSPACE' },
+  );
 
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
 } finally {
