@@ -637,7 +637,7 @@ async function linkNodeModules(srcRepo, destWt) {
   // First confirm the repository itself intends to ignore `node_modules` (real directory in `srcRepo`).
   const srcIg = await checkIgnoredPaths(srcRepo, ['node_modules']);
   if (srcIg.failed || !srcIg.ignored.has('node_modules')) {
-    warnings.push(tr('node_modules는 새 작업 공간에서 Git이 무시하지 않아 연결하지 않았어요'));
+    warnings.push(tr('이 저장소에서 Git이 node_modules를 무시하지 않아 연결하지 않았어요'));
     return { linked: false, warnings };
   }
   try {
@@ -682,7 +682,7 @@ function hasNodeModulesDir(dir) {
  * files would be copied, and which sessions are working in this same folder right now. Reads only; no fetch.
  * `liveSessions`: decorated sessions (the caller filters nothing; this keeps the ones running in this checkout).
  */
-export async function inspectFolder(cwd, { liveSessions = [] } = {}) {
+export async function inspectFolder(cwd, { liveSessions = [], includeDirty = false } = {}) {
   const info = await repoOf(cwd);
   if (!info) return { git: false };
   const why = ineligible(info.project);
@@ -692,9 +692,11 @@ export async function inspectFolder(cwd, { liveSessions = [] } = {}) {
     currentBranch(info.top),
     defaultBase(info.top),
     ignoredSettings(settingsSrc),
-    git(info.top, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 5000 }).catch(() => ''),
+    includeDirty
+      ? git(info.top, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 5000 }).catch(() => '')
+      : Promise.resolve(null),
   ]);
-  const dirty = countPorcelainZ(statusOut);
+  const dirty = includeDirty ? countPorcelainZ(statusOut || '') : undefined;
   // No fetch here: compare with what was last fetched. Local commits not pushed yet make the two start points differ.
   const [headSha, baseSha] = await Promise.all([commitOf(info.top, 'HEAD'), commitOf(info.top, defaultRef(d))]);
   const sub = subdirOf(info.top, cwd);
@@ -715,7 +717,7 @@ export async function inspectFolder(cwd, { liveSessions = [] } = {}) {
     settings: settings.files,
     include: settings.include,
     hasNodeModules: hasNodeModulesDir(settingsSrc),
-    dirty,
+    ...(includeDirty ? { dirty } : {}),
     busy,
   };
 }
@@ -1388,7 +1390,7 @@ let prListOverride = null;
 /** Test hook: override `gh pr list --state merged` lookup for offline tests. */
 export function setPrListFn(fn) { prListOverride = fn || null; mergedPrCache.clear(); }
 
-const mergedPrCache = new Map(); // realRepo -> { at, map: Map<branch, { number, url, headRefOid }> }
+const mergedPrCache = new Map(); // realRepo -> { at, ttl, map: Map<branch, { number, url, headRefOid }> }
 async function loadMergedPrs(repo, { fresh = false } = {}) {
   const key = realDir(repo);
   if (prListOverride) {
@@ -1402,11 +1404,12 @@ async function loadMergedPrs(repo, { fresh = false } = {}) {
     return map;
   }
   const c = mergedPrCache.get(key);
-  if (!fresh && c && Date.now() - c.at < 60_000) return c.map;
+  if (!fresh && c && Date.now() - c.at < c.ttl) return c.map;
   const map = new Map();
+  let ok = false;
   try {
-    const { stdout } = await execFileP('gh', ['pr', 'list', '--state', 'merged', '--limit', '40', '--json', 'headRefName,headRefOid,number,url'], {
-      cwd: repo, timeout: 5000, maxBuffer: 2 << 20, windowsHide: true,
+    const { stdout } = await execFileP('gh', ['pr', 'list', '--state', 'merged', '--limit', '60', '--json', 'headRefName,headRefOid,number,url'], {
+      cwd: repo, timeout: 3000, maxBuffer: 2 << 20, windowsHide: true,
     });
     const list = JSON.parse(stdout);
     for (const p of Array.isArray(list) ? list : []) {
@@ -1414,8 +1417,10 @@ async function loadMergedPrs(repo, { fresh = false } = {}) {
         map.set(p.headRefName, { number: p.number || null, url: p.url || null, headRefOid: p.headRefOid ? String(p.headRefOid).trim() : null });
       }
     }
-  } catch { /* gh unavailable or not a GitHub repo */ }
-  mergedPrCache.set(key, { at: Date.now(), map });
+    ok = true;
+  } catch { /* gh unavailable, offline, or not a GitHub repo */ }
+  // Cache failures briefly (15s) so badges recover quickly once back online instead of staying blank for 60s.
+  mergedPrCache.set(key, { at: Date.now(), ttl: ok ? 60_000 : 15_000, map });
   return map;
 }
 
@@ -1462,7 +1467,7 @@ export async function inspectRepoSync(repoPath, { fetch = false } = {}) {
   const [cur, d] = await Promise.all([currentBranch(repoPath), defaultBase(repoPath)]);
   if (cur.detached || !cur.branch || !d?.remote || cur.branch !== d.branch) return null;
   if (fetch) {
-    await git(repoPath, ['fetch', '--no-tags', '--quiet', d.remote, d.branch], { timeout: 10000 }).catch(() => {});
+    await git(repoPath, ['fetch', '--no-tags', '--quiet', d.remote, d.branch], { timeout: 5000 }).catch(() => {});
   }
   const remoteRef = `refs/remotes/${d.remote}/${d.branch}`;
   if (!(await commitOf(repoPath, remoteRef))) return null;
@@ -1574,15 +1579,45 @@ function gitApplyPatch(cwd, patchBuf) {
   });
 }
 
+const GIT_OP_MARKERS = ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_START', 'rebase-merge', 'rebase-apply'];
+function hasGitOperationInProgress(repoPath) {
+  try {
+    const gd = gitDir(repoPath);
+    return GIT_OP_MARKERS.some((m) => fs.existsSync(path.join(gd, m)));
+  } catch { return false; }
+}
+
+function parsePorcelainSummary(out) {
+  let tracked = 0, untracked = 0, conflicts = false;
+  if (!out) return { total: 0, tracked: 0, untracked: 0, conflicts: false };
+  const parts = out.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const rec = parts[i];
+    if (!rec) continue;
+    const x = rec[0], y = rec[1];
+    if (x === '?' && y === '?') {
+      untracked++;
+    } else {
+      tracked++;
+      if (x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D')) conflicts = true;
+      if ((x === 'R' || x === 'C' || y === 'R' || y === 'C') && i + 1 < parts.length) i++;
+    }
+  }
+  return { total: tracked + untracked, tracked, untracked, conflicts };
+}
+
+const sha256Buf = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
 /**
  * Create a new work area to split an existing original-folder session into (#137 phase 3).
- * When `moveChanges` is true and the original checkout has uncommitted changes, applies the exact binary diff and
- * copies untracked files into the new work area first; ONLY after everything succeeds does it clean those moved
- * changes from the original folder (refusing to touch the original folder if another AI is running there).
+ * Refuses to move changes during an in-progress merge/rebase/conflict or while another AI is active in the original
+ * folder. Applies changes to the new work area, runs `beforeCleanup` (e.g. `moveSession`) while the original folder is
+ * still untouched (rolling back the new work area on any failure), and only cleans moved files in the original folder
+ * after re-verifying their exact diff/file hashes so concurrent edits are never lost.
  */
 export async function prepareSplitWorkspace({
   cwd, name = '', prefix, base = 'current', copySettings = true, linkNodeModules: linkDeps = false,
-  moveChanges = true, liveSessions = [], activeRuns = [],
+  moveChanges = true, liveSessions = [], activeRuns = [], beforeCleanup = null,
 } = {}) {
   const info = await repoOf(cwd);
   if (!info) throw fail(tr('Git 저장소가 아니라서 새 작업 공간을 만들 수 없어요'), 'NOT_GIT');
@@ -1591,16 +1626,23 @@ export async function prepareSplitWorkspace({
   if (why) throw fail(why, 'NOT_ELIGIBLE');
 
   const statusOut = await git(info.top, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 6000 });
-  const dirty = countPorcelainZ(statusOut);
-  const willMove = Boolean(moveChanges && dirty > 0);
-  if (willMove && collectRunningInOriginal(info.top, liveSessions, activeRuns).length > 0) {
-    throw fail(tr('원래 폴더에서 다른 AI가 작업 중이라 변경 파일을 옮길 수 없어요. 변경 없이 분리해주세요'), 'BUSY_ORIGINAL');
+  const summary = parsePorcelainSummary(statusOut);
+  const willMove = Boolean(moveChanges && summary.total > 0);
+  if (willMove) {
+    if (hasGitOperationInProgress(info.top) || summary.conflicts) {
+      throw fail(tr('병합·리베이스 또는 충돌 해결이 진행 중이라 변경 파일을 옮길 수 없어요. 먼저 마무리하거나 변경 없이 분리해주세요'), 'GIT_IN_PROGRESS');
+    }
+    if (collectRunningInOriginal(info.top, liveSessions, activeRuns).length > 0) {
+      throw fail(tr('원래 폴더에서 다른 AI가 작업 중이라 변경 파일을 옮길 수 없어요. 변경 없이 분리해주세요'), 'BUSY_ORIGINAL');
+    }
   }
 
   let patchBuf = Buffer.alloc(0);
+  let patchHash = '';
   let untracked = [];
   if (willMove) {
     patchBuf = await gitDiffBinary(info.top);
+    patchHash = sha256Buf(patchBuf);
     const utOut = await git(info.top, ['ls-files', '--others', '--exclude-standard', '-z'], { timeout: 6000 });
     untracked = utOut.split('\0').filter(Boolean);
   }
@@ -1611,11 +1653,6 @@ export async function prepareSplitWorkspace({
     cwd, name, prefix, base: effectiveBase, copySettings, linkNodeModules: linkDeps,
   });
 
-  if (!willMove) {
-    return { workspace: created, movedChanges: false, movedFilesCount: 0 };
-  }
-
-  const copiedUntracked = [];
   const rollbackNew = async () => {
     try {
       const nm = path.join(created.rawPath, 'node_modules');
@@ -1629,38 +1666,76 @@ export async function prepareSplitWorkspace({
     await fsp.rmdir(path.dirname(created.rawPath)).catch(() => {});
   };
 
-  try {
-    if (patchBuf.length > 0) await gitApplyPatch(created.rawPath, patchBuf);
-    const realSrcRoot = realDir(info.top);
-    const realDestRoot = realDir(created.rawPath);
-    for (const rel of untracked) {
-      const src = path.join(info.top, rel);
-      const dst = path.join(created.rawPath, rel);
-      const st = fs.lstatSync(src);
-      if (st.isSymbolicLink() || !st.isFile()) continue;
-      if (!isInside(realDir(src), realSrcRoot) || !isInside(realDir(path.dirname(dst)), realDestRoot)) continue;
-      await fsp.mkdir(path.dirname(dst), { recursive: true });
-      await fsp.copyFile(src, dst);
-      copiedUntracked.push(rel);
+  const copiedUntracked = []; // { rel, hash }
+  if (willMove) {
+    try {
+      if (patchBuf.length > 0) await gitApplyPatch(created.rawPath, patchBuf);
+      const realSrcRoot = realDir(info.top);
+      const realDestRoot = realDir(created.rawPath);
+      for (const rel of untracked) {
+        const src = path.join(info.top, rel);
+        const dst = path.join(created.rawPath, rel);
+        const st = fs.lstatSync(src);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        if (!isInside(realDir(src), realSrcRoot) || !isInside(realDir(path.dirname(dst)), realDestRoot)) continue;
+        const data = await fsp.readFile(src);
+        await fsp.mkdir(path.dirname(dst), { recursive: true });
+        await fsp.writeFile(dst, data, { mode: st.mode & 0o777 });
+        copiedUntracked.push({ rel, hash: sha256Buf(data) });
+      }
+    } catch (e) {
+      await rollbackNew();
+      throw fail(tr('변경 파일을 새 작업 공간으로 옮기지 못했어요: {msg}', { msg: gitErr(e) }), 'TRANSFER_FAILED');
     }
-  } catch (e) {
-    await rollbackNew();
-    throw fail(tr('변경 파일을 새 작업 공간으로 옮기지 못했어요: {msg}', { msg: gitErr(e) }), 'TRANSFER_FAILED');
   }
 
-  // New work area has every change verified; now revert only those moved changes in the original checkout.
-  if (patchBuf.length > 0) {
-    await git(info.top, ['reset', '--hard', 'HEAD'], { timeout: 15000 });
-  }
-  for (const rel of copiedUntracked) {
-    const src = path.join(info.top, rel);
-    await fsp.unlink(src).catch(() => {});
-    // Prune now-empty parent directories inside info.top only.
-    let dir = path.dirname(src);
-    while (dir !== info.top && isInside(dir, info.top)) {
-      try { await fsp.rmdir(dir); dir = path.dirname(dir); } catch { break; }
+  // Run caller's commit step (e.g. `moveSession`) BEFORE mutating the original folder: if it fails, roll back the
+  // new work area cleanly so the original folder and session stay completely untouched.
+  if (beforeCleanup) {
+    try {
+      await beforeCleanup(created);
+    } catch (e) {
+      await rollbackNew();
+      throw e;
     }
   }
+
+  if (!willMove) {
+    return { workspace: created, movedChanges: false, movedFilesCount: 0 };
+  }
+
+  // Re-verify original folder still matches the exact copied snapshot before reverting anything.
+  if (patchBuf.length > 0) {
+    let stillMatches = false;
+    try {
+      if (!hasGitOperationInProgress(info.top)) {
+        const curPatch = await gitDiffBinary(info.top);
+        stillMatches = sha256Buf(curPatch) === patchHash;
+      }
+    } catch { stillMatches = false; }
+    if (stillMatches) {
+      await git(info.top, ['reset', '--hard', 'HEAD'], { timeout: 15000 });
+    } else {
+      created.warnings.push(tr('분리 도중 원래 폴더가 바뀌어 추적 파일 변경은 원래 폴더에 그대로 남겨두었어요'));
+    }
+  }
+  for (const { rel, hash } of copiedUntracked) {
+    const src = path.join(info.top, rel);
+    try {
+      const st = fs.lstatSync(src);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      if (sha256Buf(await fsp.readFile(src)) !== hash) {
+        created.warnings.push(tr('분리 도중 원래 폴더에서 바뀐 파일({file})은 지우지 않고 남겨두었어요', { file: rel }));
+        continue;
+      }
+      await fsp.unlink(src);
+      let dir = path.dirname(src);
+      while (dir !== info.top && isInside(dir, info.top)) {
+        try { await fsp.rmdir(dir); dir = path.dirname(dir); } catch { break; }
+      }
+    } catch { /* already moved or unreadable */ }
+  }
   headCache.delete(info.top);
-  return { workspace: created, movedChanges: true, movedFilesCount: dirty };
+  const movedFilesCount = (patchBuf.length > 0 ? summary.tracked : 0) + copiedUntracked.length;
+  return { workspace: created, movedChanges: movedFilesCount > 0, movedFilesCount };
 }

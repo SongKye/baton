@@ -1786,11 +1786,11 @@ function bulkRemoveWorkspacesSheet(areas, onDone) {
         let doneCount = 0;
         let lastSync = null;
         const errs = [];
-        for (const it of picked) {
-          const c = it.check;
+        for (let i = 0; i < picked.length; i++) {
+          const c = picked[i].check;
           try {
             const r = await api('/api/workspaces/remove', {
-              body: { path: c.path, force: false, deleteBranch: Boolean(c.branchDeleteSafe), forceDeleteBranch: false, confirmToken: c.confirmToken },
+              body: { path: c.path, force: false, deleteBranch: Boolean(c.branchDeleteSafe), forceDeleteBranch: false, confirmToken: c.confirmToken, skipSyncCheck: i < picked.length - 1 },
             });
             doneCount++;
             if (r.repoSync) lastSync = r.repoSync;
@@ -1827,7 +1827,7 @@ function splitWorkspaceSheet(s, onSplit) {
         return;
       }
       let info = null;
-      try { info = await api(`/api/workspaces/inspect?cwd=${encodeURIComponent(s.cwd || '')}`); }
+      try { info = await api(`/api/workspaces/inspect?cwd=${encodeURIComponent(s.cwd || '')}&includeDirty=1`); }
       catch (e) { box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${esc(e.message)}</span></div>`; return; }
       if (!info?.git || !info.eligible) {
         box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${esc(info?.reason || t('Git 저장소가 아니라서 새 작업 공간을 만들 수 없어요'))}</span></div>`;

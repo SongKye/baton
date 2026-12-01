@@ -460,7 +460,8 @@ route('GET', '/api/workspaces/inspect', async (req, url) => {
   if (w && isGone(w)) return { git: false, gone: true, branch: w.branch, project: shortHome(w.repo) };
   if (!fs.existsSync(cwd)) return { git: false };
   const live = (await decoratedSessions()).filter((s) => s.live);
-  try { return await inspectFolder(cwd, { liveSessions: live }); } catch { return { git: false }; }
+  const includeDirty = url.searchParams.get('includeDirty') === '1';
+  try { return await inspectFolder(cwd, { liveSessions: live, includeDirty }); } catch { return { git: false }; }
 });
 
 // Phase 2 (#137): check merge/dirty/.env/running status before removing a Baton work area.
@@ -529,7 +530,7 @@ route('POST', '/api/workspaces/remove', async (req) => {
       if (!s.saved || !s.id || !s.rawCwd || !isInside(realDir(s.rawCwd), r.rawPath)) continue;
       await removeServer(s.id).catch(() => {});
     }
-    const repoSync = wRepo ? await inspectRepoSync(wRepo, { fetch: true }).catch(() => null) : null;
+    const repoSync = (!b.skipSyncCheck && wRepo) ? await inspectRepoSync(wRepo, { fetch: true }).catch(() => null) : null;
     await forceRefresh();
     return { ...r, repoSync };
   } catch (e) {
@@ -839,6 +840,7 @@ route('POST', '/api/sessions/:tool/:id/split-workspace', async (req, url, { tool
     return [400, { error: tr('이미 독립 작업 공간에서 작업 중인 대화예요'), code: 'ALREADY_WORKSPACE' }];
   }
   try {
+    let move = null;
     const res = await prepareSplitWorkspace({
       cwd: s.cwd,
       name: String(b?.name || ''),
@@ -849,8 +851,11 @@ route('POST', '/api/sessions/:tool/:id/split-workspace', async (req, url, { tool
       moveChanges: b?.moveChanges !== false,
       liveSessions: live,
       activeRuns,
+      // Move the session BEFORE touching the original folder so any moveSession error rolls back the new work area cleanly.
+      beforeCleanup: async (ws) => {
+        move = await moveSession({ tool, id: sid, cwd: ws.cwd, live: false });
+      },
     });
-    const move = await moveSession({ tool, id: sid, cwd: res.workspace.cwd, live: false });
     store.setKV(`split_ws_note:${tool}:${sid}`, {
       copied: res.workspace.copied || [],
       skipped: res.workspace.skipped || [],
@@ -873,7 +878,7 @@ route('POST', '/api/sessions/:tool/:id/split-workspace', async (req, url, { tool
       move,
     };
   } catch (e) {
-    const status = (e.code === 'BUSY_ORIGINAL' || e.code === 'RUNNING') ? 409 : 400;
+    const status = (e.code === 'BUSY_ORIGINAL' || e.code === 'RUNNING' || e.code === 'GIT_IN_PROGRESS') ? 409 : 400;
     return [status, { error: e.message, code: e.code || null }];
   }
 });

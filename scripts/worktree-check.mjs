@@ -925,22 +925,99 @@ try {
   assert.equal(fs.existsSync(path.join(noIgWs.rawPath, 'node_modules')), false);
   assert.ok(noIgWs.warnings.some((w) => w.includes('node_modules')));
 
-  // 4. prepareSplitWorkspace: move staged + unstaged + untracked changes safely to a new work area, guard BUSY_ORIGINAL
+  // 4. prepareSplitWorkspace: move staged + unstaged + binary + delete + rename + untracked safely,
+  // guard BUSY_ORIGINAL, GIT_IN_PROGRESS, concurrent edits during split, and beforeCleanup (moveSession) rollback
+  assert.equal((await wt.inspectFolder(syncClone)).dirty, undefined, 'inspectFolder skips dirty scan unless includeDirty=true');
+  write(path.join(syncClone, 'to-delete.txt'), 'bye\n');
+  write(path.join(syncClone, 'to-rename.txt'), 'rename me\n');
+  git(syncClone, 'add', 'to-delete.txt', 'to-rename.txt');
+  git(syncClone, 'commit', '-qm', 'setup split files');
+
   write(path.join(syncClone, 'README.md'), '# edited for split\n');
+  write(path.join(syncClone, 'staged-new.txt'), 'staged content\n');
+  git(syncClone, 'add', 'staged-new.txt');
+  const binBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x10, 0x20]);
+  fs.writeFileSync(path.join(syncClone, 'staged.bin'), binBytes);
+  git(syncClone, 'add', 'staged.bin');
+  git(syncClone, 'rm', '-q', 'to-delete.txt');
+  git(syncClone, 'mv', 'to-rename.txt', 'renamed.txt');
   write(path.join(syncClone, 'draft', 'note.txt'), 'untracked note\n');
+  assert.ok((await wt.inspectFolder(syncClone, { includeDirty: true })).dirty >= 5, 'includeDirty=true reports dirty count');
+
+  // Guard: merge/rebase in progress rejects moving changes without touching MERGE_HEAD or files
+  const mergeHeadFile = path.join(syncClone, '.git', 'MERGE_HEAD');
+  fs.writeFileSync(mergeHeadFile, `${git(syncClone, 'rev-parse', 'HEAD')}\n`);
+  await assert.rejects(
+    wt.prepareSplitWorkspace({ cwd: syncClone, name: 'split-merge', moveChanges: true }),
+    { code: 'GIT_IN_PROGRESS' },
+    'refuses to move changes while a merge is in progress',
+  );
+  fs.unlinkSync(mergeHeadFile);
+
+  // Guard: another AI active in original folder blocks moving changes
   await assert.rejects(
     wt.prepareSplitWorkspace({ cwd: syncClone, name: 'split-busy', moveChanges: true, liveSessions: [{ live: true, cwd: syncClone, tool: 'claude', id: 'other-ai' }] }),
     { code: 'BUSY_ORIGINAL' },
     'refuses to move changes while another AI is active in original folder',
   );
   assert.equal(fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8'), '# edited for split\n');
-  const splitRes = await wt.prepareSplitWorkspace({ cwd: syncClone, name: 'split-work', moveChanges: true, copySettings: false });
+
+  // Guard: beforeCleanup (moveSession) failure rolls back the new work area and leaves original folder 100% intact
+  let rolledBackPath = null;
+  let rolledBackBranch = null;
+  await assert.rejects(
+    wt.prepareSplitWorkspace({
+      cwd: syncClone, name: 'split-rollback', moveChanges: true, copySettings: false,
+      beforeCleanup: async (wsCreated) => {
+        rolledBackPath = wsCreated.rawPath;
+        rolledBackBranch = wsCreated.branch;
+        throw new Error('simulated moveSession failure');
+      },
+    }),
+    /simulated moveSession failure/,
+  );
+  assert.equal(fs.existsSync(rolledBackPath), false, 'failed moveSession rolls back new work area folder');
+  assert.equal(wt.workspaceFor(rolledBackPath), null, 'failed moveSession removes DB row');
+  assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${rolledBackBranch}`], { cwd: syncClone }).status, 1, 'failed moveSession deletes new branch');
+  assert.equal(fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8'), '# edited for split\n', 'original folder untouched on rollback');
+  assert.equal(fs.readFileSync(path.join(syncClone, 'draft', 'note.txt'), 'utf8'), 'untracked note\n');
+
+  // Guard: concurrent edit to an untracked file during split preserves the newer edit in the original folder
+  const splitRes = await wt.prepareSplitWorkspace({
+    cwd: syncClone, name: 'split-work', moveChanges: true, copySettings: false,
+    beforeCleanup: async () => {
+      // Simulate a concurrent edit to the untracked file right before original cleanup runs
+      write(path.join(syncClone, 'draft', 'note.txt'), 'edited concurrently\n');
+    },
+  });
   assert.equal(splitRes.movedChanges, true);
-  assert.equal(splitRes.movedFilesCount, 2);
-  assert.equal(git(syncClone, 'status', '--porcelain'), '', 'original folder is clean after changes moved');
-  assert.equal(fs.existsSync(path.join(syncClone, 'draft', 'note.txt')), false);
+  assert.ok(splitRes.movedFilesCount >= 5);
   assert.equal(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'README.md'), 'utf8'), '# edited for split\n');
+  assert.equal(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'staged-new.txt'), 'utf8'), 'staged content\n');
+  assert.ok(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'staged.bin')).equals(binBytes), 'binary staged file transferred intact');
+  assert.equal(fs.existsSync(path.join(splitRes.workspace.rawPath, 'to-delete.txt')), false, 'deleted file removed in new work area');
+  assert.equal(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'renamed.txt'), 'utf8'), 'rename me\n', 'renamed file transferred');
   assert.equal(fs.readFileSync(path.join(splitRes.workspace.rawPath, 'draft', 'note.txt'), 'utf8'), 'untracked note\n');
+  assert.equal(fs.readFileSync(path.join(syncClone, 'draft', 'note.txt'), 'utf8'), 'edited concurrently\n', 'concurrently edited untracked file is preserved in original folder');
+  assert.ok(splitRes.workspace.warnings.some((w) => w.includes('draft/note.txt')), 'user is warned about preserved concurrently edited file');
+  fs.rmSync(path.join(syncClone, 'draft'), { recursive: true, force: true });
+  assert.equal(git(syncClone, 'status', '--porcelain'), '', 'original folder tracked changes are cleanly reverted');
+
+  // Guard: concurrent edit to a tracked file during split skips `git reset --hard` and preserves the newer edit
+  write(path.join(syncClone, 'README.md'), '# tracked before split\n');
+  write(path.join(syncClone, 'clean-untracked.txt'), 'will be moved cleanly\n');
+  const splitTrackedRace = await wt.prepareSplitWorkspace({
+    cwd: syncClone, name: 'split-tracked-race', moveChanges: true, copySettings: false,
+    beforeCleanup: async () => {
+      write(path.join(syncClone, 'README.md'), '# tracked edited mid-split\n');
+    },
+  });
+  assert.equal(fs.readFileSync(path.join(splitTrackedRace.workspace.rawPath, 'README.md'), 'utf8'), '# tracked before split\n');
+  assert.equal(fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8'), '# tracked edited mid-split\n', 'concurrent tracked edit is NOT wiped by reset --hard');
+  assert.equal(fs.existsSync(path.join(syncClone, 'clean-untracked.txt')), false, 'unchanged untracked file is moved cleanly');
+  assert.equal(fs.readFileSync(path.join(splitTrackedRace.workspace.rawPath, 'clean-untracked.txt'), 'utf8'), 'will be moved cleanly\n');
+  assert.ok(splitTrackedRace.workspace.warnings.length >= 1, 'user is warned that tracked changes were kept in original folder');
+
   await assert.rejects(
     wt.prepareSplitWorkspace({ cwd: splitRes.workspace.rawPath, name: 'nested-split' }),
     { code: 'ALREADY_WORKSPACE' },
