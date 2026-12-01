@@ -28,6 +28,7 @@ import { spawnCli } from './platform.js';
 import { tr } from './i18n.js';
 import { CLAUDE_HOME } from './env.js';
 import { withMemory } from './memory.js';
+import { workspaceFor, isGone, sessionFolder, workspaceNote } from './worktrees.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS session_links (
   from_key TEXT NOT NULL, to_key TEXT NOT NULL, created INTEGER NOT NULL, note TEXT,
@@ -111,6 +112,9 @@ const fmtTool = (t) => `${t.name}${t.summary ? ` (${clip(oneLine(t.summary), 100
 /** Zero-token extracted record of the session, within `budget` chars. mode: 'handoff' | 'reference'. */
 export async function buildHandoffNote(s, msgs, { agentSummary = null, budget: noteBudget = NOTE_BUDGET, mode = 'handoff' } = {}) {
   const root = s.project || s.cwd;
+  // A work-area session (#137) is grouped under the original project, but its files and branch are in its own folder.
+  const area = workspaceFor(s.cwd);
+  const here = area && !isGone(area) ? area.path : root;
   const head = [];
   const users = msgs.filter((m) => m.role === 'user' && m.text);
   const lastUser = users.at(-1);
@@ -132,12 +136,13 @@ export async function buildHandoffNote(s, msgs, { agentSummary = null, budget: n
     head.push('It was paused — usually because that tool ran low on its usage limit. Continue the same work here.');
     head.push('');
     head.push(`- Project: ${projectName(root)} (\`${shortHome(s.cwd || root || '')}\`)`);
+    if (area) head.push(`- Work area: branch \`${area.branch}\` in \`${shortHome(area.path)}\` (a separate folder of this project — stay on this branch)`);
     head.push(`- Last activity: ${new Date(s.updated).toISOString()}`);
     head.push('');
     head.push('## Rules for you');
     head.push('- This note can be incomplete or slightly stale. The files on disk and `git diff` are the source of truth — check them before editing.');
     head.push('- Do not redo finished work. Keep the decisions and conventions recorded here unless the user says otherwise.');
-    const rules = ruleFiles(root);
+    const rules = ruleFiles(here);
     if (rules.length) head.push(`- Project rules live in ${rules.map((f) => `\`${f}\``).join(', ')} (some were written for a different agent — they still apply to you). Read them.`);
     head.push('- If the last task was cut off mid-way, finish or repair it first (files may be half-edited).');
     head.push('');
@@ -156,7 +161,7 @@ export async function buildHandoffNote(s, msgs, { agentSummary = null, budget: n
     for (const [p, a] of files.slice(-60)) head.push(`- ${a}: \`${shortHome(p)}\``);
     head.push('');
   }
-  const git = await gitInfo(root).catch(() => null);
+  const git = await gitInfo(here).catch(() => null);
   if (git) {
     head.push(`## Git (branch ${git.branch || '?'})`);
     if (git.changed.length) { head.push('Uncommitted changes:'); for (const c of git.changed.slice(0, 30)) head.push(`- \`${c}\``); }
@@ -290,7 +295,7 @@ export async function handoff({ fromTool, fromId, toTool, toSessionId, prompt, m
   if (fromTool === toTool && !toSessionId) throw new Error(tr('같은 도구로는 넘길 수 없어요'));
   const s = await findSession(fromTool, fromId);
   if (!s) throw new Error(tr('세션을 찾을 수 없어요'));
-  const cwd = s.cwd && fs.existsSync(s.cwd) ? s.cwd : s.project;
+  const cwd = sessionFolder(s); // throws for a removed work area instead of handing over into the original folder
   if (!cwd || !fs.existsSync(cwd)) throw new Error(tr('세션의 작업 폴더를 찾을 수 없어요'));
   const msgs = await readMessages(s);
   const summary = mode === 'summary' ? await agentSummary(s) : null;
@@ -304,8 +309,9 @@ export async function handoff({ fromTool, fromId, toTool, toSessionId, prompt, m
     : `You are continuing a session handed over from ${toolName(fromTool)} (it ran low on usage limits). First read \`${rel}\` in this folder — it has the goal, decisions, files touched, git state and where it stopped. Check the current state of the files. ${check}\n\nUser's request: ${ask}`;
   const fromKey = `${fromTool}:${fromId}`;
   const mem = await withMemory({ tool: toTool, sessionId: toSessionId || null, cwd, prompt: composed, excludeSessionKey: fromKey, includeClaudeMemory: false });
+  const wsNote = toSessionId ? '' : workspaceNote(cwd); // a new session in a work area learns which branch it owns
   const run = startRun({
-    tool: toTool, sessionId: toSessionId || null, cwd, prompt: composed, wirePrompt: mem.wirePrompt,
+    tool: toTool, sessionId: toSessionId || null, cwd, prompt: composed, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
     model, effort, perm, title: s.title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
   });
   const save = (id) => {

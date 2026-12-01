@@ -188,6 +188,14 @@ When an agent needs you to choose, you answer in the chat:
 
 Browse subfolders when starting a session or moving its working folder, and search projects by name or path. The default working folder is `workspace` under the **home of the account running Baton**, if that directory exists; otherwise it is the home folder. Baton does not create `workspace` automatically. Choose a different folder in **Settings → Working folders → Default working folder → Change** to use it for new sessions. On a phone, the browser still shows folders inside the home directory of the computer running Baton.
 
+**New work area (several AIs at once):** When you start a session in a Git project, choose **New work area** instead of **In this folder**. Baton makes a separate folder next to the project (`<project>-worktrees/<name>`) on its own branch (`baton/<name>`) and starts the AI there (a git worktree). Your folder stays as it is, so another AI changing the same project never mixes files with it, and each task becomes its own PR. If another AI is already working in the folder, Baton recommends a new work area.
+
+- **Start point:** the repository's default branch, freshly fetched when it has a remote, or the current branch. Uncommitted changes don't move over.
+- **Branch:** the new branch doesn't track the remote `main`. The AI is told to stay on it and to push it with `git push -u origin baton/<name>` the first time.
+- **Settings files:** git-ignored `.env` files aren't in the new folder. With **Copy settings files too** on, Baton copies them, except files git wouldn't ignore in the new folder (they could be committed). List other files in a `.worktreeinclude` file (one path per line). `node_modules` is never copied; the AI asks before installing.
+- **One place:** a work area's sessions, shared memory and dev servers appear under the original project, labelled with the branch. The AI is told not to reuse another work area's dev server, since it runs another branch's code.
+- **Removing:** after a work area's folder is deleted, its chats are read-only. Baton never continues them in the original folder, and scheduled messages for them are not sent.
+
 ## Look and feel
 
 Wide screens get a studio layout with a sidebar; phones keep the compact one. Pick a color palette (Default, Forest, Nord, Dracula, Tokyo Night, Monokai, Rosé Pine) and light / dark / system brightness in **Settings → Appearance & language**.
