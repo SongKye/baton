@@ -34,7 +34,7 @@ import { prettyCmd } from './servers.js';
 import { allLimits } from './limits.js';
 import { TOOLS, TOOL_IDS, binFor } from './tools.js';
 import { HOME, ROOT, clip, oneLine, shortHome, cleanPrompt } from './util.js';
-import { workspaceFor, isGone, groupOf, hasWorkspaces } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, hasWorkspaces, sameDir } from './worktrees.js';
 import { tr, lang } from './i18n.js';
 
 // ---------- schema ----------
@@ -1074,7 +1074,7 @@ export function projectServersFrom(ports, project, ownRoot = project) {
     if (seen.has(p.port)) continue;
     seen.add(p.port);
     const who = p.agent ? `started by ${toolLabel(p.agent.tool)} session "${clip(p.agent.title || '', 40)}"` : (prettyCmd(p.cmd) || p.name || 'running');
-    const mine = path.resolve(p.project) === path.resolve(ownRoot);
+    const mine = sameDir(p.project, ownRoot);
     const elsewhere = mine ? null : (workspaceFor(p.project)?.branch || 'original folder');
     out.push({ port: p.port, url: `http://localhost:${p.port}`, phoneUrl: p.phoneUrl || null, who, elsewhere });
   }

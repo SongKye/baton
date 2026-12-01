@@ -44,7 +44,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
-import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, sessionFolder, inspectFolder, createWorkspace, workspaceNote } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, sessionFolder, inspectFolder, createWorkspace, workspaceNote, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -83,8 +83,10 @@ function sessionView(s) {
 }
 function matches(s, q, projectNames) {
   if (!q) return true;
-  // Also match what the UI shows: the project's display name and ~-shortened paths
-  const extra = projectNames ? `\n${projectNames.get(s.project) || ''}\n${shortHome(s.cwd || '')}\n${s.project ? shortHome(s.project) : ''}` : '';
+  // Also match what the UI shows: the project's display name, work-area name/branch, and ~-shortened paths
+  const ws = workspaceView(s.cwd);
+  const extra = (projectNames ? `\n${projectNames.get(s.project) || ''}\n${shortHome(s.cwd || '')}\n${s.project ? shortHome(s.project) : ''}` : '')
+    + (ws ? `\n${ws.name || ''}\n${ws.branch || ''}` : '');
   const hay = `${s.title}\n${s.firstPrompt}\n${s.lastPrompt}\n${s.lastReply}\n${s.cwd}${extra}`.toLowerCase();
   return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
 }
@@ -342,20 +344,26 @@ route('POST', '/api/sessions/:tool/:id/memory', async (req, url, { tool, id }) =
 // Images from the composer: claude/codex take them as files/blocks from Baton's data dir;
 // agy can only read files inside its workspace, so those go to <cwd>/.baton-uploads (git-ignored).
 const IMG_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
-async function saveImages(tool, cwd, list) {
+function decodeImages(list) {
   if (!Array.isArray(list) || !list.length) return [];
   if (list.length > 8) throw new Error(tr('이미지는 한 번에 8장까지 보낼 수 있어요'));
-  const dir = tool === 'agy' ? path.join(cwd, '.baton-uploads') : path.join(ROOT, 'data', 'uploads', new Date().toISOString().slice(0, 10));
-  await fsp.mkdir(dir, { recursive: true });
-  if (tool === 'agy') await fsp.writeFile(path.join(dir, '.gitignore'), '*\n').catch(() => {});
-  const out = [];
-  for (const im of list) {
+  return list.map((im) => {
     const ext = IMG_EXT[im?.mime];
     if (!ext || typeof im.data !== 'string') throw new Error(tr('지원하지 않는 이미지 형식이에요'));
     const buf = Buffer.from(im.data, 'base64');
     if (buf.length > 12e6) throw new Error(tr('이미지가 너무 커요'));
-    const file = path.join(dir, `img-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}.${ext}`);
-    await fsp.writeFile(file, buf);
+    return { ext, mime: im.mime, buf };
+  });
+}
+async function saveImages(tool, cwd, decoded) {
+  if (!decoded.length) return [];
+  const dir = tool === 'agy' ? path.join(cwd, '.baton-uploads') : path.join(ROOT, 'data', 'uploads', new Date().toISOString().slice(0, 10));
+  await fsp.mkdir(dir, { recursive: true });
+  if (tool === 'agy') await fsp.writeFile(path.join(dir, '.gitignore'), '*\n').catch(() => {});
+  const out = [];
+  for (const im of decoded) {
+    const file = path.join(dir, `img-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}.${im.ext}`);
+    await fsp.writeFile(file, im.buf);
     out.push({ path: file, mime: im.mime });
   }
   return out;
@@ -363,7 +371,8 @@ async function saveImages(tool, cwd, list) {
 
 route('POST', '/api/run', async (req) => {
   const b = await body(req);
-  let cwd = null, title = null, created = null;
+  let cwd = null, title = null, created = null, decodedImages = [];
+  try { decodedImages = decodeImages(b.images); } catch (e) { return [400, { error: e.message }]; }
   if (b.sessionId) {
     const s = await findSession(b.tool, b.sessionId);
     if (!s) return [404, { error: tr('세션을 찾을 수 없어요') }];
@@ -378,6 +387,10 @@ route('POST', '/api/run', async (req) => {
       await fsp.mkdir(cwd, { recursive: true });
     }
     if (b.workspace && typeof b.workspace === 'object') {
+      // Validate tool/prompt before creating a git worktree so invalid requests never leave empty work areas behind.
+      if (!TOOL_IDS.includes(b.tool)) return [400, { error: 'unknown tool' }];
+      if (!String(b.prompt || '').trim()) return [400, { error: 'empty prompt' }];
+      if (!binFor(b.tool)) return [400, { error: tr('{name}가 설치되어 있지 않아요. 설정 → 시작하기에서 설치할 수 있어요', { name: b.tool }) }];
       // New work area (#137): its own folder and branch. If that fails, stop — never start in the original folder.
       try {
         created = await createWorkspace({
@@ -390,7 +403,7 @@ route('POST', '/api/run', async (req) => {
     title = clip(b.prompt, 60);
   }
   let images = [];
-  try { images = await saveImages(b.tool, cwd, b.images); } catch (e) { return [400, { error: e.message }]; }
+  try { images = await saveImages(b.tool, cwd, decodedImages); } catch (e) { return [400, { error: e.message }]; }
   try {
     const prompt0 = String(b.prompt || '');
     const sessionKey = b.sessionId ? `${b.tool}:${b.sessionId}` : null;
@@ -416,7 +429,7 @@ route('POST', '/api/run', async (req) => {
       const listener = (ev) => { if (ev.t === 'session') { mem.markSeen(ev.id); run.listeners.delete(listener); } };
       run.listeners.add(listener);
     }
-    const workspace = created ? { name: created.name, branch: created.branch, path: created.path, base: created.base, copied: created.copied, warnings: created.warnings } : undefined;
+    const workspace = created ? { name: created.name, branch: created.branch, path: created.path, repo: created.repo, project: shortHome(created.repo), base: created.base, copied: created.copied, warnings: created.warnings } : undefined;
     return { run: publicRun(run), workspace };
   } catch (e) {
     return [e.code === 'BUSY' ? 409 : 400, { error: e.message, runId: e.runId }];
@@ -428,7 +441,7 @@ route('GET', '/api/workspaces/inspect', async (req, url) => {
   let cwd;
   try { cwd = resolveCwd(url.searchParams.get('cwd') || defaultCwd()); } catch { return { git: false }; }
   const w = workspaceFor(cwd);
-  if (w && isGone(w)) return { git: false, gone: true };
+  if (w && isGone(w)) return { git: false, gone: true, branch: w.branch, project: shortHome(w.repo) };
   if (!fs.existsSync(cwd)) return { git: false };
   const live = (await decoratedSessions()).filter((s) => s.live);
   try { return await inspectFolder(cwd, { liveSessions: live }); } catch { return { git: false }; }
@@ -587,18 +600,19 @@ route('GET', '/api/dirs', async (req, url) => {
   // Work areas (#137) are listed under their project by branch; their folders (and the <project>-worktrees folder
   // holding them) are not scanned as unrelated folders.
   const areas = allWorkspaces();
-  const containers = new Set(areas.map((w) => path.dirname(w.path)));
+  const containers = [...new Set(areas.map((w) => path.dirname(w.path)))];
+  let projCount = 0;
   for (const p of projects.sort((a, b) => b.lastActivity - a.lastActivity)) {
     const own = workspacesOf(p.id).filter((w) => !isGone(w));
     const hit = (w) => !q || w.path.toLowerCase().includes(q) || w.branch.toLowerCase().includes(q) || String(w.name || '').toLowerCase().includes(q);
     if (q && !p.id.toLowerCase().includes(q) && !p.name.toLowerCase().includes(q) && !own.some(hit)) continue;
-    seen.add(p.id);
+    seen.add(realDir(p.id));
     out.push({ path: shortHome(p.id), name: p.name, known: true, lastActivity: p.lastActivity });
     for (const w of own.filter(hit).slice(0, 8)) {
-      seen.add(w.path);
+      seen.add(realDir(w.path));
       out.push({ path: shortHome(w.path), name: `${p.name} · ${w.branch}`, known: true, workspace: { branch: w.branch, name: w.name || w.branch } });
     }
-    if (out.length >= 30) break;
+    if (++projCount >= 30 || out.length >= 50) break;
   }
   for (const rootRaw of new Set([defaultCwd(), ...store.getSettings().workspaceRoots])) {
     let root;
@@ -611,8 +625,9 @@ route('GET', '/api/dirs', async (req, url) => {
         if (out.length >= 60) break;
         if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
         const full = path.join(dir, e.name);
-        if (containers.has(full) || areas.some((w) => isInside(full, w.path))) continue;
-        if (!seen.has(full) && (!q || full.toLowerCase().includes(q))) { seen.add(full); out.push({ path: shortHome(full), name: e.name, known: false }); }
+        const realFull = realDir(full);
+        if (containers.some((c) => sameDir(realFull, c)) || areas.some((w) => isInside(realFull, w.path))) continue;
+        if (!seen.has(realFull) && (!q || full.toLowerCase().includes(q))) { seen.add(realFull); out.push({ path: shortHome(full), name: e.name, known: false }); }
         await walk(full, depth + 1);
       }
     };

@@ -71,8 +71,9 @@ try {
   write(path.join(appDir, 'local.txt'), 'not pushed\n');
   git(appDir, 'add', '.'); git(appDir, 'commit', '-qm', 'local only');
   const localTip = git(appDir, 'rev-parse', 'HEAD');
-  // ignored settings: .env is ignored by the committed .gitignore, .env.local only by an uncommitted line
+  // ignored settings: .env and nested non-ASCII path are ignored by committed .gitignore; .env.local only by uncommitted line
   write(path.join(appDir, '.env'), 'TOKEN=secret\n');
+  write(path.join(appDir, 'apps', '한글 폴더', '.env'), 'KO=1\n');
   write(path.join(appDir, '.env.local'), 'LOCAL=1\n');
   write(path.join(appDir, 'node_modules', 'x', 'index.js'), '1\n');
   fs.appendFileSync(path.join(appDir, '.gitignore'), '.env.local\n');
@@ -86,11 +87,18 @@ try {
   assert.equal(info.base.label, 'origin/main', 'default branch comes from origin/HEAD');
   assert.equal(info.base.remote, true);
   assert.equal(info.current.branch, 'main');
-  assert.deepEqual([...info.settings].sort(), ['.env', '.env.local'], 'ignored .env files are offered, node_modules is not');
+  assert.deepEqual([...info.settings].sort(), ['.env', '.env.local', 'apps/한글 폴더/.env'], 'ignored .env files (incl. non-ASCII paths) are offered, node_modules is not');
   assert.equal(info.workspace, null);
   assert.ok(!fs.existsSync(path.join(ws, 'app-worktrees')), 'inspect creates nothing');
   const busy = await wt.inspectFolder(path.join(appDir, 'web'), { liveSessions: [{ live: true, cwd: appDir, tool: 'codex', id: 'x', title: 'busy' }, { live: false, cwd: appDir, tool: 'claude', id: 'y' }] });
   assert.deepEqual(busy.busy.map((b) => b.tool), ['codex'], 'live sessions in the same checkout are reported');
+  // Symlinked checkout path (mirrors macOS /var -> /private/var and symlinked ~/workspace)
+  const wsLink = path.join(HOME, 'ws-link');
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(ws, wsLink);
+    const busyLink = await wt.inspectFolder(path.join(appDir, 'web'), { liveSessions: [{ live: true, cwd: path.join(wsLink, 'app'), tool: 'codex', id: 'x2', title: 'busy' }] });
+    assert.deepEqual(busyLink.busy.map((b) => b.tool), ['codex'], 'live sessions reported across symlinked paths');
+  }
 
   // 2. create from the default branch: fetched first, no upstream, next to the project, settings copied
   const a = await wt.createWorkspace({ cwd: appDir, name: 'Fix login bug!', prompt: '로그인 버그 고쳐줘' });
@@ -104,8 +112,9 @@ try {
   assert.equal(git(A, 'branch', '--show-current'), 'baton/fix-login-bug');
   assert.throws(() => git(A, 'rev-parse', '--abbrev-ref', '@{u}'), 'no upstream: a plain push can never land on main');
   assert.equal(spawnSync('git', ['config', '--get', 'branch.baton/fix-login-bug.merge'], { cwd: A }).status, 1);
-  assert.deepEqual(a.copied, ['.env'], '.env copied');
+  assert.deepEqual([...a.copied].sort(), ['.env', 'apps/한글 폴더/.env'], '.env and non-ASCII .env copied');
   assert.equal(fs.readFileSync(path.join(A, '.env'), 'utf8'), 'TOKEN=secret\n');
+  assert.equal(fs.readFileSync(path.join(A, 'apps', '한글 폴더', '.env'), 'utf8'), 'KO=1\n');
   assert.ok(!fs.existsSync(path.join(A, '.env.local')), '.env.local is not ignored at the start point, so it is not copied');
   assert.ok(a.warnings.some((w) => w.includes('.env.local')), 'and the user is told why');
   assert.ok(!fs.existsSync(path.join(A, 'node_modules')), 'node_modules is never copied');
@@ -206,11 +215,19 @@ try {
   assert.equal(git(A, 'status', '--porcelain'), '', '.baton/ in the work area is ignored by git');
 
   // 8. a removed work area: readable, never continued in the original folder
+  if (process.platform !== 'win32') {
+    const linkedA = path.join(wsLink, 'app-worktrees', 'fix-login-bug');
+    assert.equal(wt.workspaceFor(linkedA)?.branch, 'baton/fix-login-bug', 'workspaceFor resolves symlinked paths');
+  }
   git(appDir, 'worktree', 'remove', '--force', A);
   assert.ok(wt.isGone(wt.workspaceFor(A)));
   assert.equal(wt.projectOf(A), APP, 'its sessions stay under the project');
   assert.equal(wt.workspaceView(A).gone, true);
   assert.throws(() => wt.assertWorkspaceUsable(A), (err) => err.code === 'WORKSPACE_GONE');
+  if (process.platform !== 'win32') {
+    const linkedA = path.join(wsLink, 'app-worktrees', 'fix-login-bug');
+    assert.throws(() => wt.assertWorkspaceUsable(linkedA), (err) => err.code === 'WORKSPACE_GONE', 'removed-area guard works through symlinks');
+  }
   assert.throws(() => wt.sessionFolder({ cwd: A, project: APP }), (err) => err.code === 'WORKSPACE_GONE', 'no fallback to the original project');
   assert.equal(wt.sessionFolder({ cwd: path.join(APP, 'missing'), project: APP }), APP, 'ordinary sessions keep the old fallback');
   const B = a2.rawPath;
@@ -219,11 +236,13 @@ try {
   const inArea = await wt.inspectFolder(path.join(ws, 'app-worktrees', 'race'));
   assert.equal(inArea.workspace?.branch, 'baton/race', 'inspecting a work area says so');
   assert.equal(inArea.project, wt.workspaceView(path.join(real(ws), 'app-worktrees', 'race')).repo.replace(HOME, '~'), 'and points at the original project');
+  assert.ok(inArea.settings.includes('.env'), 'settings discovery inside a work area checks the original project');
   const again = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', copySettings: false });
   assert.equal(again.branch, 'baton/fix-login-bug-3', 'a removed work area name is not reused');
 
   console.log('PASS: work areas — default-branch start without upstream, names, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, removed-area guard');
 } finally {
+  try { fs.unlinkSync(path.join(HOME, 'ws-link')); } catch { /* absent or windows */ }
   fs.rmSync(ws, { recursive: true, force: true });
   fs.rmSync(path.dirname(remote), { recursive: true, force: true });
   fs.rmSync(other, { recursive: true, force: true });

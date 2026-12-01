@@ -1605,5 +1605,12 @@
  "Git 저장소가 아니라서 새 작업 공간을 만들 수 없어요": "This isn't a Git repository, so a new work area can't be made",
  "최신 {ref} 상태를 받아오지 못해 마지막으로 받아 둔 상태에서 시작했어요": "Couldn't fetch the latest {ref}; started from the last fetched state",
  "시작할 커밋이 없어 작업 공간을 만들 수 없어요. 첫 커밋을 먼저 해주세요": "There's no commit to start from yet. Make a first commit, then try again",
- "작업 공간을 만들지 못했어요: {msg}": "Couldn't create the work area: {msg}"
+ "작업 공간을 만들지 못했어요: {msg}": "Couldn't create the work area: {msg}",
+ "원래 프로젝트에서 원하는 CLI로 새 작업을 시작해요": "Start a new task in the original project with any CLI",
+ "다른 작업 공간의 개발 서버 (재사용 금지)": "Dev servers of other work areas (do not reuse)",
+ "이 작업 공간({branch})은 정리돼서 새 대화를 열 수 없어요.": "This work area ({branch}) was removed, so a new chat can't start here.",
+ "원래 프로젝트로": "Use original project",
+ "새 작업 공간으로": "Use new work area",
+ "{name} 외 {n}개": "{name} and {n} more",
+ "브랜치는 영문 자동 이름으로 만들고, 화면에는 입력한 이름이 보여요": "The branch gets an automatic ASCII name; your name is shown in Baton"
 }

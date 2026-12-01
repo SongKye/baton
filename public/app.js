@@ -345,13 +345,13 @@ function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
         if (!current) return;
         let known = suggestions.filter((x) => !q || `${x.label} ${x.value}`.toLowerCase().includes(q));
         {
-          try { const r = await api('/api/dirs?q=' + encodeURIComponent(q)); known = [...known, ...r.items.filter((x) => !known.some((k) => k.value === x.path)).map((x) => ({ value: x.path, label: x.name, desc: x.path }))]; }
+          try { const r = await api('/api/dirs?q=' + encodeURIComponent(q)); known = [...known, ...r.items.filter((x) => !known.some((k) => k.value === x.path)).map((x) => ({ value: x.path, label: x.name, desc: x.path, workspace: x.workspace || null }))]; }
           catch { /* Browsing the current directory remains available. */ }
         }
         if (id !== serial) return;
         const folders = current.items.filter((x) => ($('[data-hidden]', el).checked || !x.hidden) && (!q || x.name.toLowerCase().includes(q)));
         const rows = [...folders.map((x) => ({ value: x.path, label: x.name, desc: x.path })), ...known.filter((x) => !folders.some((f) => f.path === x.value))];
-        list.innerHTML = rows.map((x, i) => `<button class="opt-row" data-folder="${i}"><span class="oi">${glyph('folder')}</span><div class="l"><b>${esc(x.label)}</b><span>${esc(x.desc || x.value)}</span></div><span>›</span></button>`).join('') || `<p class="small muted">${t('일치하는 폴더가 없어요')}</p>`;
+        list.innerHTML = rows.map((x, i) => `<button class="opt-row" data-folder="${i}"><span class="oi">${glyph(x.workspace ? 'branch' : 'folder')}</span><div class="l"><b>${esc(x.label)}</b><span>${esc(x.desc || x.value)}</span></div><span>›</span></button>`).join('') || `<p class="small muted">${t('일치하는 폴더가 없어요')}</p>`;
         $$('[data-folder]', el).forEach((b) => b.onclick = () => open(rows[+b.dataset.folder].value));
       };
       const open = async (path) => {
@@ -1485,20 +1485,28 @@ async function askAiAboutDiff(ctx, text, closeSheet) {
     if (pCwd && projPath) return pCwd === projPath || pCwd.startsWith(`${projPath}/`);
     return false;
   };
-  const panes = (WS?.isMounted?.() ? WS.listPanes() : []).filter(sameProjectPane);
+  const projSessions = ctx.sessions || [];
+  const goneKeys = new Set(projSessions.filter((s) => s.workspace?.gone).map((s) => `${s.tool}:${s.id}`));
+  const wsByKey = new Map(projSessions.filter((s) => s.workspace).map((s) => [`${s.tool}:${s.id}`, s.workspace]));
+  const panes = (WS?.isMounted?.() ? WS.listPanes() : []).filter((p) => sameProjectPane(p) && !(p.kind === 'chat' && goneKeys.has(`${p.tool}:${p.id}`)));
   const open = new Set(panes.filter((p) => p.kind === 'chat').map((p) => `${p.tool}:${p.id}`));
-  const options = panes.map((p) => ({
-    value: { pane: p.uid },
-    icon: WS_ICON.split,
-    label: p.title || (p.kind === 'new' ? t('새 세션') : TOOL[p.tool]?.name || p.tool),
-    desc: `${p.active ? t('지금 보고 있는 창') : t('열려 있는 창')} · ${t('입력창에 바로 넣어요')}`,
-  }));
-  const human = (ctx.sessions || []).filter((s) => !s.automated && TOOL[s.tool]);
-  human.filter((s) => !open.has(`${s.tool}:${s.id}`)).slice(0, 4).forEach((s) => options.push({
+  const options = panes.map((p) => {
+    const ws = p.kind === 'chat' ? wsByKey.get(`${p.tool}:${p.id}`) : null;
+    return {
+      value: { pane: p.uid },
+      icon: WS_ICON.split,
+      label: p.title || (p.kind === 'new' ? t('새 세션') : TOOL[p.tool]?.name || p.tool),
+      desc: `${p.active ? t('지금 보고 있는 창') : t('열려 있는 창')}${ws ? ` · ${ws.branch}` : ''} · ${t('입력창에 바로 넣어요')}`,
+    };
+  });
+  // Git tab diffs belong to the original folder: skip removed work areas and list original-folder chats before work-area ones.
+  const human = projSessions.filter((s) => !s.automated && !s.workspace?.gone && TOOL[s.tool]);
+  const ordered = [...human.filter((s) => !s.workspace), ...human.filter((s) => s.workspace)];
+  ordered.filter((s) => !open.has(`${s.tool}:${s.id}`)).slice(0, 4).forEach((s) => options.push({
     value: { tool: s.tool, id: s.id },
-    icon: glyph('thought'),
+    icon: glyph(s.workspace ? 'branch' : 'thought'),
     label: s.title || TOOL[s.tool].name,
-    desc: `${s === human[0] ? `${t('가장 최근 대화')} · ` : ''}${TOOL[s.tool].name} · ${ago(s.updated)}`,
+    desc: `${s === ordered[0] && !s.workspace ? `${t('가장 최근 대화')} · ` : ''}${TOOL[s.tool].name}${s.workspace ? ` · ${s.workspace.branch}` : ''} · ${ago(s.updated)}`,
   }));
   options.push({ value: { fresh: true }, icon: glyph('plus'), label: t('새 대화에서 요청'), desc: shortPath(cwd) });
   const target = await pick(t('어느 대화에 보낼까요?'), options);
@@ -2246,14 +2254,15 @@ async function sessionMenuFromHref(href) {
 }
 async function sessionMenu(s, after, { onTrashed } = {}) {
   const canSaveMem = Boolean(s.project && G.state?.settings?.sharedMemory !== false);
+  const gone = Boolean(s.workspace?.gone);
   const act = await pick(s.title, [
     ...(canSaveMem ? [{ value: 'saveMemory', icon: glyph('brain'), label: t('공유 메모리에 저장'), desc: t('지금까지의 대화를 AI가 정리해 프로젝트 공유 메모리에 반영해요') }] : []),
     { value: 'notify', icon: glyph(s.notify < 0 ? 'bell' : 'bellOff'), label: s.notify < 0 ? t('이 세션 알림 다시 켜기') : t('이 세션 알림 끄기'), desc: s.notify < 0 ? t('응답이 끝날 때마다 다시 알려줘요') : t('응답이 끝나도 폰·PC로 알리지 않아요 (알림함에는 남아요)') },
-    { value: 'schedule', icon: glyph('clock'), label: t('메시지 예약'), desc: t('한도가 풀리면 바로, 또는 정한 시각에 이 세션으로 보내요') },
-    { value: 'newhere', icon: glyph('plus'), label: t('이 프로젝트에서 새 세션'), desc: t('같은 폴더에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)') },
+    ...(!gone ? [{ value: 'schedule', icon: glyph('clock'), label: t('메시지 예약'), desc: t('한도가 풀리면 바로, 또는 정한 시각에 이 세션으로 보내요') }] : []),
+    { value: 'newhere', icon: glyph('plus'), label: t('이 프로젝트에서 새 세션'), desc: gone ? t('원래 프로젝트에서 원하는 CLI로 새 작업을 시작해요') : t('같은 폴더에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)') },
     { value: 'mcp', icon: glyph('plug'), label: t('MCP 서버 보기'), desc: t('이 세션이 불러오는 MCP와 실제로 호출한 도구') },
     { value: 'move', icon: glyph('folder'), label: t('작업 폴더 옮기기'), desc: s.moved ? t('지금: {p}', { p: s.cwd }) : t('실제 작업하는 프로젝트 폴더로 이 세션을 옮겨요') },
-    { value: 'handoff', icon: glyph('shuffle'), label: t('다른 CLI로 이어가기'), desc: t('토큰이 부족할 때 다른 도구가 이 세션을 이어받아요') },
+    ...(!gone ? [{ value: 'handoff', icon: glyph('shuffle'), label: t('다른 CLI로 이어가기'), desc: t('토큰이 부족할 때 다른 도구가 이 세션을 이어받아요') }] : []),
     { value: 'pin', icon: glyph('pin'), label: s.pinned ? t('고정 해제') : t('고정') },
     { value: 'rename', icon: glyph('edit'), label: t('이름 바꾸기') },
     { value: 'project', icon: glyph('folder'), label: t('프로젝트 보기'), desc: shortPath(s.project || s.cwd) },
@@ -3056,14 +3065,17 @@ function mountChatPane(root, opts = {}) {
   const renderAlerts = () => {
     if (destroyed || !session || !alertsEl.isConnected) return;
     const stick = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+    const gone = Boolean(session.workspace?.gone);
+    const compEl = $('.composer', root);
+    if (compEl) compEl.hidden = gone;
     const parts = [];
     // Its work area (#137) was removed: readable, but Baton won't continue it in the original folder.
-    if (session.workspace?.gone) parts.push(`<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 대화의 작업 공간({branch})은 정리됐어요. 기록은 볼 수 있지만 이어서 보낼 수는 없어요.', { branch: esc(session.workspace.branch) })}</span><button type="button" class="btn sm" data-ws-gone-new>${t('새 세션')}</button></div>`);
-    if (session.terminal) parts.push(session.background
+    if (gone) parts.push(`<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 대화의 작업 공간({branch})은 정리됐어요. 기록은 볼 수 있지만 이어서 보낼 수는 없어요.', { branch: esc(session.workspace.branch) })}</span><button type="button" class="btn sm" data-ws-gone-new>${t('새 세션')}</button></div>`);
+    if (!gone && session.terminal) parts.push(session.background
       ? `<div class="banner warn">${t('⏳ 다른 도구가 백그라운드에서 이 세션을 실행 중이에요. 진행 상황은 여기서 볼 수 있고, 끝난 뒤에 보내면 이어서 작업할 수 있어요.')}</div>`
       : `<div class="banner warn">${t('⚠️ 이 세션은 PC 터미널에서도 열려 있어요. 여기서 보내면 기록이 갈라질 수 있으니 PC 쪽이 쉬고 있을 때 보내세요.')}</div>`);
-    if (!busy && outcome) parts.push(outcomeCard(session, outcome, lim));
-    if (!busy && outcome?.kind !== 'limited') parts.push(limitWarn(session, lim));
+    if (!gone && !busy && outcome) parts.push(outcomeCard(session, outcome, lim));
+    if (!gone && !busy && outcome?.kind !== 'limited') parts.push(limitWarn(session, lim));
     alertsEl.innerHTML = parts.join('');
     $$('[data-handoff]', alertsEl).forEach((b) => (b.onclick = () => handoffSheet(session, links, outcome?.kind === 'limited' ? { reason: t('한도에 걸렸어요. 어디서 이어갈까요?') } : {})));
     $$('[data-newhere], [data-ws-gone-new]', alertsEl).forEach((b) => (b.onclick = () => newSessionHere(session)));
@@ -3108,7 +3120,8 @@ function mountChatPane(root, opts = {}) {
     if (!d.messages.length) msgsEl.insertAdjacentHTML('beforeend', `<div class="empty">${t('표시할 대화가 없어요')}</div>`);
     const lastMsg = d.messages[d.messages.length - 1];
     const lastAi = [...$$('.msg-ai', msgsEl)].pop();
-    const hasPendingAsk = !busy && !live && Boolean(d.pendingAsk?.questions?.length);
+    const gone = Boolean(session.workspace?.gone);
+    const hasPendingAsk = !gone && !busy && !live && Boolean(d.pendingAsk?.questions?.length);
     if (hasPendingAsk) {
       const card = pendingAskCard(
         d.pendingAsk,
@@ -3129,7 +3142,7 @@ function mountChatPane(root, opts = {}) {
       if (lastAi) lastAi.after(card);
       else $('[data-ref="schedbanners"]', msgsEl)?.before(card);
     }
-    const asked = !busy && !live && !hasPendingAsk && lastMsg?.role === 'assistant';
+    const asked = !gone && !busy && !live && !hasPendingAsk && lastMsg?.role === 'assistant';
     const strictTextAsk = Boolean(d.askMcpStrict);
     const mq = asked ? parseQuestions(lastMsg.text, { strict: strictTextAsk }) : null;
     const ch = asked && !mq ? parseChoices(lastMsg.text, { strict: strictTextAsk }) : null;
@@ -3306,6 +3319,7 @@ const MEM_SECTION_TITLES = [
   [/^Decisions/, () => t('결정·주의점')],
   [/^Current state/, () => t('진행 중인 작업')],
   [/^Recent activity/, () => t('다른 세션의 최근 활동')],
+  [/^Dev servers of other work areas/, () => t('다른 작업 공간의 개발 서버 (재사용 금지)')],
   [/^Dev servers/, () => t('실행 중인 개발 서버')],
   [/^Claude Code auto-memory/, () => t('Claude Code 자동 메모리')],
   [/^New \/ updated/, () => t('새로 바뀐 기억')],
@@ -3635,11 +3649,19 @@ function mountNewChatPane(root, opts = {}) {
   };
   // Separate work area (#137): offered only for a git project. "This folder" stays the default; when another AI
   // is already working in this folder, a new work area is recommended instead.
-  const area = { mode: 'here', name: '', base: 'default', copy: true, info: null, for: null, seq: 0 };
+  const area = { mode: 'here', name: '', base: 'default', copy: true, info: null, for: null, seq: 0, creating: false };
+  const setCreating = (on) => {
+    area.creating = on;
+    const bar = $('.newbar', root);
+    if (!bar) return;
+    $$('button, input, select', bar).forEach((el) => { el.disabled = on; });
+    const busyEl = $('[data-ref="nwsbusy"]', bar);
+    if (busyEl) busyEl.hidden = !on;
+  };
   const loadArea = async () => {
     if (area.for === cwd) { renderArea(); return; }
     const my = ++area.seq;
-    area.for = cwd; area.info = null; area.mode = 'here';
+    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = '';
     renderArea();
     let info = null;
     try { info = await api(`/api/workspaces/inspect?cwd=${encodeURIComponent(cwd)}`); } catch { /* not a git folder / offline */ }
@@ -3651,52 +3673,91 @@ function mountNewChatPane(root, opts = {}) {
     const box = $('[data-ref="nws"]', root);
     if (!box) return;
     const info = area.info;
+    if (info?.gone) {
+      box.hidden = false;
+      box.innerHTML = `<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 작업 공간({branch})은 정리돼서 새 대화를 열 수 없어요.', { branch: esc(info.branch || '') })}</span>${info.project ? `<button type="button" class="btn sm" data-ws-orig>${t('원래 프로젝트로')}</button>` : ''}</div>`;
+      const origBtn = $('[data-ws-orig]', box);
+      if (origBtn && info.project) origBtn.onclick = () => { if (area.creating) return; cwd = info.project; store.set('newcwd', cwd); keepDraft(); render2(); };
+      return;
+    }
     if (!info?.git || !info.eligible) { box.hidden = true; box.innerHTML = ''; return; }
     box.hidden = false;
     const isNew = area.mode === 'new';
-    const busy = (info.busy || [])[0];
+    const busyList = info.busy || [];
+    const firstBusy = busyList[0];
+    const firstName = firstBusy ? (TOOL[firstBusy.tool]?.name || firstBusy.tool) : '';
+    const busyWho = busyList.length > 1 ? t('{name} 외 {n}개', { name: firstName, n: busyList.length - 1 }) : firstName;
     const cur = info.current?.branch || '';
     const baseName = info.base?.label || cur;
     const defLabel = info.base?.remote ? t('{base} 최신 상태에서 시작', { base: baseName }) : t('{base}에서 시작', { base: baseName });
     const canCurrent = cur && cur !== baseName && !baseName.endsWith(`/${cur}`);
+    if (!canCurrent && area.base === 'current') area.base = 'default';
     const baseCtl = canCurrent
       ? `<select data-ref="nwsbase" aria-label="${t('시작 기준')}"><option value="default"${area.base === 'default' ? ' selected' : ''}>${esc(defLabel)}</option><option value="current"${area.base === 'current' ? ' selected' : ''}>${esc(t('지금 브랜치({branch})에서 시작', { branch: cur }))}</option></select>`
       : `<span>${esc(defLabel)}</span>`;
     let hint = '';
-    if (!isNew && busy) hint = `<div class="wshint warn">${glyph('alert', 'inl')}${t('이 폴더에서 {name}가 작업 중이에요. 파일이 섞이지 않게 새 작업 공간을 추천해요', { name: TOOL[busy.tool]?.name || busy.tool })}</div>`;
-    else if (!isNew && info.workspace) hint = `<div class="wshint">${glyph('branch', 'inl')}${t('작업 공간 {branch}에서 이어서 작업해요', { branch: esc(info.workspace.branch) })}</div>`;
+    if (!isNew && firstBusy) {
+      hint = `<div class="wshint warn wshint-row"><span>${glyph('alert', 'inl')}${t('이 폴더에서 {name}가 작업 중이에요. 파일이 섞이지 않게 새 작업 공간을 추천해요', { name: busyWho })}</span><button type="button" class="btn sm" data-ws-switch>${t('새 작업 공간으로')}</button></div>`;
+    } else if (!isNew && info.workspace) {
+      hint = `<div class="wshint">${glyph('branch', 'inl')}${t('작업 공간 {branch}에서 이어서 작업해요', { branch: esc(info.workspace.branch) })}</div>`;
+    }
     box.innerHTML = `<div class="seg" data-ref="nwsmode">
         <button type="button" class="${isNew ? '' : 'on'}" data-m="here">${glyph('folder')}${t('이 폴더에서')}</button>
         <button type="button" class="${isNew ? 'on' : ''}" data-m="new">${glyph('branch')}${t('새 작업 공간')}</button>
       </div>${hint}${isNew ? `<div class="wsnew">
         <input type="text" data-ref="nwsname" maxlength="60" autocomplete="off" placeholder="${t('작업 이름 (예: login-bug)')}" value="${esc(area.name)}">
         <div class="wsline"><span class="wsbr">${glyph('branch', 'inl')}<code data-ref="nwsslug"></code></span>${baseCtl}</div>
+        <div class="wshint" data-ref="nwslugnote" hidden>${t('브랜치는 영문 자동 이름으로 만들고, 화면에는 입력한 이름이 보여요')}</div>
         ${info.settings?.length ? `<label class="ck"><input type="checkbox" data-ref="nwscopy"${area.copy ? ' checked' : ''}><span>${t('설정 파일도 복사')} <code>${esc(info.settings.slice(0, 3).join(', '))}${info.settings.length > 3 ? ' …' : ''}</code></span></label>` : ''}
         <div class="wshint">${area.base === 'current' ? t('커밋하지 않은 변경은 새 작업 공간으로 옮겨지지 않아요.') + ' ' : ''}${t('원래 폴더는 그대로 두고, 새 폴더와 새 브랜치에서 따로 작업해요. 다른 AI와 파일이 섞이지 않아요.')}</div>
-      </div>` : ''}`;
+      </div>` : ''}<div class="wsbusy" data-ref="nwsbusy" hidden><i class="spin"></i><span>${t('새 작업 공간을 만드는 중…')}</span></div>`;
     const drawSlug = () => {
       const el = $('[data-ref="nwsslug"]', box);
-      if (el) el.textContent = `baton/${wsSlug(area.name) || t('(자동)')}`;
+      const slug = wsSlug(area.name);
+      const nonLatin = Boolean(area.name.trim()) && !slug;
+      const d = new Date();
+      const autoSlug = `task-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+      if (el) el.textContent = `baton/${slug || (nonLatin ? autoSlug : t('(자동)'))}`;
+      const noteEl = $('[data-ref="nwslugnote"]', box);
+      if (noteEl) noteEl.hidden = !nonLatin;
     };
     drawSlug();
-    $$('[data-m]', box).forEach((b) => (b.onclick = () => { area.mode = b.dataset.m; renderArea(); if (area.mode === 'new') $('[data-ref="nwsname"]', box)?.focus(); }));
+    const switchMode = (next) => {
+      if (area.creating) return;
+      area.mode = next;
+      renderArea();
+      if (area.mode === 'new' && DESK_KEYS.matches) $('[data-ref="nwsname"]', box)?.focus();
+    };
+    $$('[data-m]', box).forEach((b) => (b.onclick = () => switchMode(b.dataset.m)));
+    const swBtn = $('[data-ws-switch]', box);
+    if (swBtn) swBtn.onclick = () => switchMode('new');
     const nameEl = $('[data-ref="nwsname"]', box);
-    if (nameEl) nameEl.oninput = () => { area.name = nameEl.value; drawSlug(); };
+    if (nameEl) {
+      nameEl.oninput = () => { area.name = nameEl.value; drawSlug(); };
+      nameEl.onkeydown = (e) => {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          $('[data-ref="input"]', root)?.focus();
+        }
+      };
+    }
     const baseEl = $('[data-ref="nwsbase"]', box);
     if (baseEl) baseEl.onchange = () => { area.base = baseEl.value; renderArea(); };
     const copyEl = $('[data-ref="nwscopy"]', box);
     if (copyEl) copyEl.onchange = () => { area.copy = copyEl.checked; };
+    if (area.creating) setCreating(true);
   };
   const send = async (text, prefs, imgs) => {
     let body = { tool, cwd, prompt: text, model: prefs.model, effort: prefs.effort, perm: prefs.perm, images: imgPayload(imgs) };
     const making = area.mode === 'new' && area.info?.eligible && area.for === cwd;
     if (making) {
       body.workspace = { name: area.name.trim(), base: area.base, copySettings: area.copy };
-      toast(t('새 작업 공간을 만드는 중…'));
+      setCreating(true);
     }
     let r;
     try { r = await api('/api/run', { body }); }
     catch (e) {
+      if (making) setCreating(false);
       if (e.data?.code === 'NO_DIR') {
         const ok = await pick(`${cwd} ${t('폴더가 없어요')}`, [{ value: true, label: t('새로 만들고 시작하기') }, { value: false, label: t('취소') }]);
         if (!ok) return false;
@@ -3714,9 +3775,11 @@ function mountNewChatPane(root, opts = {}) {
   const showLive = (run, text, imgs = [], workspace = null) => {
     $('.newbar', root)?.remove();
     const msgs = $('[data-ref="msgs"]', root);
-    msgs.innerHTML = (opts.from ? `<div class="banner link">↩ ${t('{name} 세션을 이어받는 중', { name: TOOL[opts.from.split(':')[0]]?.name || '' })}</div>` : '') + userBubble(text, imgs);
+    const warnBanners = (workspace?.warnings || []).map((w) => `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${esc(w)}</span></div>`).join('');
+    msgs.innerHTML = (opts.from ? `<div class="banner link">↩ ${t('{name} 세션을 이어받는 중', { name: TOOL[opts.from.split(':')[0]]?.name || '' })}</div>` : '') + warnBanners + userBubble(text, imgs);
     $('[data-ref="ctitle"]', root).textContent = text.slice(0, 60);
-    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projectName(cwd))}</span>${wsFlag(workspace, { branch: true })}`;
+    const projLabel = projectName(workspace?.project || workspace?.repo || area.info?.project || cwd);
+    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projLabel)}</span>${wsFlag(workspace, { branch: true })}`;
     const runCwd = run.cwd || cwd; // a new work area runs in its own folder, not the folder picked above
     let sid = null;
     live = liveRun(msgs, run.id, {
@@ -3746,8 +3809,8 @@ function mountNewChatPane(root, opts = {}) {
       <div class="wsopt" data-ref="nws" hidden></div>
     </div>`);
     $('[data-ref="msgs"]', root).innerHTML = `<div class="empty" style="padding-top:12vh"><b>${t('무엇을 만들어볼까요? 🏃')}</b>${t('보낸 뒤에는 이 화면에서 바로 대화가 이어져요')}</div>`;
-    $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
-    $('[data-ref="ndir"]', root).onclick = pickDir;
+    $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { if (area.creating) return; tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
+    $('[data-ref="ndir"]', root).onclick = () => { if (!area.creating) pickDir(); };
     comp = wireComposer(root, tool, send, draftKey, () => ({ cwd }), { sessionOnly: sessionDraft });
     if (!opts.attach) loadArea();
   };

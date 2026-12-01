@@ -46,9 +46,23 @@ function rows() {
 /** Test hook: forget the cached rows after editing the table directly. */
 export function reloadWorkspaces() { cache = null; }
 
-const sameDir = (a, b) => Boolean(a && b) && isInside(a, b) && isInside(b, a);
-function realDir(p) {
-  try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
+export function sameDir(a, b) {
+  if (!a || !b) return false;
+  const ra = realDir(a), rb = realDir(b);
+  return isInside(ra, rb) && isInside(rb, ra);
+}
+export function realDir(p) {
+  const abs = path.resolve(String(p));
+  try { return fs.realpathSync.native(abs); } catch { /* folder may not exist yet or was removed */ }
+  const tail = [];
+  let cur = abs;
+  while (true) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return abs;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+    try { return path.join(fs.realpathSync.native(cur), ...tail); } catch { /* walk up */ }
+  }
 }
 
 /** The Baton work area containing `dir` (its folder or any sub-folder), or null. */
@@ -56,9 +70,12 @@ export function workspaceFor(dir) {
   if (!dir) return null;
   const list = rows();
   if (!list.length) return null;
-  const abs = path.resolve(String(dir));
+  const raw = path.resolve(String(dir));
+  const real = realDir(raw);
   let best = null;
-  for (const w of list) if (isInside(abs, w.path) && (!best || w.path.length > best.path.length)) best = w;
+  for (const w of list) {
+    if ((isInside(real, w.path) || (raw !== real && isInside(raw, w.path))) && (!best || w.path.length > best.path.length)) best = w;
+  }
   return best;
 }
 
@@ -129,7 +146,7 @@ export function sessionFolder(s, fallback = null) {
 
 // ---------------------------------------------------------------- git
 async function git(cwd, args, { timeout = 15000 } = {}) {
-  const pre = IS_WIN ? ['-c', 'core.longpaths=true'] : [];
+  const pre = ['-c', 'core.quotePath=false', ...(IS_WIN ? ['-c', 'core.longpaths=true'] : [])];
   const { stdout } = await execFileP('git', [...pre, ...args], {
     cwd, timeout, maxBuffer: 16 << 20, windowsHide: true,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, // never wait for a password prompt nobody can answer
@@ -187,7 +204,7 @@ export function slugify(text) {
 }
 /** Only Latin letters (accents allowed): a Korean message with one English file name must not name the branch. */
 function allLatin(text) {
-  const letters = text.normalize('NFKD').replace(/[̀-ͯ]/g, '').match(/\p{L}/gu) || [];
+  const letters = text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/\p{L}/gu) || [];
   return letters.length > 0 && letters.every((c) => /[A-Za-z]/.test(c));
 }
 // projectRoot() folds folders with these names into their parent: a work area may not be called that
@@ -269,8 +286,8 @@ async function ignoredSettings(top) {
     cands = out.split('\0').filter((p) => p && !p.endsWith('/') && ENV_RE.test(path.posix.basename(p)) && p.split('/').length <= 4).slice(0, 30);
   }
   if (!cands.length) return { files: [], include: Boolean(include) };
-  // only what git ignores here: tracked files are in the new checkout anyway
-  const ignored = new Set((await git(top, ['check-ignore', '--', ...cands], { timeout: 8000 }).catch((e) => e?.stdout || '')).split('\n').map((s) => s.trim()).filter(Boolean));
+  // only what git ignores here: tracked files are in the new checkout anyway (core.quotePath=false keeps non-ASCII paths raw)
+  const ignored = new Set((await git(top, ['check-ignore', '--', ...cands], { timeout: 8000 }).catch((e) => e?.stdout || '')).split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean));
   return { files: cands.filter((rel) => ignored.has(rel)), include: Boolean(include) };
 }
 
@@ -301,7 +318,7 @@ async function copySettings(top, dest, files) {
   }
   if (copied.length) {
     // The start point may not ignore what the original folder ignores (e.g. an uncommitted .gitignore line).
-    const still = new Set((await git(dest, ['check-ignore', '--', ...copied], { timeout: 8000 }).catch((e) => e?.stdout || '')).split('\n').map((s) => s.trim()).filter(Boolean));
+    const still = new Set((await git(dest, ['check-ignore', '--', ...copied], { timeout: 8000 }).catch((e) => e?.stdout || '')).split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean));
     for (const rel of [...copied]) {
       if (still.has(rel)) continue;
       await fsp.rm(path.join(dest, rel), { recursive: true, force: true }).catch(() => {});
@@ -323,9 +340,10 @@ export async function inspectFolder(cwd, { liveSessions = [] } = {}) {
   if (!info) return { git: false };
   const why = ineligible(info.project);
   if (why) return { git: true, eligible: false, reason: why };
-  const [cur, d, settings] = await Promise.all([currentBranch(info.top), defaultBase(info.top), ignoredSettings(info.top)]);
+  const settingsSrc = info.workspace && fs.existsSync(info.project) ? info.project : info.top;
+  const [cur, d, settings] = await Promise.all([currentBranch(info.top), defaultBase(info.top), ignoredSettings(settingsSrc)]);
   const busy = liveSessions
-    .filter((s) => s.live && s.cwd && isInside(path.resolve(s.cwd), info.top))
+    .filter((s) => s.live && s.cwd && isInside(realDir(s.cwd), info.top))
     .slice(0, 5)
     .map((s) => ({ tool: s.tool, id: s.id, title: s.title || '', running: Boolean(s.running) }));
   return {
@@ -386,10 +404,11 @@ export async function createWorkspace({ cwd, name = '', prompt = '', base = 'def
       .run(real, project, pick.branch, display, label, sha, Date.now());
     cache = null;
 
-    const settings = await ignoredSettings(top).catch(() => ({ files: [] }));
+    const settingsSrc = info.workspace && fs.existsSync(project) ? project : top;
+    const settings = await ignoredSettings(settingsSrc).catch(() => ({ files: [] }));
     let copied = [];
     if (copy && settings.files.length) {
-      const r = await copySettings(top, real, settings.files);
+      const r = await copySettings(settingsSrc, real, settings.files);
       copied = r.copied;
       warnings.push(...r.warnings);
     }
