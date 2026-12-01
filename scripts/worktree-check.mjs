@@ -32,7 +32,7 @@ if (process.env.BATON_WT_TEST_ISOLATED !== '1' && !ROOT.startsWith(os.tmpdir()))
   process.exit(status);
 }
 
-const { HOME, cleanPrompt } = await import('../server/util.js');
+const { HOME, cleanPrompt, shortHome } = await import('../server/util.js');
 const { db } = await import('../server/store.js');
 const wt = await import('../server/worktrees.js');
 const { memoryProject, configureMemory, addMemoryItem, withMemory, projectServersFrom } = await import('../server/memory.js');
@@ -56,6 +56,7 @@ try {
   // ---- fixture: a clone with origin/HEAD, a pushed history, a commit only on the remote and one only local
   execFileSync('git', ['init', '--bare', '-b', 'main', remote], { env: GIT_ENV, stdio: 'ignore' });
   execFileSync('git', ['clone', '-q', remote, appDir], { env: GIT_ENV, stdio: 'ignore' });
+  git(appDir, 'config', 'core.autocrlf', 'false'); // keep test git() (GIT_CONFIG_NOSYSTEM) and server git() aligned on Windows
   git(appDir, 'checkout', '-q', '-b', 'main');
   write(path.join(appDir, 'README.md'), '# app\n');
   write(path.join(appDir, '.gitignore'), '.env\nnode_modules/\n');
@@ -235,7 +236,7 @@ try {
   assert.equal(wt.sessionFolder({ cwd: path.join(B, 'web'), project: APP }), B, 'a deleted sub-folder falls back to the work area, not the project');
   const inArea = await wt.inspectFolder(path.join(ws, 'app-worktrees', 'race'));
   assert.equal(inArea.workspace?.branch, 'baton/race', 'inspecting a work area says so');
-  assert.equal(inArea.project, wt.workspaceView(path.join(real(ws), 'app-worktrees', 'race')).repo.replace(HOME, '~'), 'and points at the original project');
+  assert.equal(inArea.project, shortHome(wt.workspaceView(path.join(real(ws), 'app-worktrees', 'race')).repo), 'and points at the original project');
   assert.ok(inArea.settings.includes('.env'), 'settings discovery inside a work area checks the original project');
   const again = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', copySettings: false });
   assert.equal(again.branch, 'baton/fix-login-bug-3', 'a removed work area name is not reused');
