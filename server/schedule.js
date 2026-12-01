@@ -11,7 +11,7 @@ import { notify } from './push.js';
 import { clip } from './util.js';
 import { tr } from './i18n.js';
 import { withMemory } from './memory.js';
-import { assertWorkspaceUsable, sessionFolder } from './worktrees.js';
+import { assertWorkspaceUsable, holdWorkspace, sessionFolder } from './worktrees.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS scheduled (
   id TEXT PRIMARY KEY, tool TEXT NOT NULL, session_id TEXT NOT NULL, prompt TEXT NOT NULL,
@@ -83,10 +83,15 @@ async function fire(r) {
   const s = await findSession(r.tool, r.session_id);
   if (!s) { set(r.id, { status: 'failed', error: tr('세션을 찾을 수 없어요') }); return; }
   let cwd;
-  // Its work area was removed: stop here instead of sending the message to the original project folder.
-  try { cwd = sessionFolder(s); } catch (e) { set(r.id, { status: 'failed', error: e.message }); return; }
+  let releaseWorkspace;
+  // Its work area was removed (or is being removed): stop here instead of sending the message to the original project folder.
+  try {
+    cwd = sessionFolder(s);
+    releaseWorkspace = holdWorkspace(cwd, { tool: r.tool, title: s.title || '' });
+  } catch (e) { set(r.id, { status: 'failed', error: e.message }); return; }
   try {
     const mem = await withMemory({ tool: r.tool, sessionId: r.session_id, cwd, prompt: r.prompt });
+    assertWorkspaceUsable(cwd);
     const run = startRun({
       tool: r.tool, sessionId: r.session_id, cwd, prompt: r.prompt, wirePrompt: mem.wirePrompt,
       model: r.model, effort: r.effort, perm: r.perm, title: s.title, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
@@ -96,6 +101,8 @@ async function fire(r) {
     notify({ kind: 'scheduled', title: tr('⏰ 예약 메시지를 보냈어요'), body: `${clip(s.title || '', 40)} · ${clip(r.prompt, 80)}`, url: `/#/s/${r.tool}/${encodeURIComponent(r.session_id)}`, tag: `sched-${r.id}` }).catch(() => {});
   } catch (e) {
     set(r.id, { status: 'failed', error: e.message, attempts: r.attempts + 1 });
+  } finally {
+    releaseWorkspace();
   }
 }
 

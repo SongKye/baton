@@ -26,6 +26,7 @@ import { noteMcpStatus, stripJsonc, isServer } from './mcp.js';
 import { createRunEvents } from './run-events.js';
 import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlock, tomlString } from './permissions.js';
 import { normalizeAskQuestions } from './mcp-ask.js';
+import { assertWorkspaceUsable } from './worktrees.js';
 
 const runs = new Map();         // runId -> run
 const activeByKey = new Map();  // "<tool>:<sessionId>" -> runId
@@ -401,6 +402,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
   if (!TOOL_IDS.includes(tool)) throw new Error('unknown tool');
   if (!prompt || !prompt.trim()) throw new Error('empty prompt');
   if (!binFor(tool)) throw new Error(tr('{name}가 설치되어 있지 않아요. 설정 → 시작하기에서 설치할 수 있어요', { name: tool }));
+  if (cwd) assertWorkspaceUsable(cwd);
   if (sessionId) {
     const existing = activeRunFor(`${tool}:${sessionId}`);
     if (existing) throw Object.assign(new Error(tr('이 세션은 이미 응답 중이에요')), { code: 'BUSY', runId: existing.id });

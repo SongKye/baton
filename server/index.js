@@ -8,7 +8,7 @@ import os from 'node:os';
 import { ROOT, HOME, DAY, clip, shortHome } from './util.js';
 import * as store from './store.js';
 import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
-import { gitInfo, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
+import { gitInfo, gitDirtyCount, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
 import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
@@ -44,7 +44,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
-import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, sessionFolder, inspectFolder, createWorkspace, workspaceNote, sameDir, realDir } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -395,16 +395,23 @@ route('POST', '/api/run', async (req) => {
       try {
         created = await createWorkspace({
           cwd, name: String(b.workspace.name || ''), prompt: String(b.prompt || ''),
-          base: b.workspace.base === 'current' ? 'current' : 'default', copySettings: b.workspace.copySettings !== false,
+          base: b.workspace.base === 'current' ? 'current' : 'default',
+          prefix: b.workspace.prefix !== undefined ? String(b.workspace.prefix) : undefined,
+          copySettings: b.workspace.copySettings !== false,
         });
       } catch (e) { return [400, { error: e.message, code: e.code || 'WORKSPACE_FAILED' }]; }
       cwd = created.cwd;
     }
     title = clip(b.prompt, 60);
   }
-  let images = [];
-  try { images = await saveImages(b.tool, cwd, decodedImages); } catch (e) { return [400, { error: e.message }]; }
+  let releaseWorkspace = () => {};
+  try { releaseWorkspace = holdWorkspace(cwd, { tool: b.tool, title }); } catch (e) { return [409, { error: e.message, code: e.code }]; }
   try {
+    let images = [];
+    if (decodedImages.length) {
+      assertWorkspaceUsable(cwd);
+      try { images = await saveImages(b.tool, cwd, decodedImages); } catch (e) { return [400, { error: e.message }]; }
+    }
     const prompt0 = String(b.prompt || '');
     const sessionKey = b.sessionId ? `${b.tool}:${b.sessionId}` : null;
     if (sessionKey && b.askRequestId) {
@@ -415,6 +422,7 @@ route('POST', '/api/run', async (req) => {
     }
     const prompt1 = sessionKey ? consumeMoveNote(sessionKey, prompt0) : prompt0;
     const mem = await memory.withMemory({ tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt1 });
+    assertWorkspaceUsable(cwd);
     // First turn of a new session in a work area: which folder/branch it owns and how to push (hidden from the chat).
     const wsNote = b.sessionId ? '' : workspaceNote(cwd, created || {});
     const run = startRun({
@@ -432,7 +440,10 @@ route('POST', '/api/run', async (req) => {
     const workspace = created ? { name: created.name, branch: created.branch, path: created.path, repo: created.repo, project: shortHome(created.repo), base: created.base, copied: created.copied, warnings: created.warnings } : undefined;
     return { run: publicRun(run), workspace };
   } catch (e) {
-    return [e.code === 'BUSY' ? 409 : 400, { error: e.message, runId: e.runId }];
+    const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+    return [status, { error: e.message, ...(e.code ? { code: e.code } : {}), ...(e.runId ? { runId: e.runId } : {}) }];
+  } finally {
+    releaseWorkspace();
   }
 });
 
@@ -447,6 +458,80 @@ route('GET', '/api/workspaces/inspect', async (req, url) => {
   try { return await inspectFolder(cwd, { liveSessions: live }); } catch { return { git: false }; }
 });
 
+// Phase 2 (#137): check merge/dirty/.env/running status before removing a Baton work area.
+route('GET', '/api/workspaces/removal-check', async (req, url) => {
+  const raw = url.searchParams.get('path');
+  if (!raw) return [400, { error: tr('작업 공간 경로가 필요해요') }];
+  let cwd;
+  try { cwd = resolveCwd(raw); } catch (e) { return [400, { error: e.message }]; }
+  const activeRuns = listRuns().filter((r) => r.status === 'running');
+  const [live, servers] = await Promise.all([
+    decoratedSessions({ includeHidden: true }).then((xs) => xs.filter((s) => s.live || s.running)),
+    listServers().catch(() => []),
+  ]);
+  try { return await inspectWorkspaceForRemoval(cwd, { liveSessions: live, activeRuns, runningServers: servers }); }
+  catch (e) { return [e.code === 'NOT_FOUND' ? 404 : 400, { error: e.message, code: e.code || null }]; }
+});
+
+// Phase 2 (#137): remove a Baton work area (and optionally its local branch), keeping its DB row so old chats stay read-only.
+route('POST', '/api/workspaces/remove', async (req) => {
+  const b = await body(req);
+  if (!b?.path) return [400, { error: tr('작업 공간 경로가 필요해요') }];
+  let cwd;
+  try { cwd = resolveCwd(String(b.path)); } catch (e) { return [400, { error: e.message }]; }
+  const getActiveRuns = () => listRuns().filter((r) => r.status === 'running');
+  const [live, servers] = await Promise.all([
+    decoratedSessions({ includeHidden: true }).then((xs) => xs.filter((s) => s.live || s.running)),
+    listServers().catch(() => []),
+  ]);
+  const stopServersFn = async (list) => {
+    const failed = [];
+    for (const s of list) {
+      try {
+        if (s.id) await stopServer(s.id);
+        else if (s.pid) {
+          const r = await stopPort(s.pid);
+          if (r && r.ok === false) failed.push(s);
+        }
+      } catch {
+        failed.push(s);
+      }
+    }
+    invalidatePorts();
+    const after = await listServers().catch(() => []);
+    for (const s of list) {
+      if (failed.includes(s)) continue;
+      const stillUp = after.some((x) => x.running && x.port === s.port && x.rawCwd && isInside(realDir(x.rawCwd), realDir(cwd)));
+      if (stillUp) failed.push(s);
+    }
+    return { failed };
+  };
+  try {
+    const r = await removeWorkspace(cwd, {
+      force: Boolean(b.force),
+      deleteBranch: b.deleteBranch !== false,
+      forceDeleteBranch: Boolean(b.forceDeleteBranch),
+      confirmToken: b.confirmToken ? String(b.confirmToken) : null,
+      liveSessions: live,
+      activeRuns: getActiveRuns(),
+      getActiveRuns,
+      runningServers: servers,
+      stopServersFn,
+    });
+    // Saved dev servers of the removed folder would stay listed (and be restarted on boot) in a folder that is gone.
+    for (const s of servers) {
+      if (!s.saved || !s.id || !s.rawCwd || !isInside(realDir(s.rawCwd), r.rawPath)) continue;
+      await removeServer(s.id).catch(() => {});
+    }
+    await forceRefresh();
+    return r;
+  } catch (e) {
+    const status = e.code === 'NOT_FOUND' ? 404
+      : (e.code === 'RUNNING' || e.code === 'NEEDS_CONFIRM' || e.code === 'STATE_CHANGED' || e.code === 'SERVER_STOP_FAILED' ? 409 : 400);
+    return [status, { error: e.message, code: e.code || null, ...(e.check ? { check: e.check } : {}) }];
+  }
+});
+
 route('GET', '/api/runs', async () => ({ runs: listRuns() }));
 route('POST', '/api/runs/:id/stop', async (req, url, { id }) => ({ ok: stopRun(id) }));
 route('POST', '/api/runs/:id/answer', async (req, url, { id }) => { const b = await body(req); return answerRun(id, String(b.requestId || ''), b.answers && typeof b.answers === 'object' ? b.answers : null) ? { ok: true } : [409, { error: tr('이미 답했거나 끝난 질문이에요') }]; });
@@ -457,6 +542,16 @@ route('GET', '/api/projects', async () => {
   return { items: projects };
 });
 
+/** Resolve a project's Git root: the original folder by default, or one of its live Baton work areas (#137 phase 2). */
+function resolveProjectGitTarget(projectId, areaParam) {
+  if (!areaParam) return { root: projectId, workspace: null };
+  let target;
+  try { target = resolveCwd(areaParam); } catch { return null; }
+  const w = workspacesOf(projectId).find((x) => !isGone(x) && sameDir(x.path, target));
+  if (!w) return null;
+  return { root: w.path, workspace: workspaceView(w.path) };
+}
+
 route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const id = decodeURIComponent(pid);
   const projects = await projectsList();
@@ -465,17 +560,45 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const fresh = url.searchParams.get('fresh') === '1';
   const all = await decoratedSessions();
   const sessions = all.filter((s) => s.project === id).map(sessionView);
-  const [git, services, servers] = await Promise.all([gitInfo(id, { fresh }), projectServices(id).catch(() => []), listServers({ project: id }).catch(() => [])]);
-  // separate work areas (#137): the Git card shows the original folder only, so the UI says so when there are any
-  const workspaces = workspacesOf(id).filter((w) => !isGone(w)).length;
-  return { project: p, sessions, git, services, servers, workspaces };
+  const activeAreas = workspacesOf(id).filter((w) => !isGone(w)).slice().reverse(); // newest first, never hide recent areas
+  const loadAreas = async () => {
+    const out = [];
+    for (let i = 0; i < activeAreas.length; i += 6) {
+      // the chips only show the changed-file count: one `git status` per work area, not a full gitInfo
+      const batch = await Promise.all(activeAreas.slice(i, i + 6).map(async (w) => ({
+        ...workspaceView(w.path),
+        dirty: await gitDirtyCount(w.path, { fresh }),
+      })));
+      out.push(...batch);
+    }
+    return out;
+  };
+  const [git, services, servers, workAreas] = await Promise.all([
+    gitInfo(id, { fresh }),
+    projectServices(id).catch(() => []),
+    listServers({ project: id }).catch(() => []),
+    loadAreas(),
+  ]);
+  return { project: p, sessions, git, services, servers, workspaces: activeAreas.length, workAreas };
+});
+
+route('GET', '/api/projects/:pid/git', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const target = resolveProjectGitTarget(id, url.searchParams.get('area') || '');
+  if (!target) return [404, { error: tr('작업 공간을 찾을 수 없어요') }];
+  const fresh = url.searchParams.get('fresh') === '1';
+  return { git: await gitInfo(target.root, { fresh }), workspace: target.workspace };
 });
 
 route('GET', '/api/projects/:pid/git/diff', async (req, url, { pid }) => {
   const id = decodeURIComponent(pid);
   const projects = await projectsList();
   if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
-  try { return await gitWorkingDiff(id, url.searchParams.get('file') || null); }
+  const target = resolveProjectGitTarget(id, url.searchParams.get('area') || '');
+  if (!target) return [404, { error: tr('작업 공간을 찾을 수 없어요') }];
+  try { return await gitWorkingDiff(target.root, url.searchParams.get('file') || null); }
   catch (e) { return [400, { error: e.message }]; }
 });
 
@@ -483,7 +606,9 @@ route('GET', '/api/projects/:pid/git/commit/:hash', async (req, url, { pid, hash
   const id = decodeURIComponent(pid);
   const projects = await projectsList();
   if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
-  try { return await gitCommitDiff(id, hash, url.searchParams.get('file') || null); }
+  const target = resolveProjectGitTarget(id, url.searchParams.get('area') || '');
+  if (!target) return [404, { error: tr('작업 공간을 찾을 수 없어요') }];
+  try { return await gitCommitDiff(target.root, hash, url.searchParams.get('file') || null); }
   catch (e) { return [400, { error: e.message }]; }
 });
 
@@ -683,7 +808,10 @@ route('POST', '/api/handoff', async (req) => {
     });
     const { run, note } = r2;
     return { run: publicRun(run), note, summarized: r2.summarized, summaryFailed: r2.summaryFailed };
-  } catch (e) { return [e.code === 'BUSY' ? 409 : 400, { error: e.message }]; }
+  } catch (e) {
+    const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+    return [status, { error: e.message, ...(e.code ? { code: e.code } : {}) }];
+  }
 });
 route('GET', '/api/handoff/preview/:tool/:id', async (req, url, { tool, id }) => {
   const s = await findSession(tool, decodeURIComponent(id));

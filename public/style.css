@@ -407,7 +407,11 @@ body.kb-open .newbar { max-height: 40%; }
 .wsopt .seg button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .wsopt .seg svg.i { width: 15px; height: 15px; flex: none; }
 .wsnew { display: flex; flex-direction: column; gap: 8px; }
-.wsnew input[type=text] { height: 40px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); padding: 0 12px; font-size: 16px; color: var(--text); outline: none; }
+.wsname-row { display: flex; align-items: center; gap: 6px; }
+.wsname-row select { flex: none; height: 40px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); padding: 0 10px; font-size: 13.5px; font-weight: 600; outline: none; }
+.wsname-row select:focus { border-color: var(--accent); }
+.wsname-row select:disabled { opacity: .55; }
+.wsnew input[type=text] { flex: 1; min-width: 0; height: 40px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); padding: 0 12px; font-size: 16px; color: var(--text); outline: none; }
 .wsnew input[type=text]:focus { border-color: var(--accent); }
 .wsline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; color: var(--text-2); }
 .wsbr { display: inline-flex; align-items: center; min-width: 0; }
@@ -426,8 +430,31 @@ body.kb-open .newbar { max-height: 40%; }
 .flag.ws svg.i.inl { flex: none; margin-right: 0; }
 .flag.ws.gone { background: var(--surface-2); color: var(--text-3); }
 .flag.ws.moved { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
-.gnote { margin: 0 2px 8px; }
 .flag.ws.gone > span { text-decoration: line-through; }
+/* Phase 2 (#137): project Git tab work-area switcher + removal confirmation sheet */
+.git-areas { display: flex; align-items: center; gap: 6px; overflow-x: auto; padding: 2px 0 8px; scrollbar-width: none; }
+.git-areas::-webkit-scrollbar { display: none; }
+/* mouse/trackpad screens can't swipe a hidden-scrollbar row: wrap the chips instead */
+@media (hover: hover) and (pointer: fine) { .git-areas { flex-wrap: wrap; overflow-x: visible; } }
+.garea-chip { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 30px; max-width: 220px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.garea-chip > span { overflow: hidden; text-overflow: ellipsis; }
+.garea-chip em { font-style: normal; font-size: 11.5px; font-weight: 500; }
+.garea-chip svg.i.inl { flex: none; width: 13px; height: 13px; margin-right: 0; }
+.garea-chip.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
+.garea-chip.moved:not(.on) { border-color: color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); }
+.garea-n { font-size: 11px; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.garea-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; margin-bottom: 10px; border-radius: 12px; background: var(--surface-2); }
+.garea-meta { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; font-size: 13px; }
+.garea-meta b { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+.garea-meta svg.i.inl { flex: none; margin-right: 0; }
+.garea-rm { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--danger); }
+.garea-rm svg.i.inl { width: 14px; height: 14px; margin-right: 0; }
+#pgit.is-switching .garea-bar, #pgit.is-switching .gcard, #pgit.is-switching .compact-empty { opacity: .55; transition: opacity .15s ease; }
+.wsrm-box { display: flex; flex-direction: column; gap: 10px; padding: 0 8px 4px; }
+.wsrm-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; }
+.wsrm-ck { font-size: 13.5px; }
+.wsrm-risk { display: block; margin-top: 2px; font-size: 12.5px; color: var(--warn); }
+.banner.ok { background: color-mix(in srgb, var(--ok, #16a34a) 12%, transparent); color: var(--text); }
 
 /* ---------- sheets / toasts ---------- */
 .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 60; opacity: 0; transition: opacity .18s; }

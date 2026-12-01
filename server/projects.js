@@ -199,6 +199,22 @@ function clipDiff(text) {
   return { diff: text.slice(0, MAX_DIFF_CHARS), truncated: true };
 }
 
+/**
+ * How many files are changed in a folder (one `git status`, cached like gitInfo): the work-area chips on the project
+ * Git tab only need this, not the full gitInfo (8 git processes) per work area on every project load.
+ */
+const dirtyCache = new Map();
+export async function gitDirtyCount(root, { fresh = false } = {}) {
+  if (!root) return 0;
+  const c = dirtyCache.get(root);
+  if (!fresh && c && Date.now() - c.at < 10_000) return c.value;
+  const value = await run('git', ['status', '--porcelain=v1', '-z'], { cwd: root, timeout: 4000, maxBuffer: 4 << 20 })
+    .then(({ stdout }) => parsePorcelainZ(stdout, new Map()).length)
+    .catch(() => 0);
+  dirtyCache.set(root, { at: Date.now(), value });
+  return value;
+}
+
 export async function gitInfo(root, { fresh = false } = {}) {
   if (!root) return null;
   const c = gitCache.get(root);
