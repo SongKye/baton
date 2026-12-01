@@ -8,7 +8,7 @@ import os from 'node:os';
 import { ROOT, HOME, DAY, clip, shortHome } from './util.js';
 import * as store from './store.js';
 import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
-import { gitInfo, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
+import { gitInfo, gitDirtyCount, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
 import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
@@ -510,6 +510,7 @@ route('POST', '/api/workspaces/remove', async (req) => {
     const r = await removeWorkspace(cwd, {
       force: Boolean(b.force),
       deleteBranch: b.deleteBranch !== false,
+      forceDeleteBranch: Boolean(b.forceDeleteBranch),
       confirmToken: b.confirmToken ? String(b.confirmToken) : null,
       liveSessions: live,
       activeRuns: getActiveRuns(),
@@ -517,6 +518,11 @@ route('POST', '/api/workspaces/remove', async (req) => {
       runningServers: servers,
       stopServersFn,
     });
+    // Saved dev servers of the removed folder would stay listed (and be restarted on boot) in a folder that is gone.
+    for (const s of servers) {
+      if (!s.saved || !s.id || !s.rawCwd || !isInside(realDir(s.rawCwd), r.rawPath)) continue;
+      await removeServer(s.id).catch(() => {});
+    }
     await forceRefresh();
     return r;
   } catch (e) {
@@ -558,16 +564,11 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const loadAreas = async () => {
     const out = [];
     for (let i = 0; i < activeAreas.length; i += 6) {
-      const batch = await Promise.all(activeAreas.slice(i, i + 6).map(async (w) => {
-        const view = workspaceView(w.path);
-        const gi = await gitInfo(w.path, { fresh }).catch(() => null);
-        return {
-          ...view,
-          dirty: gi?.dirty || 0,
-          ahead: gi?.ahead || 0,
-          behind: gi?.behind || 0,
-        };
-      }));
+      // the chips only show the changed-file count: one `git status` per work area, not a full gitInfo
+      const batch = await Promise.all(activeAreas.slice(i, i + 6).map(async (w) => ({
+        ...workspaceView(w.path),
+        dirty: await gitDirtyCount(w.path, { fresh }),
+      })));
       out.push(...batch);
     }
     return out;

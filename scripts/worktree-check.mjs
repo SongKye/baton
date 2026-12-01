@@ -520,6 +520,119 @@ try {
   assert.equal(holdBlockedDuringRemoval, true, 'holdWorkspace rejects with WORKSPACE_REMOVING while removal is in progress');
   git(appDir, 'checkout', '-q', 'main');
 
+  // Review round 3 (Claude Code) P1: names with any Korean word start on a temporary branch; a prefix the user wrote stays
+  const today = `task-${mmdd()}`;
+  assert.deepEqual(wt.resolveNaming({ name: 'fix/로그인 버그', prefix: 'feat' }), { prefix: 'fix', slug: today, autoNamed: true }, 'explicit prefix kept, Korean rest -> temporary');
+  assert.deepEqual(wt.resolveNaming({ name: '로그인 fix', prefix: 'feat' }), { prefix: 'feat', slug: today, autoNamed: true }, 'mixed Korean/English -> temporary, not feat/fix');
+  assert.deepEqual(wt.resolveNaming({ name: '버그 #12', prefix: 'chore' }), { prefix: 'chore', slug: today, autoNamed: true }, 'no feat/12 from a Korean name');
+  assert.deepEqual(wt.resolveNaming({ name: '로그인/버그', prefix: 'feat' }), { prefix: 'feat', slug: today, autoNamed: true }, 'a Korean "prefix" is not a prefix');
+  assert.deepEqual(wt.resolveNaming({ name: 'Café menu', prefix: 'feat' }), { prefix: 'feat', slug: 'cafe-menu', autoNamed: false }, 'accented Latin is still Latin');
+  assert.deepEqual(wt.resolveNaming({ name: 'fix/pay-error', prefix: 'feat' }), { prefix: 'fix', slug: 'pay-error', autoNamed: false });
+
+  // Review round 3 P1: the sheet sends force (discard the folder) + deleteBranch for an unsafe area. Unpushed, unmerged
+  // commits must survive that: only an explicit forceDeleteBranch may use -D.
+  wt.setPrStatusFn(async () => null);
+  const keep = await wt.createWorkspace({ cwd: appDir, name: 'keep-commits', copySettings: false });
+  write(path.join(keep.rawPath, 'precious.txt'), 'precious\n');
+  git(keep.rawPath, 'add', 'precious.txt');
+  git(keep.rawPath, 'commit', '-qm', 'precious work');
+  const precious = git(keep.rawPath, 'rev-parse', 'HEAD');
+  const checkKeep = await wt.inspectWorkspaceForRemoval(keep.rawPath);
+  assert.equal(checkKeep.safe, false);
+  assert.equal(checkKeep.pushed, false, 'nothing of it is on a remote');
+  assert.equal(checkKeep.canDeleteBranch, true);
+  assert.equal(checkKeep.branchDeleteSafe, false, 'deleting the branch would lose a commit');
+  const keepRemoved = await wt.removeWorkspace(keep.rawPath, { force: true, deleteBranch: true, confirmToken: checkKeep.confirmToken });
+  assert.equal(keepRemoved.branchDeleted, false, 'force alone never force-deletes an unmerged branch');
+  assert.ok(keepRemoved.warnings.some((w) => w.includes(keep.branch)), 'the user is told the branch was kept');
+  assert.equal(git(appDir, 'rev-parse', `refs/heads/${keep.branch}`), precious, 'the unpushed commit is still on its branch');
+
+  // a work area whose commits are on a remote branch: not merged, but nothing is lost by cleaning it up
+  const pushedWs = await wt.createWorkspace({ cwd: appDir, name: 'pushed-only', copySettings: false });
+  write(path.join(pushedWs.rawPath, 'p.txt'), 'pushed\n');
+  git(pushedWs.rawPath, 'add', 'p.txt');
+  git(pushedWs.rawPath, 'commit', '-qm', 'pushed work');
+  git(pushedWs.rawPath, 'push', '-q', '-u', 'origin', pushedWs.branch);
+  const checkPushed = await wt.inspectWorkspaceForRemoval(pushedWs.rawPath);
+  assert.equal(checkPushed.unmergedCommits, 1, 'still not merged');
+  assert.equal(checkPushed.prMergedCurrent, false, 'pushed is not merged');
+  assert.equal(checkPushed.pushed, true);
+  assert.equal(checkPushed.safe, true, 'clean and backed up on a remote');
+  assert.equal(checkPushed.branchDeleteSafe, true);
+  const pushedRemoved = await wt.removeWorkspace(pushedWs.rawPath, { force: false, deleteBranch: true, confirmToken: checkPushed.confirmToken });
+  assert.equal(pushedRemoved.branchDeleted, true);
+  assert.ok(git(appDir, 'rev-parse', `refs/remotes/origin/${pushedWs.branch}`), 'the remote copy remains');
+
+  // gitCheckFailed: even an explicit forceDeleteBranch falls back to -d
+  const gcf = await wt.createWorkspace({ cwd: appDir, name: 'gcf-branch', copySettings: false });
+  write(path.join(gcf.rawPath, 'g.txt'), 'g\n');
+  git(gcf.rawPath, 'add', 'g.txt');
+  git(gcf.rawPath, 'commit', '-qm', 'gcf work');
+  const branchCmds = [];
+  wt.setGitFn(async (cwd, args, opts, runGit) => {
+    if (args[0] === 'rev-list' && args.includes('--not') && !args.includes('--remotes')) throw new Error('simulated rev-list failure');
+    if (args[0] === 'branch' && args[1] !== '--show-current') branchCmds.push(args[1]);
+    return runGit(cwd, args, opts);
+  });
+  try {
+    const checkGcf = await wt.inspectWorkspaceForRemoval(gcf.rawPath);
+    assert.equal(checkGcf.gitCheckFailed, true);
+    assert.equal(checkGcf.branchDeleteSafe, false);
+    const gcfRemoved = await wt.removeWorkspace(gcf.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true, confirmToken: checkGcf.confirmToken });
+    assert.deepEqual(branchCmds, ['-d'], 'never -D when git could not be checked');
+    assert.equal(gcfRemoved.branchDeleted, false);
+  } finally {
+    wt.setGitFn(null);
+  }
+  // an explicit forceDeleteBranch with a working git check does use -D
+  const explicitDel = await wt.createWorkspace({ cwd: appDir, name: 'explicit-del', copySettings: false });
+  write(path.join(explicitDel.rawPath, 'x.txt'), 'x\n');
+  git(explicitDel.rawPath, 'add', 'x.txt');
+  git(explicitDel.rawPath, 'commit', '-qm', 'throwaway');
+  const checkExplicit = await wt.inspectWorkspaceForRemoval(explicitDel.rawPath);
+  const explicitRemoved = await wt.removeWorkspace(explicitDel.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true, confirmToken: checkExplicit.confirmToken });
+  assert.equal(explicitRemoved.branchDeleted, true, 'the user explicitly chose to drop the unmerged branch');
+
+  // Review round 3 P2: the AI used `git checkout -b` instead of `git branch -m` on its temporary branch
+  const cb = await wt.createWorkspace({ cwd: appDir, name: '체크아웃 테스트', copySettings: false });
+  assert.equal(cb.autoNamed, true);
+  const cbPlaceholder = cb.branch;
+  await new Promise((r) => setTimeout(r, 1100)); // the reflog has 1-second resolution: born strictly after the work area
+  git(cb.rawPath, 'checkout', '-q', '-b', 'fix/checkout-named');
+  const cbView = wt.workspaceView(cb.rawPath);
+  assert.equal(cbView.branch, 'fix/checkout-named', 'a branch made off the placeholder is adopted');
+  assert.equal(cbView.moved, false);
+  assert.equal(cbView.autoNamed, false);
+  write(path.join(cb.rawPath, 'cb.txt'), 'cb\n');
+  git(cb.rawPath, 'add', 'cb.txt');
+  git(cb.rawPath, 'commit', '-qm', 'cb work');
+  git(cb.rawPath, 'push', '-q', 'origin', 'fix/checkout-named');
+  const checkCb = await wt.inspectWorkspaceForRemoval(cb.rawPath);
+  assert.equal(checkCb.safe, true);
+  const cbRemoved = await wt.removeWorkspace(cb.rawPath, { deleteBranch: false, confirmToken: checkCb.confirmToken });
+  assert.equal(cbRemoved.branchDeleted, false, 'the user kept the work branch');
+  assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${cbPlaceholder}`], { cwd: appDir }).status, 1, 'the leftover placeholder is cleaned up');
+  assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/fix/checkout-named'], { cwd: appDir }).status, 0, 'the work branch stays');
+  // an older branch at the very same commit, merely checked out, is never adopted (Codex round 1 P1 #4 still holds)
+  const oldAtBase = await wt.createWorkspace({ cwd: appDir, name: '기존 브랜치', copySettings: false });
+  git(appDir, 'branch', 'made-before', git(oldAtBase.rawPath, 'rev-parse', 'HEAD'));
+  // made-before is younger than the work area here, so date it back: an existing branch the user had all along
+  const reflogPath = path.join(appDir, '.git', 'logs', 'refs', 'heads', 'made-before');
+  fs.writeFileSync(reflogPath, fs.readFileSync(reflogPath, 'utf8').replace(/> (\d+) /, (_m, ts) => `> ${Number(ts) - 3600} `));
+  git(oldAtBase.rawPath, 'checkout', '-q', 'made-before');
+  const oldView = wt.workspaceView(oldAtBase.rawPath);
+  assert.equal(oldView.branch, oldAtBase.branch, 'an existing branch is not adopted');
+  assert.equal(oldView.moved, true);
+
+  // Review round 3 P3: a cleaned-up name frees its branch, but its folder path stays reserved for the old read-only chats
+  const reuse = await wt.createWorkspace({ cwd: appDir, name: 'explicit-del', copySettings: false });
+  assert.equal(reuse.branch, 'feat/explicit-del', 'the deleted branch name is free again');
+  assert.equal(path.basename(reuse.rawPath), 'explicit-del-2', 'the old folder path is not reused');
+  assert.ok(wt.isGone(wt.workspaceFor(explicitDel.rawPath)), 'the old row still says gone (old chats stay read-only)');
+  const notFreed = await wt.createWorkspace({ cwd: appDir, name: 'keep-commits', copySettings: false });
+  assert.equal(notFreed.branch, 'feat/keep-commits-2', 'a branch that still exists is never reused');
+  wt.setPrStatusFn(null);
+
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
 } finally {
   try { fs.unlinkSync(path.join(HOME, 'ws-link')); } catch { /* absent or windows */ }

@@ -37,10 +37,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS worktrees (
   base TEXT,               -- where it started (origin/main, main, the current branch…)
   base_sha TEXT,
   created INTEGER NOT NULL,
-  auto_named INTEGER NOT NULL DEFAULT 0
+  auto_named INTEGER NOT NULL DEFAULT 0, -- started on a temporary task-MMDD branch the AI is asked to rename
+  placeholder TEXT         -- that temporary branch, kept after the AI made its own one with checkout -b (removed on cleanup)
 )`);
-if (!db.prepare('PRAGMA table_info(worktrees)').all().some((c) => c.name === 'auto_named')) {
-  db.exec('ALTER TABLE worktrees ADD COLUMN auto_named INTEGER NOT NULL DEFAULT 0');
+{
+  const cols = new Set(db.prepare('PRAGMA table_info(worktrees)').all().map((c) => c.name));
+  if (!cols.has('auto_named')) db.exec('ALTER TABLE worktrees ADD COLUMN auto_named INTEGER NOT NULL DEFAULT 0');
+  if (!cols.has('placeholder')) db.exec('ALTER TABLE worktrees ADD COLUMN placeholder TEXT');
 }
 
 let cache = null;
@@ -157,18 +160,54 @@ function gitCommonDir(repoPath) {
   } catch { return null; }
 }
 
-/** True if `refs/heads/<branchName>` still exists in `repoPath` (no git spawn). Conservative true if unreadable. */
-function localBranchExists(repoPath, branchName) {
-  if (!repoPath || !branchName) return false;
+/**
+ * The commit `refs/heads/<branchName>` points at, read from the git folder (no git spawn): null when the branch does not
+ * exist, undefined when the git folder can't be read (callers must then assume nothing).
+ */
+function readLocalRef(repoPath, branchName) {
+  if (!repoPath || !branchName) return null;
   const gd = gitCommonDir(repoPath);
-  if (!gd) return true;
-  const loose = path.join(gd, 'refs', 'heads', ...branchName.split('/'));
-  if (fs.existsSync(loose)) return true;
+  if (!gd) return undefined;
   try {
-    const packed = fs.readFileSync(path.join(gd, 'packed-refs'), 'utf8');
+    const v = fs.readFileSync(path.join(gd, 'refs', 'heads', ...branchName.split('/')), 'utf8').trim();
+    if (v) return v.toLowerCase();
+  } catch { /* not a loose ref */ }
+  try {
     const needle = ` refs/heads/${branchName}`;
-    return packed.split(/\r?\n/).some((line) => !line.startsWith('#') && line.endsWith(needle));
-  } catch { return false; }
+    const line = fs.readFileSync(path.join(gd, 'packed-refs'), 'utf8').split(/\r?\n/).find((l) => !l.startsWith('#') && l.endsWith(needle));
+    return line ? line.slice(0, line.indexOf(' ')).toLowerCase() : null;
+  } catch { return null; }
+}
+
+/** First reflog entry of a local branch: when and at which commit it was created. Null when there is no reflog. */
+function branchBirth(repoPath, branchName) {
+  const gd = gitCommonDir(repoPath);
+  if (!gd || !branchName) return null;
+  let first;
+  try {
+    const fd = fs.openSync(path.join(gd, 'logs', 'refs', 'heads', ...branchName.split('/')), 'r');
+    try {
+      const buf = Buffer.alloc(1024);
+      first = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0)).split('\n')[0];
+    } finally { fs.closeSync(fd); }
+  } catch { return null; }
+  // "<old> <new> <name> <email> <unix-seconds> <tz>\t<message>"
+  const m = /^([0-9a-f]+) ([0-9a-f]+) .*> (\d+) [+-]\d{4}/i.exec(first || '');
+  return m ? { old: m[1].toLowerCase(), sha: m[2].toLowerCase(), ts: Number(m[3]) * 1000 } : null;
+}
+
+/**
+ * Did the AI give its temporary branch a real name? `git branch -m` removes the placeholder; `git checkout -b` /
+ * `git switch -c` leaves it behind, so a branch only counts when it was born after this work area at the placeholder's
+ * own tip (an existing branch that is merely checked out is never adopted). File reads only: this runs per listed session.
+ */
+function renamedFromPlaceholder(w, current) {
+  const tip = readLocalRef(w.repo, w.branch);
+  if (tip === undefined) return null;
+  if (tip === null) return { leftover: null };
+  const born = branchBirth(w.repo, current);
+  if (born && /^0+$/.test(born.old) && born.ts >= w.created && born.sha === tip) return { leftover: w.branch };
+  return null;
 }
 
 function isDefaultBranchName(br, base) {
@@ -187,12 +226,14 @@ export function workspaceView(cwd) {
   // The folder may have been switched to another branch (an IDE, a terminal, or the AI renaming a placeholder branch).
   const hs = gone ? null : headState(w.path);
   const current = hs?.branch || null;
-  // Adopt a new branch ONLY when the original placeholder branch is gone (true `git branch -m`), never on plain checkout.
-  if (!gone && w.auto_named && current && !hs.detached && current !== w.branch
-    && !isDefaultBranchName(current, w.base) && !localBranchExists(w.repo, w.branch)) {
-    db.prepare('UPDATE worktrees SET branch = ?, auto_named = 0 WHERE path = ?').run(current, w.path);
+  // Adopt the AI's own name for a temporary branch (renamed, or branched off it), never a plain checkout of another branch.
+  const renamed = !gone && w.auto_named && current && !hs.detached && current !== w.branch
+    && !isDefaultBranchName(current, w.base) ? renamedFromPlaceholder(w, current) : null;
+  if (renamed) {
+    db.prepare('UPDATE worktrees SET branch = ?, auto_named = 0, placeholder = ? WHERE path = ?').run(current, renamed.leftover, w.path);
     w.branch = current;
     w.auto_named = 0;
+    w.placeholder = renamed.leftover;
   }
   return {
     name: w.name || w.branch,
@@ -359,6 +400,11 @@ function allLatin(text) {
   const letters = text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/\p{L}/gu) || [];
   return letters.length > 0 && letters.every((c) => /[A-Za-z]/.test(c));
 }
+/** True if the text has any letter outside A-Z (accents folded first, so "café" is still Latin). */
+function hasForeignLetters(text) {
+  const letters = String(text || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/\p{L}/gu) || [];
+  return letters.some((c) => !/[A-Za-z]/.test(c));
+}
 // projectRoot() folds folders with these names into their parent: a work area may not be called that
 const RESERVED = /^(assets-src|assets|concept|scratchpad|node_modules|dist|build)$/;
 const notReserved = (s) => (RESERVED.test(s) ? `${s}-work` : s);
@@ -376,22 +422,30 @@ export function sanitizePrefix(raw) {
  */
 export function resolveNaming({ name = '', prompt = '', prefix } = {}) {
   const rawName = String(name || '').trim();
+  const temporary = (pre) => {
+    const d = new Date();
+    return { prefix: pre, slug: `task-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`, autoNamed: true };
+  };
+  // "fix/login-bug" or "fix/로그인 버그": the prefix the user wrote wins over the selector, whatever follows it
+  let rest = rawName;
+  let explicit = '';
   const slash = rawName.indexOf('/');
-  if (slash > 0) {
-    const pPart = sanitizePrefix(rawName.slice(0, slash));
-    const sPart = slugify(rawName.slice(slash + 1));
-    if (pPart && sPart.length >= 2) return { prefix: pPart, slug: notReserved(sPart), autoNamed: false };
+  if (slash > 0 && !hasForeignLetters(rawName.slice(0, slash))) {
+    explicit = sanitizePrefix(rawName.slice(0, slash));
+    if (explicit) rest = rawName.slice(slash + 1).trim();
   }
-  const effPrefix = sanitizePrefix(prefix);
-  const fromName = slugify(rawName);
+  const effPrefix = explicit || sanitizePrefix(prefix);
+  // Any Korean (or other non-Latin) word in the name: slugging would keep only the Latin scraps ("로그인 fix" -> "fix"),
+  // so start on a temporary branch and let the AI name it once it knows the task.
+  if (hasForeignLetters(rest)) return temporary(effPrefix);
+  const fromName = slugify(rest);
   if (fromName.length >= 2) return { prefix: effPrefix, slug: notReserved(fromName), autoNamed: false };
   const p = oneLine(String(prompt || '')).slice(0, 160);
   if (!rawName && allLatin(p)) {
     const fromPrompt = slugify(p.split(/\s+/).slice(0, 5).join(' '));
     if (fromPrompt.length >= 3) return { prefix: effPrefix, slug: notReserved(fromPrompt), autoNamed: false };
   }
-  const d = new Date();
-  return { prefix: effPrefix, slug: `task-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`, autoNamed: true };
+  return temporary(effPrefix);
 }
 /** Name -> slug; with no name, an English first message; else task-MMDD (the display name keeps the user's words). */
 export function baseSlug(name, prompt) {
@@ -405,17 +459,27 @@ function refCollides(taken, branch) {
   return false;
 }
 
-/** First free [<prefix>/]<slug>[-n]: no local or remote branch and no folder by that name. */
+/**
+ * First free [<prefix>/]<slug>[-n] branch (no local or remote ref, no live work area using it) and a folder for it.
+ * A cleaned-up work area frees its branch name, but never its folder path: the DB row keyed by that path keeps the old
+ * chats read-only, so the folder gets its own -n suffix instead (feat/login in login-2).
+ */
 async function pickName(top, project, container, { prefix, slug }) {
   const refs = (await git(top, ['for-each-ref', '--format=%(refname)', 'refs/heads/', 'refs/remotes/'], { timeout: 8000 }).catch(() => ''))
     .split('\n').filter(Boolean).map((r) => r.replace(/^refs\/heads\//, '').replace(/^refs\/remotes\/[^/]+\//, ''));
   const taken = new Set(refs);
+  const liveBranch = (branch) => rows().some((w) => w.branch === branch && sameDir(w.repo, project) && !isGone(w));
   for (let n = 1; n <= 99; n++) {
     const s = n === 1 ? slug : `${slug}-${n}`;
     const branch = prefix ? `${prefix}/${s}` : s;
-    const dir = path.join(container, s);
-    if (refCollides(taken, branch) || fs.existsSync(dir) || rows().some((w) => (w.branch === branch && sameDir(w.repo, project)) || sameDir(w.path, dir))) continue;
-    return { slug: s, branch, dir };
+    if (refCollides(taken, branch) || liveBranch(branch)) continue;
+    for (let m = 1; m <= 99; m++) {
+      const folder = m === 1 ? s : `${s}-${m}`;
+      const dir = path.join(container, folder);
+      if (fs.existsSync(dir) || rows().some((w) => sameDir(w.path, dir))) continue;
+      return { slug: folder, branch, dir };
+    }
+    break;
   }
   throw fail(tr('비슷한 이름의 작업 공간이 너무 많아요. 다른 이름을 써주세요'), 'NAME_TAKEN');
 }
@@ -814,6 +878,7 @@ function computeConfirmToken(s) {
     dirty: s.dirty,
     dirtyDigest: s.dirtyDigest || null,
     unmergedCommits: s.unmergedCommits,
+    pushed: s.pushed ?? null,
     commitsAfterMerge: s.commitsAfterMerge,
     gitCheckFailed: Boolean(s.gitCheckFailed),
     prState: s.pr?.state || null,
@@ -826,11 +891,24 @@ function computeConfirmToken(s) {
   return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 24);
 }
 
+/** True when every commit on HEAD is on some remote branch (a backup exists); null when git can't tell. */
+async function pushedToRemote(w) {
+  try {
+    const out = await git(w.path, ['rev-list', '--count', 'HEAD', '--not', '--remotes'], { timeout: 6000 });
+    const n = Number.parseInt(String(out).trim(), 10);
+    return Number.isFinite(n) && n >= 0 ? n === 0 : null;
+  } catch { return null; }
+}
+
 /**
  * Inspect a Baton work area before removal: running sessions/runs/holds/servers, uncommitted changes, unmerged commits,
- * GitHub PR merge state verified against HEAD (`headRefOid`), and any `.env*` files unique to or modified here.
- * Fails closed (`gitCheckFailed: true`, `safe: false`) whenever a Git status/rev-list check fails, and returns a
- * `confirmToken` representing the inspected state so removal rejects stale confirmations.
+ * GitHub PR merge state verified against HEAD (`headRefOid`), whether the commits are on a remote, and any `.env*`
+ * files unique to or modified here. Fails closed (`gitCheckFailed: true`, `safe: false`) whenever a Git status/rev-list
+ * check fails, and returns a `confirmToken` representing the inspected state so removal rejects stale confirmations.
+ *
+ * Merged (`prMergedCurrent`, `unmergedCommits === 0`) and backed up on a remote (`pushed`) are kept apart: either way
+ * removing the folder and the local branch loses no commit, but only "merged" means the work landed. `canDeleteBranch`
+ * says whether this work area owns a branch it may delete at all; `branchDeleteSafe` whether that loses nothing.
  */
 export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], activeRuns = [], runningServers = [] } = {}) {
   const w = workspaceFor(areaPath);
@@ -847,13 +925,13 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
   if (gone) {
     const out = {
       path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, ownedBranch: w.branch,
-      moved: false, detached: false, gone: true, dirty: 0, unmergedCommits: 0, commitsAfterMerge: 0,
+      moved: false, detached: false, gone: true, dirty: 0, unmergedCommits: 0, pushed: null, commitsAfterMerge: 0,
       gitCheckFailed: false, pr: null, prMergedCurrent: false, uniqueEnvFiles: [], envScanIncomplete: false,
-      runningSessions: running, runningServers: servers, safe: true,
+      canDeleteBranch: false, branchDeleteSafe: false, runningSessions: running, runningServers: servers, safe: true,
     };
     return { ...out, confirmToken: computeConfirmToken(out) };
   }
-  const [statusRes, unmergedCommits, headSha, pr, envRes] = await Promise.all([
+  const [statusRes, unmergedCommits, headSha, pr, envRes, pushed] = await Promise.all([
     git(w.path, ['status', '--porcelain=v1'], { timeout: 6000 })
       .then((out) => ({ ok: true, out }))
       .catch(() => ({ ok: false, out: null })),
@@ -861,6 +939,7 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
     commitOf(w.path, 'HEAD'),
     (hs?.detached || moved) ? Promise.resolve(null) : prStatusOf(w.repo, branch),
     uniqueEnvFilesOf(w),
+    pushedToRemote(w),
   ]);
   const dirty = statusRes.ok ? (statusRes.out ? statusRes.out.split(/\r?\n/).filter(Boolean).length : 0) : null;
   const dirtyDigest = statusRes.ok ? crypto.createHash('sha256').update(statusRes.out || '').digest('hex').slice(0, 16) : null;
@@ -883,12 +962,15 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
       }
     }
   }
-  const safe = !gitCheckFailed && running.length === 0 && !moved && dirty === 0 && envRes.files.length === 0 && !envRes.incomplete
-    && (prMergedCurrent || unmergedCommits === 0);
+  const commitsKept = !gitCheckFailed && (prMergedCurrent || unmergedCommits === 0 || pushed === true);
+  const safe = commitsKept && running.length === 0 && !moved && dirty === 0 && envRes.files.length === 0 && !envRes.incomplete;
+  const detached = Boolean(hs?.detached);
+  const canDeleteBranch = Boolean(!moved && !detached && branch && !isDefaultBranchName(branch, w.base));
   const result = {
     path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, ownedBranch: w.branch,
-    moved, detached: Boolean(hs?.detached), gone: false, dirty, unmergedCommits, commitsAfterMerge,
+    moved, detached, gone: false, dirty, unmergedCommits, pushed, commitsAfterMerge,
     gitCheckFailed, pr, prMergedCurrent, uniqueEnvFiles: envRes.files, envScanIncomplete: envRes.incomplete,
+    canDeleteBranch, branchDeleteSafe: canDeleteBranch && commitsKept,
     runningSessions: running, runningServers: servers, safe,
   };
   return { ...result, confirmToken: computeConfirmToken({ ...result, headSha, dirtyDigest }) };
@@ -899,9 +981,14 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
  * Never falls back to `fs.rm` when Git refuses removal (e.g. locked worktree), never deletes an external branch
  * checked out in a moved work area, and rejects stale `confirmToken` values with `STATE_CHANGED` + fresh `check`.
  * The DB row stays so existing chats remain read-only (WORKSPACE_GONE).
+ *
+ * `force` only means "discard the folder anyway" (uncommitted changes, unique .env files). The branch is a separate
+ * decision: it is force-deleted (`-D`) only when that loses no commit (`branchDeleteSafe`), or when the caller says so
+ * explicitly with `forceDeleteBranch` and git could be checked. Otherwise `git branch -d` lets git refuse an unmerged
+ * branch and the commits stay on it.
  */
 export async function removeWorkspace(areaPath, {
-  force = false, deleteBranch = true, confirmToken = null, liveSessions = [], activeRuns = [], getActiveRuns = null, runningServers = [], stopServersFn = null,
+  force = false, deleteBranch = true, forceDeleteBranch = false, confirmToken = null, liveSessions = [], activeRuns = [], getActiveRuns = null, runningServers = [], stopServersFn = null,
 } = {}) {
   const w = workspaceFor(areaPath);
   if (!w) throw fail(tr('작업 공간을 찾을 수 없어요'), 'NOT_FOUND');
@@ -915,7 +1002,7 @@ export async function removeWorkspace(areaPath, {
       }
       if (check.gone) {
         await git(w.repo, ['worktree', 'prune'], { timeout: 10000 }).catch(() => {});
-        return { ok: true, alreadyGone: true, path: check.path, branch: check.branch, branchDeleted: false, warnings: [] };
+        return { ok: true, alreadyGone: true, path: check.path, rawPath: w.path, branch: check.branch, branchDeleted: false, warnings: [] };
       }
       if (confirmToken && check.confirmToken !== confirmToken) {
         const e = fail(tr('작업 공간 상태가 방금 바뀌었어요. 최신 상태를 다시 확인해주세요'), 'STATE_CHANGED');
@@ -949,6 +1036,10 @@ export async function removeWorkspace(areaPath, {
       if (collectRunningIn(w.path, [], getActiveRuns ? getActiveRuns() : []).length > 0) {
         throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 정리해주세요'), 'RUNNING');
       }
+      // A temporary branch the AI branched off with checkout -b: drop it while HEAD still shows it holds nothing unique.
+      if (w.placeholder && !check.moved && !check.detached) {
+        await git(w.path, ['branch', '-d', '--', w.placeholder], { timeout: 10000 }).catch(() => {});
+      }
       const rmArgs = ['worktree', 'remove', ...(force || (check.dirty ?? 0) > 0 ? ['--force'] : []), w.path];
       try {
         await git(w.repo, rmArgs, { timeout: 30000 });
@@ -959,10 +1050,10 @@ export async function removeWorkspace(areaPath, {
 
       let branchDeleted = false;
       // Delete the branch ONLY when it is the branch this work area actually owns (never an external checked-out branch).
-      if (deleteBranch && !check.moved && check.branch && !check.detached && !isDefaultBranchName(check.branch, w.base)) {
+      if (deleteBranch && check.canDeleteBranch) {
         const repoCur = (await currentBranch(w.repo)).branch;
         if (repoCur !== check.branch) {
-          const flag = ((!check.gitCheckFailed && check.prMergedCurrent) || force) ? '-D' : '-d';
+          const flag = check.branchDeleteSafe || (forceDeleteBranch && !check.gitCheckFailed) ? '-D' : '-d';
           try {
             await git(w.repo, ['branch', flag, '--', check.branch], { timeout: 10000 });
             branchDeleted = true;
@@ -973,7 +1064,7 @@ export async function removeWorkspace(areaPath, {
       }
       // Remove the parent <project>-worktrees folder only if it is now empty.
       await fsp.rmdir(path.dirname(w.path)).catch(() => {});
-      return { ok: true, alreadyGone: false, path: check.path, branch: check.branch, branchDeleted, warnings };
+      return { ok: true, alreadyGone: false, path: check.path, rawPath: w.path, branch: check.branch, branchDeleted, warnings };
     } finally {
       removingPaths.delete(w.path);
     }

@@ -936,34 +936,40 @@ function wsSlug(name) {
   if (s.length < 2) return '';
   return /^(assets-src|assets|concept|scratchpad|node_modules|dist|build)$/.test(s) ? `${s}-work` : s;
 }
-/** Same rule as server resolveNaming(): supports explicit "fix/login-bug", selector prefix, and an all-Latin first prompt. */
+/** Same rule as server resolveNaming(): explicit "fix/login-bug", selector prefix, an all-Latin first prompt, and any
+ *  Korean (non-Latin) word in the name -> a temporary branch the AI renames (keeping a prefix the user wrote). */
 function wsPreview(name, prefix = 'feat', prompt = '') {
   const raw = String(name || '').trim();
+  const letters = (text) => String(text || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/\p{L}/gu) || [];
+  const foreign = (text) => letters(text).some((c) => !/[A-Za-z]/.test(c));
   const cleanPre = (p) => {
     const v = String(p ?? '').trim().toLowerCase();
     if (!v || v === 'none') return '';
     return v.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20);
   };
-  const slash = raw.indexOf('/');
-  if (slash > 0) {
-    const pPart = cleanPre(raw.slice(0, slash));
-    const sPart = wsSlug(raw.slice(slash + 1));
-    if (pPart && sPart) return { branch: `${pPart}/${sPart}`, explicitPrefix: true, autoNamed: false };
-  }
-  const p = cleanPre(prefix);
-  const slug = wsSlug(raw);
-  if (slug) return { branch: p ? `${p}/${slug}` : slug, explicitPrefix: false, autoNamed: false };
-  const pr = String(prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160);
-  if (!raw && pr) {
-    const letters = pr.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/\p{L}/gu) || [];
-    if (letters.length > 0 && letters.every((c) => /[A-Za-z]/.test(c))) {
-      const fromPrompt = wsSlug(pr.split(/\s+/).slice(0, 5).join(' '));
-      if (fromPrompt.length >= 3) return { branch: p ? `${p}/${fromPrompt}` : fromPrompt, explicitPrefix: false, autoNamed: false };
-    }
-  }
   const d = new Date();
   const auto = `task-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-  return { branch: p ? `${p}/${auto}` : auto, explicitPrefix: false, autoNamed: true };
+  let rest = raw;
+  let explicit = '';
+  const slash = raw.indexOf('/');
+  if (slash > 0 && !foreign(raw.slice(0, slash))) {
+    explicit = cleanPre(raw.slice(0, slash));
+    if (explicit) rest = raw.slice(slash + 1).trim();
+  }
+  const p = explicit || cleanPre(prefix);
+  const out = (slug, autoNamed) => ({ branch: p ? `${p}/${slug}` : slug, explicitPrefix: Boolean(explicit), autoNamed });
+  if (foreign(rest)) return out(auto, true);
+  const slug = wsSlug(rest);
+  if (slug) return out(slug, false);
+  const pr = String(prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (!raw && pr) {
+    const ls = letters(pr);
+    if (ls.length > 0 && ls.every((c) => /[A-Za-z]/.test(c))) {
+      const fromPrompt = wsSlug(pr.split(/\s+/).slice(0, 5).join(' '));
+      if (fromPrompt.length >= 3) return out(fromPrompt, false);
+    }
+  }
+  return out(auto, true);
 }
 /** Session rows have a ⋯ button (and a desktop split-open icon): act directly from the list. */
 function onRowMore(e) {
@@ -1605,6 +1611,7 @@ function removeWorkspaceSheet(area, onRemoved) {
       $('[data-wsrm-cancel]', el).onclick = () => close();
       let check = null;
       let canDelBranch = false;
+      let branchRisky = false;
 
       const renderCheck = (next, staleNotice = false) => {
         check = next;
@@ -1618,8 +1625,12 @@ function removeWorkspaceSheet(area, onRemoved) {
           onRemoved?.();
           return;
         }
+        // Deleting the branch is on by default only when no commit can be lost (merged, or on a remote). A refreshed
+        // check keeps the user's choice only if that did not change: a box ticked while safe must not carry over.
         const prevBr = $('[data-wsrm-br]', box);
-        const keepChecked = prevBr ? prevBr.checked : true;
+        const wasRisky = branchRisky;
+        branchRisky = !check.branchDeleteSafe;
+        const keepChecked = prevBr && wasRisky === branchRisky ? prevBr.checked : !branchRisky;
         const notes = [];
         if (staleNotice) {
           notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('방금 작업 공간 상태가 바뀌었어요. 최신 내용을 다시 확인해주세요.')}</span></div>`);
@@ -1630,10 +1641,11 @@ function removeWorkspaceSheet(area, onRemoved) {
         } else if (check.pr?.state === 'MERGED' && check.prMergedCurrent) {
           notes.push(`<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('PR #{n}이 머지됐어요. 안심하고 정리할 수 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
         } else if (check.pr?.state === 'MERGED' && !check.prMergedCurrent) {
-          const msg = check.commitsAfterMerge > 0
+          let msg = check.commitsAfterMerge > 0
             ? t('PR #{n} 머지 이후 로컬에 새 커밋 {c}개가 더 있어요.', { n: check.pr.number || '', c: check.commitsAfterMerge })
             : t('PR #{n}이 머지됐지만 현재 커밋과 일치하는지 확인하지 못했어요.', { n: check.pr.number || '' });
-          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${msg}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
+          if (check.pushed === true) msg += ` ${t('원격 브랜치에 올라가 있어서 커밋은 사라지지 않아요.')}`;
+          notes.push(`<div class="banner${check.pushed === true ? '' : ' warn'}">${glyph('alert', 'inl')}<span class="bt">${msg}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
         } else if (check.pr?.state === 'OPEN') {
           notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('PR #{n}이 아직 열려 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
         }
@@ -1641,20 +1653,29 @@ function removeWorkspaceSheet(area, onRemoved) {
         if (check.moved) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
         if (check.dirty > 0) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('커밋하지 않은 변경 {n}개가 사라져요.', { n: check.dirty })}</span></div>`);
         if (check.unmergedCommits > 0 && !check.prMergedCurrent && !(check.pr?.state === 'MERGED' && check.commitsAfterMerge > 0)) {
-          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('아직 머지되지 않은 커밋 {n}개가 있어요.', { n: check.unmergedCommits })}</span></div>`);
+          // merged and backed up are different things: say which one holds
+          notes.push(check.pushed === true
+            ? `<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('아직 머지되지 않은 커밋 {n}개가 있지만, 원격 브랜치에 올라가 있어서 정리해도 사라지지 않아요.', { n: check.unmergedCommits })}</span></div>`
+            : `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('푸시도 머지도 안 된 커밋 {n}개가 있어요. 로컬 브랜치를 남겨두면 커밋은 그대로 보존돼요.', { n: check.unmergedCommits })}</span></div>`);
         }
         if (check.uniqueEnvFiles?.length) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에만 있거나 바뀐 설정 파일({files})도 함께 지워져요.', { files: esc(check.uniqueEnvFiles.slice(0, 4).join(', ')) })}</span></div>`);
         if (check.envScanIncomplete) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('폴더가 커서 설정 파일(.env) 전체를 확인하지 못했어요. 중요한 설정 파일이 없는지 확인해주세요.')}</span></div>`);
         if (check.runningServers?.length) notes.push(`<div class="banner">${glyph('alert', 'inl')}<span class="bt">${t('실행 중인 개발 서버({ports})도 함께 중지해요.', { ports: check.runningServers.map((s) => `:${s.port}`).join(', ') })}</span></div>`);
 
-        canDelBranch = Boolean(!check.moved && check.branch && !check.detached && !/^(main|master|head)$/i.test(check.branch));
+        canDelBranch = Boolean(check.canDeleteBranch); // the server's rule (owned branch, not the default/base branch)
+        const brRisk = !branchRisky ? ''
+          : `<span class="wsrm-risk">${check.gitCheckFailed
+            ? t('Git 상태를 확인하지 못해서, Git이 머지됐다고 확인한 경우에만 지워요.')
+            : t('켜면 푸시도 머지도 안 된 커밋 {n}개가 함께 사라져요.', { n: check.unmergedCommits ?? 0 })}</span>`;
         const heading = check.name && check.name !== check.branch ? `${check.name} · ${check.branch}` : (check.branch || area.current || area.branch);
         box.innerHTML = `<div class="wsrm-head">${glyph('branch', 'inl')}<b>${esc(heading)}</b><span class="small muted">${esc(check.path)}</span></div>
           ${notes.join('')}
-          ${canDelBranch && !blocked ? `<label class="ck wsrm-ck"><input type="checkbox" data-wsrm-br ${keepChecked ? 'checked' : ''}><span>${t('로컬 브랜치({branch})도 함께 삭제', { branch: esc(check.branch) })}</span></label>` : ''}
+          ${canDelBranch && !blocked ? `<label class="ck wsrm-ck"><input type="checkbox" data-wsrm-br ${keepChecked ? 'checked' : ''}><span>${t('로컬 브랜치({branch})도 함께 삭제', { branch: esc(check.branch) })}${brRisk}</span></label>` : ''}
           <div class="wshint">${t('정리해도 대화 기록은 원래 프로젝트에서 읽기 전용으로 볼 수 있어요.')}</div>`;
 
         okBtn.classList.add(check.safe ? 'primary' : 'danger-fill');
+        // not safe: the button says what is given up, not just a red colour
+        if (!check.safe && !blocked) okBtn.textContent = check.dirty > 0 ? t('변경 {n}개 버리고 정리', { n: check.dirty }) : t('그래도 정리');
         okBtn.disabled = blocked;
       };
 
@@ -1667,11 +1688,14 @@ function removeWorkspaceSheet(area, onRemoved) {
 
       okBtn.onclick = async () => {
         if (!check || check.gone) return;
+        const idleText = okBtn.textContent;
         okBtn.disabled = true;
-        okBtn.textContent = t('정리 중…');
+        okBtn.textContent = t('작업 공간 정리 중…');
         const deleteBranch = canDelBranch ? Boolean($('[data-wsrm-br]', box)?.checked) : false;
+        // force = discard the folder anyway; deleting an unmerged, unpushed branch is a separate, explicit choice
+        const forceDeleteBranch = deleteBranch && branchRisky && !check.gitCheckFailed;
         try {
-          const r = await api('/api/workspaces/remove', { body: { path: check.path, force: !check.safe, deleteBranch, confirmToken: check.confirmToken } });
+          const r = await api('/api/workspaces/remove', { body: { path: check.path, force: !check.safe, deleteBranch, forceDeleteBranch, confirmToken: check.confirmToken } });
           toast(r.branchDeleted ? t('작업 공간을 정리했어요 (브랜치도 삭제)') : t('작업 공간을 정리했어요'));
           for (const w of r.warnings || []) toast(w, true);
           close(true);
@@ -1684,7 +1708,7 @@ function removeWorkspaceSheet(area, onRemoved) {
           }
           toast(e.message, true);
           okBtn.disabled = false;
-          okBtn.textContent = t('작업 공간 정리');
+          okBtn.textContent = idleText;
         }
       };
     },
@@ -1745,7 +1769,10 @@ function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea 
   </div>`;
 }
 
-/** ctx = { projectId, path, sessions, git, repo, workAreas, areaPath, attr }: supports switching work areas & cleanup. */
+/**
+ * ctx = { projectId, path, sessions, git, repo, workAreas, areaPath, rootGit, attr }: supports switching work areas &
+ * cleanup. onAreaChange(area, git) tells the caller what is shown, so its next reload can keep the same work area.
+ */
 function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
   if (!el) return;
   let currentNode = el;
@@ -1783,6 +1810,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
       try {
         const r = await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git?area=${encodeURIComponent(curCtx.areaPath)}&fresh=1`);
         if (my !== switchSeq || !currentNode.isConnected) return;
+        onAreaChange?.(curCtx.areaPath, r.git);
         const nextCtx = { ...curCtx, git: r.git };
         if (r.workspace) {
           nextCtx.workAreas = (curCtx.workAreas || []).map((a) => (a.path === curCtx.areaPath ? { ...a, ...r.workspace, dirty: r.git?.dirty || 0 } : a));
@@ -1815,7 +1843,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
         // Switching back to the already rendered area cancels any in-flight request for another area immediately.
         if (nextArea === renderedArea) {
           setSwitching(renderedArea, false);
-          onAreaChange?.(renderedArea);
+          onAreaChange?.(renderedArea, curCtx.git);
           return;
         }
         setSwitching(nextArea, true);
@@ -1830,7 +1858,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
           if (nextArea && r.workspace) {
             nextCtx.workAreas = (curCtx.workAreas || []).map((a) => (a.path === nextArea ? { ...a, ...r.workspace, dirty: r.git?.dirty || 0 } : a));
           }
-          onAreaChange?.(nextArea);
+          onAreaChange?.(nextArea, r.git);
           swap(nextCtx, gitPanelHtml(r.git, { attr: curCtx.attr || '', repo: curCtx.repo, workAreas: nextCtx.workAreas, activeArea: nextArea, rootGit: curCtx.rootGit }));
         } catch (e) {
           if (my !== switchSeq || !currentNode.isConnected) return;
@@ -1862,6 +1890,7 @@ async function viewProject([id]) {
   let mtab = G.restore.pmtab || 'work';
   let stab = G.restore.pstab || 'memory';
   const sel = new Set();
+  let gitSel = { area: '', git: null }; // work area picked in the Git tab
   G.cleanup = () => document.body.classList.remove('selecting');
   const load = async ({ fresh = false } = {}) => {
     if (noteEditing) { reloadAfterNote = true; return; } // don't wipe a memo that's being typed
@@ -1911,7 +1940,15 @@ async function viewProject([id]) {
     const srvHtml = servers.length ? `<div class="section" id="psrv" data-m="work"><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${runningSrv}/${servers.length}</span><button type="button" class="more" data-srv-add>+ ${t('띄우기')}</button><a class="more" href="#/ports">${t('전체 ›')}</a></div>
       <div class="card list">${servers.map((x) => serverRow(x, { showProject: false })).join('')}</div></div>` : '';
     const workAreas = d.workAreas || [];
-    const gitHtml = gitPanelHtml(git, { attr: 'data-m="git" data-s="git"', repo, workAreas, rootGit: git });
+    // keep the work area picked in the Git tab across reloads (memo save, server toggle…); back to the original
+    // folder only when that work area is gone or can't be read
+    if (gitSel.area && !workAreas.some((a) => a.path === gitSel.area)) gitSel = { area: '', git: null };
+    if (gitSel.area) {
+      try { gitSel.git = (await api(`/api/projects/${encodeURIComponent(id)}/git?area=${encodeURIComponent(gitSel.area)}${fresh ? '&fresh=1' : ''}`)).git; }
+      catch { gitSel = { area: '', git: null }; }
+    }
+    const shownGit = gitSel.area && gitSel.git ? gitSel.git : git;
+    const gitHtml = gitPanelHtml(shownGit, { attr: 'data-m="git" data-s="git"', repo, workAreas, activeArea: shownGit === git ? '' : gitSel.area, rootGit: git });
     v.innerHTML = `
       ${p.archived ? `<div class="section" style="margin-top:8px"><div class="banner">${t('목록에서 숨겨둔 프로젝트예요')} <button class="btn sm" id="punarchive">${t('다시 보이기')}</button></div></div>` : ''}
       ${p.muted ? `<div class="section"${p.archived ? '' : ' style="margin-top:8px"'}><div class="banner">${glyph('bellOff', 'inl')}${t('이 프로젝트는 알림이 꺼져 있어요')} <button class="btn sm" id="punmute">${t('다시 켜기')}</button></div></div>` : ''}
@@ -2004,7 +2041,10 @@ async function viewProject([id]) {
         $('#pmem')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       },
     });
-    if ($('#pgit')) bindGitPanel($('#pgit'), { projectId: p.id, path: p.path, sessions: d.sessions, git, repo, workAreas, attr: 'data-m="git" data-s="git"' }, () => load({ fresh: true }));
+    if ($('#pgit')) {
+      bindGitPanel($('#pgit'), { projectId: p.id, path: p.path, sessions: d.sessions, git: shownGit, rootGit: git, areaPath: shownGit === git ? '' : gitSel.area, repo, workAreas, attr: 'data-m="git" data-s="git"' },
+        () => load({ fresh: true }), (area, g) => { gitSel = { area, git: g || null }; });
+    }
     if ($('#psrv')) {
       bindServers($('#psrv'), () => load());
       $('[data-srv-add]', $('#psrv'))?.addEventListener('click', () => openAddServerSheet({ cwd: p.path, runningPorts: runningServers.map((x) => x.port) }, () => load()));
@@ -2157,6 +2197,7 @@ function mountProjectDrawer(root, projectId, opts = {}) {
   let activeTab = validTabs.has(opts.tab) ? opts.tab : 'sessions';
   let openKeys = opts.openKeys || new Set();
   let data = null;
+  let gitSel = { area: '', git: null }; // work area picked in the Git tab: survives tab switches and reloads
 
   root.innerHTML = `<div class="ctx-head">
       <button type="button" class="ctx-head-t ctx-switch" data-ctx-switch title="${t('다른 프로젝트 보기')}" aria-label="${t('다른 프로젝트 보기')}"><span class="ctx-switch-l"><b data-ctx-name>${esc(projectName(projectId))}</b><span data-ctx-path>${esc(shortPath(projectId))}</span></span><svg class="i ctx-switch-c" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
@@ -2249,8 +2290,11 @@ function mountProjectDrawer(root, projectId, opts = {}) {
     } else if (activeTab === 'git') {
       const repo = (data.services || []).find((x) => REPO_KINDS.has(x.kind));
       const workAreas = data.workAreas || [];
-      bodyEl.innerHTML = gitPanelHtml(data.git, { repo, workAreas, rootGit: data.git });
-      bindGitPanel(bodyEl.querySelector('#pgit'), { projectId: p.id, path: p.path, sessions: data.sessions, git: data.git, repo, workAreas }, () => load({ fresh: true }));
+      const area = gitSel.area && gitSel.git && workAreas.some((a) => a.path === gitSel.area) ? gitSel.area : '';
+      const shown = area ? gitSel.git : data.git;
+      bodyEl.innerHTML = gitPanelHtml(shown, { repo, workAreas, activeArea: area, rootGit: data.git });
+      bindGitPanel(bodyEl.querySelector('#pgit'), { projectId: p.id, path: p.path, sessions: data.sessions, git: shown, rootGit: data.git, areaPath: area, repo, workAreas },
+        () => load({ fresh: true }), (a, g) => { gitSel = { area: a, git: g || null }; });
     } else if (activeTab === 'env') {
       const srvHtml = data.servers?.length ? `<div class="section" data-dsrv><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${data.servers.filter((x) => x.running).length}/${data.servers.length}</span><button type="button" class="more" data-srv-add>+ ${t('띄우기')}</button></div>
         <div class="card list">${data.servers.map((x) => serverRow(x, { showProject: false })).join('')}</div></div>` : '';
@@ -2269,6 +2313,12 @@ function mountProjectDrawer(root, projectId, opts = {}) {
     try {
       const d = await api(`/api/projects/${encodeURIComponent(projectId)}${fresh ? '?fresh=1' : ''}`);
       if (destroyed) return;
+      if (gitSel.area && !(d.workAreas || []).some((a) => a.path === gitSel.area)) gitSel = { area: '', git: null };
+      if (gitSel.area) {
+        try { gitSel.git = (await api(`/api/projects/${encodeURIComponent(projectId)}/git?area=${encodeURIComponent(gitSel.area)}${fresh ? '&fresh=1' : ''}`)).git; }
+        catch { gitSel = { area: '', git: null }; }
+        if (destroyed) return;
+      }
       data = d;
       root.querySelector('[data-ctx-name]').textContent = d.project.name;
       root.querySelector('[data-ctx-path]').textContent = shortPath(d.project.path);
@@ -3993,7 +4043,7 @@ function mountNewChatPane(root, opts = {}) {
         </div>
         <div class="wsline"><span class="wsbr">${glyph('branch', 'inl')}<code data-ref="nwsslug"></code></span>${baseCtl}</div>
         ${subHint}
-        <div class="wshint" data-ref="nwslugnote" hidden>${t('비워두거나 한글로 적으면 임시 브랜치로 시작하고, AI가 작업 내용에 맞게 영문 브랜치 이름으로 정리해줘요')}</div>
+        <div class="wshint" data-ref="nwslugnote" hidden>${t('비워두거나 한글이 들어가면 임시 브랜치로 시작하고, AI가 작업 내용에 맞게 영문 브랜치 이름으로 정리해줘요')}</div>
         ${info.settings?.length ? `<label class="ck"><input type="checkbox" data-ref="nwscopy"${area.copy ? ' checked' : ''}><span>${t('설정 파일도 복사')} <code>${esc(info.settings.slice(0, 3).join(', '))}${info.settings.length > 3 ? ' …' : ''}</code></span></label>` : ''}
         <div class="wshint">${area.base === 'current' ? t('커밋하지 않은 변경은 새 작업 공간으로 옮겨지지 않아요.') + ' ' : ''}${t('원래 폴더는 그대로 두고, 새 폴더와 새 브랜치에서 따로 작업해요. 다른 AI와 파일이 섞이지 않아요.')}</div>
       </div>` : ''}<div class="wsbusy" data-ref="nwsbusy" hidden><i class="spin"></i><span>${t('새 작업 공간을 만드는 중…')}</span></div>`;
