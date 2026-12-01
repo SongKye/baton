@@ -411,6 +411,115 @@ try {
   assert.equal(checkFf.unmergedCommits, 0, 'commits already merged into local main count as 0 unmerged');
   assert.equal(checkFf.safe, true);
 
+  // Review round 2 P1 #1: holdWorkspace blocks removal across async pre-run prep (e.g. handoff summary)
+  const releaseHold = wt.holdWorkspace(ff.rawPath, { tool: 'codex', title: 'handoff prep' });
+  try {
+    const checkHeld = await wt.inspectWorkspaceForRemoval(ff.rawPath);
+    assert.equal(checkHeld.runningSessions.length, 1, 'active preparation hold counts as running');
+    assert.equal(checkHeld.safe, false);
+    await assert.rejects(wt.removeWorkspace(ff.rawPath, { force: true }), (err) => err.code === 'RUNNING', 'held work area cannot be removed');
+  } finally {
+    releaseHold();
+  }
+  const checkReleased = await wt.inspectWorkspaceForRemoval(ff.rawPath);
+  assert.equal(checkReleased.runningSessions.length, 0, 'releasing hold unblocks removal');
+  assert.equal(checkReleased.safe, true);
+
+  // Review round 2 P1 #2: fail-closed when git rev-list or git status fails (never assume 0 unmerged or PR merged)
+  const fc = await wt.createWorkspace({ cwd: appDir, name: 'fail-closed', copySettings: false });
+  const fcBaseHead = git(fc.rawPath, 'rev-parse', 'HEAD');
+  write(path.join(fc.rawPath, 'keep.txt'), 'unmerged work\n');
+  git(fc.rawPath, 'add', 'keep.txt');
+  git(fc.rawPath, 'commit', '-qm', 'post-merge local commit');
+  wt.setPrStatusFn(async (_repo, br) => (br === fc.branch ? { state: 'MERGED', number: 101, url: 'https://example.com/pr/101', title: 'fc', headRefOid: fcBaseHead } : null));
+  wt.setGitFn(async (cwd, args, opts, runGit) => {
+    if (args[0] === 'rev-list') throw new Error('simulated rev-list failure');
+    return runGit(cwd, args, opts);
+  });
+  try {
+    const checkFailRev = await wt.inspectWorkspaceForRemoval(fc.rawPath);
+    assert.equal(checkFailRev.gitCheckFailed, true, 'rev-list error marks gitCheckFailed=true');
+    assert.equal(checkFailRev.unmergedCommits, null, 'rev-list error yields null instead of 0');
+    assert.equal(checkFailRev.prMergedCurrent, false, 'rev-list error must not mark PR as safely merged');
+    assert.equal(checkFailRev.safe, false);
+    await assert.rejects(wt.removeWorkspace(fc.rawPath, { force: false }), (err) => err.code === 'NEEDS_CONFIRM');
+  } finally {
+    wt.setGitFn(null);
+    wt.setPrStatusFn(null);
+  }
+  wt.setGitFn(async (cwd, args, opts, runGit) => {
+    if (args[0] === 'status') throw new Error('simulated status failure');
+    return runGit(cwd, args, opts);
+  });
+  try {
+    const checkFailSt = await wt.inspectWorkspaceForRemoval(fc.rawPath);
+    assert.equal(checkFailSt.gitCheckFailed, true, 'status error marks gitCheckFailed=true');
+    assert.equal(checkFailSt.dirty, null, 'status error yields dirty=null');
+    assert.equal(checkFailSt.safe, false);
+  } finally {
+    wt.setGitFn(null);
+  }
+
+  // Review round 2 P1 #4: tracked source dir named `build` containing ignored `.env` is NOT skipped,
+  // while git-ignored `node_modules/` IS skipped.
+  write(path.join(fc.rawPath, 'services', 'build', 'README.md'), 'build service\n');
+  git(fc.rawPath, 'add', 'services/build/README.md');
+  git(fc.rawPath, 'commit', '-qm', 'add services/build');
+  write(path.join(fc.rawPath, 'services', 'build', '.env'), 'SERVICE_KEY=1\n');
+  write(path.join(fc.rawPath, 'node_modules', 'pkg', '.env'), 'IGNORED_PKG_ENV=1\n');
+  const checkBuildEnv = await wt.inspectWorkspaceForRemoval(fc.rawPath);
+  assert.ok(checkBuildEnv.uniqueEnvFiles.includes('services/build/.env'), 'detects ignored .env inside tracked services/build directory');
+  assert.ok(!checkBuildEnv.uniqueEnvFiles.includes('node_modules/pkg/.env'), 'still skips git-ignored node_modules directory');
+  assert.equal(checkBuildEnv.envScanIncomplete, false);
+  assert.equal(checkBuildEnv.safe, false);
+
+  // Review round 2 P1 #3: confirmToken rejects force-removal if a new unique .env appears after inspection
+  write(path.join(fc.rawPath, 'dirty.txt'), 'dirty\n');
+  const checkBeforeChange = await wt.inspectWorkspaceForRemoval(fc.rawPath);
+  assert.ok(checkBeforeChange.confirmToken, 'inspection produces a confirmToken');
+  write(path.join(fc.rawPath, 'late', '.env'), 'LATE_SECRET=42\n');
+  let staleErr = null;
+  try {
+    await wt.removeWorkspace(fc.rawPath, { force: true, confirmToken: checkBeforeChange.confirmToken });
+  } catch (e) {
+    staleErr = e;
+  }
+  assert.equal(staleErr?.code, 'STATE_CHANGED', 'stale confirmToken is rejected with STATE_CHANGED even on force=true');
+  assert.ok(staleErr?.check?.uniqueEnvFiles?.includes('late/.env'), 'STATE_CHANGED returns updated check with late .env');
+  assert.notEqual(staleErr?.check?.confirmToken, checkBeforeChange.confirmToken);
+  assert.ok(fs.existsSync(path.join(fc.rawPath, 'late', '.env')), 'work area and late .env remain intact after STATE_CHANGED');
+  const removedWithFreshToken = await wt.removeWorkspace(fc.rawPath, {
+    force: true,
+    confirmToken: staleErr.check.confirmToken,
+  });
+  assert.equal(removedWithFreshToken.ok, true, 'removal succeeds once confirmed with fresh confirmToken');
+
+  // Review round 2 P2 #6: work area started from a local slash branch (`feat/parent`) detects local FF merge
+  git(appDir, 'checkout', '-qb', 'feat/parent');
+  const slashChild = await wt.createWorkspace({ cwd: appDir, name: 'slash-child', base: 'current', copySettings: false });
+  assert.equal(slashChild.base, 'feat/parent');
+  write(path.join(slashChild.rawPath, 'child.txt'), 'child work\n');
+  git(slashChild.rawPath, 'add', 'child.txt');
+  git(slashChild.rawPath, 'commit', '-qm', 'child commit');
+  git(appDir, 'merge', '--ff-only', slashChild.branch);
+  const slashServers = [{ running: true, rawCwd: slashChild.rawPath, port: 4322, id: 'srv-2' }];
+  const checkSlash = await wt.inspectWorkspaceForRemoval(slashChild.rawPath, { runningServers: slashServers });
+  assert.equal(checkSlash.unmergedCommits, 0, 'commits merged into local slash base branch feat/parent count as 0 unmerged');
+  assert.equal(checkSlash.safe, true);
+  let holdBlockedDuringRemoval = false;
+  const slashRemoved = await wt.removeWorkspace(slashChild.rawPath, {
+    force: false,
+    confirmToken: checkSlash.confirmToken,
+    runningServers: slashServers,
+    stopServersFn: async () => {
+      try { wt.holdWorkspace(slashChild.rawPath, { tool: 'codex' }); } catch (e) { holdBlockedDuringRemoval = e.code === 'WORKSPACE_REMOVING'; }
+      return { failed: [] };
+    },
+  });
+  assert.equal(slashRemoved.ok, true);
+  assert.equal(holdBlockedDuringRemoval, true, 'holdWorkspace rejects with WORKSPACE_REMOVING while removal is in progress');
+  git(appDir, 'checkout', '-q', 'main');
+
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
 } finally {
   try { fs.unlinkSync(path.join(HOME, 'ws-link')); } catch { /* absent or windows */ }

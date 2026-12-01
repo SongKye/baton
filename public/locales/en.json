@@ -1651,5 +1651,8 @@
  "PR #{n} 머지 이후 로컬에 새 커밋 {c}개가 더 있어요.": "{c} new local commit(s) were added after PR #{n} was merged.",
  "PR #{n}이 머지됐지만 현재 커밋과 일치하는지 확인하지 못했어요.": "PR #{n} is merged, but couldn't confirm it matches the current commit.",
  "폴더가 커서 설정 파일(.env) 전체를 확인하지 못했어요. 중요한 설정 파일이 없는지 확인해주세요.": "Couldn't scan every folder for settings files (.env). Check that no important config files will be lost.",
- "지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.": "Switched to another branch ({branch}), so only the folder will be removed and the branch will be kept."
+ "지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.": "Switched to another branch ({branch}), so only the folder will be removed and the branch will be kept.",
+ "작업 공간 상태가 방금 바뀌었어요. 최신 상태를 다시 확인해주세요": "This work area changed just now. Review the updated status before removing",
+ "방금 작업 공간 상태가 바뀌었어요. 최신 내용을 다시 확인해주세요.": "This work area changed just now. Please review the updated details.",
+ "Git 상태를 정확히 확인하지 못했어요. 커밋되지 않은 변경이나 머지되지 않은 커밋이 있을 수 있어요.": "Couldn't verify the Git status. There may be uncommitted changes or unmerged commits."
 }

@@ -448,6 +448,7 @@ body.kb-open .newbar { max-height: 40%; }
 .garea-meta svg.i.inl { flex: none; margin-right: 0; }
 .garea-rm { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--danger); }
 .garea-rm svg.i.inl { width: 14px; height: 14px; margin-right: 0; }
+#pgit.is-switching .garea-bar, #pgit.is-switching .gcard, #pgit.is-switching .compact-empty { opacity: .55; transition: opacity .15s ease; }
 .wsrm-box { display: flex; flex-direction: column; gap: 10px; padding: 0 8px 4px; }
 .wsrm-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; }
 .wsrm-ck { font-size: 13.5px; }

@@ -1594,7 +1594,6 @@ async function askAiAboutFile(ctx, filePath, btn) {
 
 /** Phase 2 (#137): inspect merge/dirty/.env status and safely remove a work area. */
 function removeWorkspaceSheet(area, onRemoved) {
-  const title = area.name && area.name !== area.branch ? `${area.name} · ${area.current || area.branch}` : (area.current || area.branch);
   sheet({
     title: t('작업 공간 정리'),
     closable: true,
@@ -1605,61 +1604,84 @@ function removeWorkspaceSheet(area, onRemoved) {
       const okBtn = $('[data-wsrm-ok]', el);
       $('[data-wsrm-cancel]', el).onclick = () => close();
       let check = null;
+      let canDelBranch = false;
+
+      const renderCheck = (next, staleNotice = false) => {
+        check = next;
+        okBtn.classList.remove('primary', 'danger-fill');
+        okBtn.textContent = t('작업 공간 정리');
+        okBtn.hidden = false;
+        if (check.gone) {
+          box.innerHTML = `<div class="banner">${glyph('checkCircle', 'inl')}<span class="bt">${t('작업 공간 정리가 끝났어요. 폴더는 이미 없어요.')}</span></div>`;
+          okBtn.hidden = true;
+          okBtn.disabled = true;
+          onRemoved?.();
+          return;
+        }
+        const prevBr = $('[data-wsrm-br]', box);
+        const keepChecked = prevBr ? prevBr.checked : true;
+        const notes = [];
+        if (staleNotice) {
+          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('방금 작업 공간 상태가 바뀌었어요. 최신 내용을 다시 확인해주세요.')}</span></div>`);
+        }
+        const blocked = check.runningSessions?.length > 0;
+        if (blocked) {
+          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에서 AI가 작업 중이에요. 응답이 끝난 뒤 정리할 수 있어요.')}</span></div>`);
+        } else if (check.pr?.state === 'MERGED' && check.prMergedCurrent) {
+          notes.push(`<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('PR #{n}이 머지됐어요. 안심하고 정리할 수 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
+        } else if (check.pr?.state === 'MERGED' && !check.prMergedCurrent) {
+          const msg = check.commitsAfterMerge > 0
+            ? t('PR #{n} 머지 이후 로컬에 새 커밋 {c}개가 더 있어요.', { n: check.pr.number || '', c: check.commitsAfterMerge })
+            : t('PR #{n}이 머지됐지만 현재 커밋과 일치하는지 확인하지 못했어요.', { n: check.pr.number || '' });
+          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${msg}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
+        } else if (check.pr?.state === 'OPEN') {
+          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('PR #{n}이 아직 열려 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
+        }
+        if (check.gitCheckFailed) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('Git 상태를 정확히 확인하지 못했어요. 커밋되지 않은 변경이나 머지되지 않은 커밋이 있을 수 있어요.')}</span></div>`);
+        if (check.moved) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
+        if (check.dirty > 0) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('커밋하지 않은 변경 {n}개가 사라져요.', { n: check.dirty })}</span></div>`);
+        if (check.unmergedCommits > 0 && !check.prMergedCurrent && !(check.pr?.state === 'MERGED' && check.commitsAfterMerge > 0)) {
+          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('아직 머지되지 않은 커밋 {n}개가 있어요.', { n: check.unmergedCommits })}</span></div>`);
+        }
+        if (check.uniqueEnvFiles?.length) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에만 있거나 바뀐 설정 파일({files})도 함께 지워져요.', { files: esc(check.uniqueEnvFiles.slice(0, 4).join(', ')) })}</span></div>`);
+        if (check.envScanIncomplete) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('폴더가 커서 설정 파일(.env) 전체를 확인하지 못했어요. 중요한 설정 파일이 없는지 확인해주세요.')}</span></div>`);
+        if (check.runningServers?.length) notes.push(`<div class="banner">${glyph('alert', 'inl')}<span class="bt">${t('실행 중인 개발 서버({ports})도 함께 중지해요.', { ports: check.runningServers.map((s) => `:${s.port}`).join(', ') })}</span></div>`);
+
+        canDelBranch = Boolean(!check.moved && check.branch && !check.detached && !/^(main|master|head)$/i.test(check.branch));
+        const heading = check.name && check.name !== check.branch ? `${check.name} · ${check.branch}` : (check.branch || area.current || area.branch);
+        box.innerHTML = `<div class="wsrm-head">${glyph('branch', 'inl')}<b>${esc(heading)}</b><span class="small muted">${esc(check.path)}</span></div>
+          ${notes.join('')}
+          ${canDelBranch && !blocked ? `<label class="ck wsrm-ck"><input type="checkbox" data-wsrm-br ${keepChecked ? 'checked' : ''}><span>${t('로컬 브랜치({branch})도 함께 삭제', { branch: esc(check.branch) })}</span></label>` : ''}
+          <div class="wshint">${t('정리해도 대화 기록은 원래 프로젝트에서 읽기 전용으로 볼 수 있어요.')}</div>`;
+
+        okBtn.classList.add(check.safe ? 'primary' : 'danger-fill');
+        okBtn.disabled = blocked;
+      };
+
       try {
-        check = await api(`/api/workspaces/removal-check?path=${encodeURIComponent(area.path)}`);
+        renderCheck(await api(`/api/workspaces/removal-check?path=${encodeURIComponent(area.path)}`));
       } catch (e) {
         box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${esc(e.message)}</span></div>`;
         return;
       }
-      if (check.gone) {
-        box.innerHTML = `<div class="banner">${glyph('checkCircle', 'inl')}<span class="bt">${t('작업 공간 정리가 끝났어요. 폴더는 이미 없어요.')}</span></div>`;
-        okBtn.hidden = true;
-        onRemoved?.();
-        return;
-      }
-      const notes = [];
-      const blocked = check.runningSessions?.length > 0;
-      if (blocked) {
-        notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에서 AI가 작업 중이에요. 응답이 끝난 뒤 정리할 수 있어요.')}</span></div>`);
-      } else if (check.pr?.state === 'MERGED' && check.prMergedCurrent) {
-        notes.push(`<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('PR #{n}이 머지됐어요. 안심하고 정리할 수 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
-      } else if (check.pr?.state === 'MERGED' && !check.prMergedCurrent) {
-        const msg = check.commitsAfterMerge > 0
-          ? t('PR #{n} 머지 이후 로컬에 새 커밋 {c}개가 더 있어요.', { n: check.pr.number || '', c: check.commitsAfterMerge })
-          : t('PR #{n}이 머지됐지만 현재 커밋과 일치하는지 확인하지 못했어요.', { n: check.pr.number || '' });
-        notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${msg}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
-      } else if (check.pr?.state === 'OPEN') {
-        notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('PR #{n}이 아직 열려 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
-      }
-      if (check.moved) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
-      if (check.dirty > 0) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('커밋하지 않은 변경 {n}개가 사라져요.', { n: check.dirty })}</span></div>`);
-      if (check.unmergedCommits > 0 && !check.prMergedCurrent && !(check.pr?.state === 'MERGED' && check.commitsAfterMerge > 0)) {
-        notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('아직 머지되지 않은 커밋 {n}개가 있어요.', { n: check.unmergedCommits })}</span></div>`);
-      }
-      if (check.uniqueEnvFiles?.length) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에만 있거나 바뀐 설정 파일({files})도 함께 지워져요.', { files: esc(check.uniqueEnvFiles.slice(0, 4).join(', ')) })}</span></div>`);
-      if (check.envScanIncomplete) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('폴더가 커서 설정 파일(.env) 전체를 확인하지 못했어요. 중요한 설정 파일이 없는지 확인해주세요.')}</span></div>`);
-      if (check.runningServers?.length) notes.push(`<div class="banner">${glyph('alert', 'inl')}<span class="bt">${t('실행 중인 개발 서버({ports})도 함께 중지해요.', { ports: check.runningServers.map((s) => `:${s.port}`).join(', ') })}</span></div>`);
 
-      const canDelBranch = Boolean(!check.moved && check.branch && !check.detached && !/^(main|master|head)$/i.test(check.branch));
-      box.innerHTML = `<div class="wsrm-head">${glyph('branch', 'inl')}<b>${esc(title)}</b><span class="small muted">${esc(check.path)}</span></div>
-        ${notes.join('')}
-        ${canDelBranch && !blocked ? `<label class="ck wsrm-ck"><input type="checkbox" data-wsrm-br checked><span>${t('로컬 브랜치({branch})도 함께 삭제', { branch: esc(check.branch) })}</span></label>` : ''}
-        <div class="wshint">${t('정리해도 대화 기록은 원래 프로젝트에서 읽기 전용으로 볼 수 있어요.')}</div>`;
-
-      if (blocked) return;
-      okBtn.disabled = false;
-      if (!check.safe) okBtn.classList.replace('primary', 'danger-fill');
       okBtn.onclick = async () => {
+        if (!check || check.gone) return;
         okBtn.disabled = true;
         okBtn.textContent = t('정리 중…');
         const deleteBranch = canDelBranch ? Boolean($('[data-wsrm-br]', box)?.checked) : false;
         try {
-          const r = await api('/api/workspaces/remove', { body: { path: check.path, force: !check.safe, deleteBranch } });
+          const r = await api('/api/workspaces/remove', { body: { path: check.path, force: !check.safe, deleteBranch, confirmToken: check.confirmToken } });
           toast(r.branchDeleted ? t('작업 공간을 정리했어요 (브랜치도 삭제)') : t('작업 공간을 정리했어요'));
           for (const w of r.warnings || []) toast(w, true);
           close(true);
           onRemoved?.();
         } catch (e) {
+          if ((e.data?.code === 'STATE_CHANGED' || e.data?.code === 'NEEDS_CONFIRM') && e.data?.check) {
+            renderCheck(e.data.check, true);
+            toast(e.message, true);
+            return;
+          }
           toast(e.message, true);
           okBtn.disabled = false;
           okBtn.textContent = t('작업 공간 정리');
@@ -1728,6 +1750,19 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
   if (!el) return;
   let currentNode = el;
   let switchSeq = 0;
+  let renderedArea = ctx.areaPath || '';
+  let pendingArea = renderedArea;
+  const setSwitching = (targetArea, loading) => {
+    if (!currentNode.isConnected) return;
+    currentNode.classList.toggle('is-switching', loading);
+    $$('[data-git-area]', currentNode).forEach((c) => {
+      const on = (c.dataset.gitArea || '') === targetArea;
+      c.classList.toggle('on', on);
+      c.setAttribute('aria-selected', String(on));
+    });
+    $$('[data-ws-remove], [data-git-ask], [data-git-diff-all], [data-git-file], [data-git-commit], [data-git-refresh]', currentNode)
+      .forEach((btn) => { btn.disabled = loading; });
+  };
   const swap = (nextCtx, html) => {
     const tmp = document.createElement('div');
     tmp.innerHTML = html;
@@ -1735,6 +1770,8 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
     if (freshEl && currentNode.isConnected) {
       currentNode.replaceWith(freshEl);
       currentNode = freshEl;
+      renderedArea = nextCtx.areaPath || '';
+      pendingArea = renderedArea;
       wire(freshEl, nextCtx);
     }
   };
@@ -1742,6 +1779,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
     $('[data-git-refresh]', node)?.addEventListener('click', async () => {
       if (!curCtx.areaPath) { onRefresh?.(); return; }
       const my = ++switchSeq;
+      setSwitching(renderedArea, true);
       try {
         const r = await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git?area=${encodeURIComponent(curCtx.areaPath)}&fresh=1`);
         if (my !== switchSeq || !currentNode.isConnected) return;
@@ -1750,7 +1788,13 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
           nextCtx.workAreas = (curCtx.workAreas || []).map((a) => (a.path === curCtx.areaPath ? { ...a, ...r.workspace, dirty: r.git?.dirty || 0 } : a));
         }
         swap(nextCtx, gitPanelHtml(r.git, { attr: curCtx.attr || '', repo: curCtx.repo, workAreas: nextCtx.workAreas, activeArea: curCtx.areaPath, rootGit: curCtx.rootGit }));
-      } catch (e) { if (my === switchSeq) { toast(e.message, true); onRefresh?.(); } }
+      } catch (e) {
+        if (my === switchSeq) {
+          setSwitching(renderedArea, false);
+          toast(e.message, true);
+          onRefresh?.();
+        }
+      }
     });
     $('[data-git-diff-all]', node)?.addEventListener('click', () => openGitDiffSheet(curCtx, null));
     $$('[data-git-file]', node).forEach((b) => {
@@ -1765,24 +1809,34 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
     $$('[data-git-area]', node).forEach((b) => {
       b.onclick = async () => {
         const nextArea = b.dataset.gitArea || '';
-        if (nextArea === (curCtx.areaPath || '')) return;
+        if (nextArea === pendingArea) return;
         const my = ++switchSeq;
-        onAreaChange?.(nextArea);
-        // Highlight the tapped chip immediately so rapid A -> B taps always reflect the latest click.
-        $$('[data-git-area]', currentNode).forEach((c) => {
-          const on = (c.dataset.gitArea || '') === nextArea;
-          c.classList.toggle('on', on);
-          c.setAttribute('aria-selected', String(on));
-        });
+        pendingArea = nextArea;
+        // Switching back to the already rendered area cancels any in-flight request for another area immediately.
+        if (nextArea === renderedArea) {
+          setSwitching(renderedArea, false);
+          onAreaChange?.(renderedArea);
+          return;
+        }
+        setSwitching(nextArea, true);
         try {
           const r = nextArea
             ? await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git?area=${encodeURIComponent(nextArea)}`)
-            : { git: curCtx.rootGit || curCtx.git, workspace: null };
+            : (curCtx.rootGit
+              ? { git: curCtx.rootGit, workspace: null }
+              : await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git`));
           if (my !== switchSeq || !currentNode.isConnected) return;
           const nextCtx = { ...curCtx, git: r.git, areaPath: nextArea };
-          swap(nextCtx, gitPanelHtml(r.git, { attr: curCtx.attr || '', repo: curCtx.repo, workAreas: curCtx.workAreas, activeArea: nextArea, rootGit: curCtx.rootGit }));
+          if (nextArea && r.workspace) {
+            nextCtx.workAreas = (curCtx.workAreas || []).map((a) => (a.path === nextArea ? { ...a, ...r.workspace, dirty: r.git?.dirty || 0 } : a));
+          }
+          onAreaChange?.(nextArea);
+          swap(nextCtx, gitPanelHtml(r.git, { attr: curCtx.attr || '', repo: curCtx.repo, workAreas: nextCtx.workAreas, activeArea: nextArea, rootGit: curCtx.rootGit }));
         } catch (e) {
-          if (my === switchSeq) toast(e.message, true);
+          if (my !== switchSeq || !currentNode.isConnected) return;
+          pendingArea = renderedArea;
+          setSwitching(renderedArea, false);
+          toast(e.message, true);
         }
       };
     });

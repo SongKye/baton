@@ -44,7 +44,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
-import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, sameDir, realDir } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -404,9 +404,14 @@ route('POST', '/api/run', async (req) => {
     }
     title = clip(b.prompt, 60);
   }
-  let images = [];
-  try { images = await saveImages(b.tool, cwd, decodedImages); } catch (e) { return [400, { error: e.message }]; }
+  let releaseWorkspace = () => {};
+  try { releaseWorkspace = holdWorkspace(cwd, { tool: b.tool, title }); } catch (e) { return [409, { error: e.message, code: e.code }]; }
   try {
+    let images = [];
+    if (decodedImages.length) {
+      assertWorkspaceUsable(cwd);
+      try { images = await saveImages(b.tool, cwd, decodedImages); } catch (e) { return [400, { error: e.message }]; }
+    }
     const prompt0 = String(b.prompt || '');
     const sessionKey = b.sessionId ? `${b.tool}:${b.sessionId}` : null;
     if (sessionKey && b.askRequestId) {
@@ -417,6 +422,7 @@ route('POST', '/api/run', async (req) => {
     }
     const prompt1 = sessionKey ? consumeMoveNote(sessionKey, prompt0) : prompt0;
     const mem = await memory.withMemory({ tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt1 });
+    assertWorkspaceUsable(cwd);
     // First turn of a new session in a work area: which folder/branch it owns and how to push (hidden from the chat).
     const wsNote = b.sessionId ? '' : workspaceNote(cwd, created || {});
     const run = startRun({
@@ -434,7 +440,10 @@ route('POST', '/api/run', async (req) => {
     const workspace = created ? { name: created.name, branch: created.branch, path: created.path, repo: created.repo, project: shortHome(created.repo), base: created.base, copied: created.copied, warnings: created.warnings } : undefined;
     return { run: publicRun(run), workspace };
   } catch (e) {
-    return [e.code === 'BUSY' ? 409 : 400, { error: e.message, runId: e.runId }];
+    const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+    return [status, { error: e.message, ...(e.code ? { code: e.code } : {}), ...(e.runId ? { runId: e.runId } : {}) }];
+  } finally {
+    releaseWorkspace();
   }
 });
 
@@ -501,6 +510,7 @@ route('POST', '/api/workspaces/remove', async (req) => {
     const r = await removeWorkspace(cwd, {
       force: Boolean(b.force),
       deleteBranch: b.deleteBranch !== false,
+      confirmToken: b.confirmToken ? String(b.confirmToken) : null,
       liveSessions: live,
       activeRuns: getActiveRuns(),
       getActiveRuns,
@@ -511,7 +521,7 @@ route('POST', '/api/workspaces/remove', async (req) => {
     return r;
   } catch (e) {
     const status = e.code === 'NOT_FOUND' ? 404
-      : (e.code === 'RUNNING' || e.code === 'NEEDS_CONFIRM' || e.code === 'SERVER_STOP_FAILED' ? 409 : 400);
+      : (e.code === 'RUNNING' || e.code === 'NEEDS_CONFIRM' || e.code === 'STATE_CHANGED' || e.code === 'SERVER_STOP_FAILED' ? 409 : 400);
     return [status, { error: e.message, code: e.code || null, ...(e.check ? { check: e.check } : {}) }];
   }
 });
@@ -797,7 +807,10 @@ route('POST', '/api/handoff', async (req) => {
     });
     const { run, note } = r2;
     return { run: publicRun(run), note, summarized: r2.summarized, summaryFailed: r2.summaryFailed };
-  } catch (e) { return [e.code === 'BUSY' ? 409 : 400, { error: e.message }]; }
+  } catch (e) {
+    const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+    return [status, { error: e.message, ...(e.code ? { code: e.code } : {}) }];
+  }
 });
 route('GET', '/api/handoff/preview/:tool/:id', async (req, url, { tool, id }) => {
   const s = await findSession(tool, decodeURIComponent(id));

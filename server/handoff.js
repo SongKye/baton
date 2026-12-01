@@ -28,7 +28,7 @@ import { spawnCli } from './platform.js';
 import { tr } from './i18n.js';
 import { CLAUDE_HOME } from './env.js';
 import { withMemory } from './memory.js';
-import { workspaceFor, isGone, sessionFolder, workspaceNote } from './worktrees.js';
+import { workspaceFor, isGone, sessionFolder, workspaceNote, assertWorkspaceUsable, holdWorkspace } from './worktrees.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS session_links (
   from_key TEXT NOT NULL, to_key TEXT NOT NULL, created INTEGER NOT NULL, note TEXT,
@@ -266,6 +266,8 @@ export function agentSummary(s, { timeoutMs = 180_000 } = {}) {
 }
 
 async function writeNote(cwd, s, text) {
+  assertWorkspaceUsable(cwd);
+  if (!fs.existsSync(cwd)) throw new Error(tr('세션의 작업 폴더를 찾을 수 없어요'));
   const dir = path.join(cwd, '.baton', 'handoff');
   await fsp.mkdir(dir, { recursive: true });
   await fsp.writeFile(path.join(cwd, '.baton', '.gitignore'), '*\n').catch(() => {});
@@ -297,34 +299,41 @@ export async function handoff({ fromTool, fromId, toTool, toSessionId, prompt, m
   if (!s) throw new Error(tr('세션을 찾을 수 없어요'));
   const cwd = sessionFolder(s); // throws for a removed work area instead of handing over into the original folder
   if (!cwd || !fs.existsSync(cwd)) throw new Error(tr('세션의 작업 폴더를 찾을 수 없어요'));
-  const msgs = await readMessages(s);
-  const summary = mode === 'summary' ? await agentSummary(s) : null;
-  const note = await buildHandoffNote(s, msgs, { agentSummary: summary });
-  const file = await writeNote(cwd, s, note);
-  const rel = path.relative(cwd, file);
-  const ask = String(prompt || '').trim() || 'Continue the work from where it stopped.';
-  const check = 'Before changing anything, start your reply with 2-4 short lines: what you understand was being done, what state it is in, and what you will do next. Then proceed.';
-  const composed = toSessionId
-    ? `While you were paused, this work continued in another agent (${toolName(fromTool)}). Read \`${rel}\` first — it records what happened there (decisions, files changed, where it stopped). Check the files' current state. ${check}\n\nUser's request: ${ask}`
-    : `You are continuing a session handed over from ${toolName(fromTool)} (it ran low on usage limits). First read \`${rel}\` in this folder — it has the goal, decisions, files touched, git state and where it stopped. Check the current state of the files. ${check}\n\nUser's request: ${ask}`;
-  const fromKey = `${fromTool}:${fromId}`;
-  const mem = await withMemory({ tool: toTool, sessionId: toSessionId || null, cwd, prompt: composed, excludeSessionKey: fromKey, includeClaudeMemory: false });
-  const wsNote = toSessionId ? '' : workspaceNote(cwd); // a new session in a work area learns which branch it owns
-  const run = startRun({
-    tool: toTool, sessionId: toSessionId || null, cwd, prompt: composed, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
-    model, effort, perm, title: s.title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
-  });
-  const save = (id) => {
-    if (!id) return;
-    mem.markSeen(id);
-    link(fromKey, `${toTool}:${id}`, rel);
-    // a new session would otherwise be titled after the handoff instructions
-    if (!toSessionId && s.title) patchSessionMeta(`${toTool}:${id}`, { title: `↪ ${s.title}` });
-  };
-  if (run.sessionId) save(run.sessionId);
-  else {
-    const listener = (ev) => { if (ev.t === 'session') { save(ev.id); run.listeners.delete(listener); } };
-    run.listeners.add(listener);
+  // Hold the work area across async summary/note/memory prep so removal cannot delete it before startRun() registers.
+  const releaseWorkspace = holdWorkspace(cwd, { tool: toTool, title: s.title || '' });
+  try {
+    const msgs = await readMessages(s);
+    const summary = mode === 'summary' ? await agentSummary(s) : null;
+    const note = await buildHandoffNote(s, msgs, { agentSummary: summary });
+    const file = await writeNote(cwd, s, note);
+    const rel = path.relative(cwd, file);
+    const ask = String(prompt || '').trim() || 'Continue the work from where it stopped.';
+    const check = 'Before changing anything, start your reply with 2-4 short lines: what you understand was being done, what state it is in, and what you will do next. Then proceed.';
+    const composed = toSessionId
+      ? `While you were paused, this work continued in another agent (${toolName(fromTool)}). Read \`${rel}\` first — it records what happened there (decisions, files changed, where it stopped). Check the files' current state. ${check}\n\nUser's request: ${ask}`
+      : `You are continuing a session handed over from ${toolName(fromTool)} (it ran low on usage limits). First read \`${rel}\` in this folder — it has the goal, decisions, files touched, git state and where it stopped. Check the current state of the files. ${check}\n\nUser's request: ${ask}`;
+    const fromKey = `${fromTool}:${fromId}`;
+    const mem = await withMemory({ tool: toTool, sessionId: toSessionId || null, cwd, prompt: composed, excludeSessionKey: fromKey, includeClaudeMemory: false });
+    assertWorkspaceUsable(cwd);
+    const wsNote = toSessionId ? '' : workspaceNote(cwd); // a new session in a work area learns which branch it owns
+    const run = startRun({
+      tool: toTool, sessionId: toSessionId || null, cwd, prompt: composed, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
+      model, effort, perm, title: s.title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
+    });
+    const save = (id) => {
+      if (!id) return;
+      mem.markSeen(id);
+      link(fromKey, `${toTool}:${id}`, rel);
+      // a new session would otherwise be titled after the handoff instructions
+      if (!toSessionId && s.title) patchSessionMeta(`${toTool}:${id}`, { title: `↪ ${s.title}` });
+    };
+    if (run.sessionId) save(run.sessionId);
+    else {
+      const listener = (ev) => { if (ev.t === 'session') { save(ev.id); run.listeners.delete(listener); } };
+      run.listeners.add(listener);
+    }
+    return { run, note: rel, summarized: Boolean(summary), summaryFailed: mode === 'summary' && !summary };
+  } finally {
+    releaseWorkspace();
   }
-  return { run, note: rel, summarized: Boolean(summary), summaryFailed: mode === 'summary' && !summary };
 }
