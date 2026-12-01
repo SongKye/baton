@@ -1651,12 +1651,15 @@ function removeWorkspaceSheet(area, onRemoved) {
         }
         if (check.gitCheckFailed) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('Git 상태를 정확히 확인하지 못했어요. 커밋되지 않은 변경이나 머지되지 않은 커밋이 있을 수 있어요.')}</span></div>`);
         if (check.moved) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
+        else if (check.ambiguousOwner && !check.detached) notes.push(`<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('임시 브랜치({placeholder})에서 전환된 브랜치({branch})는 로컬 브랜치를 남기고 폴더만 정리해요.', { placeholder: esc(check.placeholder || ''), branch: esc(check.branch) })}</span></div>`);
         if (check.dirty > 0) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('커밋하지 않은 변경 {n}개가 사라져요.', { n: check.dirty })}</span></div>`);
         if (check.unmergedCommits > 0 && !check.prMergedCurrent && !(check.pr?.state === 'MERGED' && check.commitsAfterMerge > 0)) {
-          // merged and backed up are different things: say which one holds
+          // merged and backed up are different things; detached HEAD commits have no branch ref to preserve them
           notes.push(check.pushed === true
             ? `<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('아직 머지되지 않은 커밋 {n}개가 있지만, 원격 브랜치에 올라가 있어서 정리해도 사라지지 않아요.', { n: check.unmergedCommits })}</span></div>`
-            : `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('푸시도 머지도 안 된 커밋 {n}개가 있어요. 로컬 브랜치를 남겨두면 커밋은 그대로 보존돼요.', { n: check.unmergedCommits })}</span></div>`);
+            : check.detached
+              ? `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('브랜치에서 분리된 상태(detached HEAD)에 푸시·머지되지 않은 커밋 {n}개가 있어요. 작업 공간을 정리하면 이 커밋은 사라지니 남기려면 먼저 새 브랜치를 만들어주세요.', { n: check.unmergedCommits })}</span></div>`
+              : `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('푸시도 머지도 안 된 커밋 {n}개가 있어요. 로컬 브랜치를 남겨두면 커밋은 그대로 보존돼요.', { n: check.unmergedCommits })}</span></div>`);
         }
         if (check.uniqueEnvFiles?.length) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에만 있거나 바뀐 설정 파일({files})도 함께 지워져요.', { files: esc(check.uniqueEnvFiles.slice(0, 4).join(', ')) })}</span></div>`);
         if (check.envScanIncomplete) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('폴더가 커서 설정 파일(.env) 전체를 확인하지 못했어요. 중요한 설정 파일이 없는지 확인해주세요.')}</span></div>`);
@@ -1675,7 +1678,13 @@ function removeWorkspaceSheet(area, onRemoved) {
 
         okBtn.classList.add(check.safe ? 'primary' : 'danger-fill');
         // not safe: the button says what is given up, not just a red colour
-        if (!check.safe && !blocked) okBtn.textContent = check.dirty > 0 ? t('변경 {n}개 버리고 정리', { n: check.dirty }) : t('그래도 정리');
+        if (!check.safe && !blocked) {
+          okBtn.textContent = check.dirty > 0
+            ? t('변경 {n}개 버리고 정리', { n: check.dirty })
+            : (check.detached && check.unmergedCommits > 0 && check.pushed !== true
+              ? t('커밋 {n}개 버리고 정리', { n: check.unmergedCommits })
+              : t('그래도 정리'));
+        }
         okBtn.disabled = blocked;
       };
 

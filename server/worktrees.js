@@ -775,7 +775,7 @@ async function uniqueEnvFilesOf(w) {
     const nextFrontier = [];
     const heavyCands = [];
     for (const item of frontier) {
-      if (entries > ENV_SCAN_MAX_ENTRIES || cands.length >= ENV_SCAN_MAX_FILES) break;
+      if (entries > ENV_SCAN_MAX_ENTRIES || cands.length >= ENV_SCAN_MAX_FILES) { incomplete = true; break; }
       let list;
       try { list = fs.readdirSync(item.dir, { withFileTypes: true }); } catch { incomplete = true; continue; }
       for (const e of list) {
@@ -812,6 +812,7 @@ async function uniqueEnvFilesOf(w) {
     }
     frontier = nextFrontier;
   }
+  if (frontier.length > 0) incomplete = true;
   if (!cands.length) return { files: [], incomplete };
   const { ignored, failed } = await checkIgnoredPaths(w.path, cands);
   if (failed) incomplete = true;
@@ -892,6 +893,7 @@ function computeConfirmToken(s) {
     ownedBranch: s.ownedBranch || null,
     moved: Boolean(s.moved),
     detached: Boolean(s.detached),
+    ambiguousOwner: Boolean(s.ambiguousOwner),
     dirty: s.dirty,
     dirtyDigest: s.dirtyDigest || null,
     unmergedCommits: s.unmergedCommits,
@@ -908,24 +910,85 @@ function computeConfirmToken(s) {
   return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 24);
 }
 
-/** True when every commit on HEAD is on some remote branch (a backup exists); null when git can't tell. */
-async function pushedToRemote(w) {
+function countPorcelainZ(out) {
+  if (!out) return 0;
+  const parts = out.split('\0');
+  let count = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const rec = parts[i];
+    if (!rec) continue;
+    count++;
+    if ((rec[0] === 'R' || rec[0] === 'C' || rec[1] === 'R' || rec[1] === 'C') && i + 1 < parts.length) i++;
+  }
+  return count;
+}
+
+/**
+ * True ONLY when a live remote ref currently on the remote server contains HEAD (not merely a stale local
+ * `refs/remotes/...` tracking branch from before the branch was deleted or force-pushed remotely).
+ * Returns `false` if offline, unverified, or deleted remotely; `null` if local rev-list itself failed.
+ */
+async function pushedToRemote(w, headSha) {
   try {
     const out = await git(w.path, ['rev-list', '--count', 'HEAD', '--not', '--remotes'], { timeout: 6000 });
     const n = Number.parseInt(String(out).trim(), 10);
-    return Number.isFinite(n) && n >= 0 ? n === 0 : null;
+    if (!Number.isFinite(n) || n < 0) return null;
+    if (n > 0) return false;
   } catch { return null; }
+  if (!headSha) return false;
+  let refsOut, remotesOut;
+  try {
+    [refsOut, remotesOut] = await Promise.all([
+      git(w.path, ['branch', '-r', '--contains', 'HEAD', '--format=%(refname)'], { timeout: 6000 }),
+      git(w.path, ['remote'], { timeout: 5000 }),
+    ]);
+  } catch { return false; }
+  const remotes = remotesOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!remotes.length) return false;
+  const byRemote = new Map();
+  for (const ref of refsOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
+    if (!ref.startsWith('refs/remotes/')) continue;
+    const tail = ref.slice('refs/remotes/'.length);
+    const remote = remotes.find((r) => tail.startsWith(`${r}/`));
+    if (!remote) continue;
+    const br = tail.slice(remote.length + 1);
+    if (!br || br === 'HEAD') continue;
+    let list = byRemote.get(remote);
+    if (!list) { list = []; byRemote.set(remote, list); }
+    list.push(br);
+  }
+  if (!byRemote.size) return false;
+  const target = headSha.toLowerCase();
+  for (const [remote, branches] of byRemote) {
+    try {
+      const ls = await git(w.path, ['ls-remote', '--heads', remote, ...branches.slice(0, 20)], { timeout: 5000 });
+      for (const line of ls.split(/\r?\n/)) {
+        const m = /^([0-9a-f]{40,})\s+refs\/heads\//i.exec(line.trim());
+        if (!m) continue;
+        const oid = m[1].toLowerCase();
+        if (oid === target) return true;
+        // Remote branch may have advanced past HEAD: if that OID is known locally and descends from HEAD, HEAD is backed up.
+        try {
+          await git(w.path, ['merge-base', '--is-ancestor', target, oid], { timeout: 4000 });
+          return true;
+        } catch { /* not known locally or not an ancestor */ }
+      }
+    } catch { /* offline / auth failure -> try next remote or fall back conservatively to false */ }
+  }
+  return false;
 }
 
 /**
  * Inspect a Baton work area before removal: running sessions/runs/holds/servers, uncommitted changes, unmerged commits,
- * GitHub PR merge state verified against HEAD (`headRefOid`), whether the commits are on a remote, and any `.env*`
- * files unique to or modified here. Fails closed (`gitCheckFailed: true`, `safe: false`) whenever a Git status/rev-list
- * check fails, and returns a `confirmToken` representing the inspected state so removal rejects stale confirmations.
+ * GitHub PR merge state verified against HEAD (`headRefOid`), whether the commits are verified on a live remote, and any
+ * `.env*` files unique to or modified here. Fails closed (`gitCheckFailed: true`, `safe: false`) whenever a Git
+ * status/rev-list check fails, and returns a `confirmToken` representing the inspected state so removal rejects stale
+ * confirmations (including files added inside an untracked directory).
  *
  * Merged (`prMergedCurrent`, `unmergedCommits === 0`) and backed up on a remote (`pushed`) are kept apart: either way
  * removing the folder and the local branch loses no commit, but only "merged" means the work landed. `canDeleteBranch`
- * says whether this work area owns a branch it may delete at all; `branchDeleteSafe` whether that loses nothing.
+ * says whether this work area unambiguously owns a branch it may delete; branches adopted while a placeholder branch
+ * remained (`ambiguousOwner`) are never auto-deleted so a branch created in another folder cannot be removed by mistake.
  */
 export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], activeRuns = [], runningServers = [] } = {}) {
   const w = workspaceFor(areaPath);
@@ -935,6 +998,7 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
   const hs = gone ? null : headState(w.path);
   const branch = hs?.branch || w.branch;
   const moved = Boolean(branch && branch !== w.branch);
+  const ambiguousOwner = Boolean(w.placeholder);
   const running = collectRunningIn(w.path, liveSessions, activeRuns);
   const servers = runningServers
     .filter((s) => s.running && s.rawCwd && isInside(realDir(s.rawCwd), w.path))
@@ -942,23 +1006,23 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
   if (gone) {
     const out = {
       path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, ownedBranch: w.branch,
-      moved: false, detached: false, gone: true, dirty: 0, unmergedCommits: 0, pushed: null, commitsAfterMerge: 0,
+      moved: false, detached: false, ambiguousOwner: false, placeholder: null, gone: true,
+      dirty: 0, unmergedCommits: 0, pushed: null, commitsAfterMerge: 0,
       gitCheckFailed: false, pr: null, prMergedCurrent: false, uniqueEnvFiles: [], envScanIncomplete: false,
       canDeleteBranch: false, branchDeleteSafe: false, runningSessions: running, runningServers: servers, safe: true,
     };
     return { ...out, confirmToken: computeConfirmToken(out) };
   }
-  const [statusRes, unmergedCommits, headSha, pr, envRes, pushed] = await Promise.all([
-    git(w.path, ['status', '--porcelain=v1'], { timeout: 6000 })
+  const [statusRes, unmergedCommits, headSha, pr, envRes] = await Promise.all([
+    git(w.path, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 6000 })
       .then((out) => ({ ok: true, out }))
       .catch(() => ({ ok: false, out: null })),
     countUnmergedCommits(w),
     commitOf(w.path, 'HEAD'),
     (hs?.detached || moved) ? Promise.resolve(null) : prStatusOf(w.repo, branch),
     uniqueEnvFilesOf(w),
-    pushedToRemote(w),
   ]);
-  const dirty = statusRes.ok ? (statusRes.out ? statusRes.out.split(/\r?\n/).filter(Boolean).length : 0) : null;
+  const dirty = statusRes.ok ? countPorcelainZ(statusRes.out) : null;
   const dirtyDigest = statusRes.ok ? crypto.createHash('sha256').update(statusRes.out || '').digest('hex').slice(0, 16) : null;
   let gitCheckFailed = !statusRes.ok || unmergedCommits === null || !headSha;
   let prMergedCurrent = false;
@@ -979,13 +1043,16 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
       }
     }
   }
+  // Only verify live remote refs when commits are not already merged (avoids unnecessary `ls-remote` network calls).
+  const pushed = (!gitCheckFailed && !prMergedCurrent && unmergedCommits !== 0) ? await pushedToRemote(w, headSha) : null;
   const commitsKept = !gitCheckFailed && (prMergedCurrent || unmergedCommits === 0 || pushed === true);
   const safe = commitsKept && running.length === 0 && !moved && dirty === 0 && envRes.files.length === 0 && !envRes.incomplete;
   const detached = Boolean(hs?.detached);
-  const canDeleteBranch = Boolean(!moved && !detached && branch && !isDefaultBranchName(branch, w.base));
+  const canDeleteBranch = Boolean(!moved && !detached && !ambiguousOwner && branch && !isDefaultBranchName(branch, w.base));
   const result = {
     path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, ownedBranch: w.branch,
-    moved, detached, gone: false, dirty, unmergedCommits, pushed, commitsAfterMerge,
+    moved, detached, ambiguousOwner, placeholder: w.placeholder || null, gone: false,
+    dirty, unmergedCommits, pushed, commitsAfterMerge,
     gitCheckFailed, pr, prMergedCurrent, uniqueEnvFiles: envRes.files, envScanIncomplete: envRes.incomplete,
     canDeleteBranch, branchDeleteSafe: canDeleteBranch && commitsKept,
     runningSessions: running, runningServers: servers, safe,
@@ -1010,6 +1077,12 @@ export async function removeWorkspace(areaPath, {
   const w = workspaceFor(areaPath);
   if (!w) throw fail(tr('작업 공간을 찾을 수 없어요'), 'NOT_FOUND');
   return serialize(w.repo, async () => {
+    // Reject synchronously BEFORE adding to `removingPaths` if a run or preparation hold (e.g. handoff summary)
+    // already owns this work area, so an incoming removal request never aborts work that started first.
+    const preRuns = getActiveRuns ? getActiveRuns() : activeRuns;
+    if (collectRunningIn(w.path, liveSessions, preRuns).length > 0) {
+      throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 정리해주세요'), 'RUNNING');
+    }
     removingPaths.add(w.path);
     try {
       const latestRuns = getActiveRuns ? getActiveRuns() : activeRuns;
@@ -1070,12 +1143,21 @@ export async function removeWorkspace(areaPath, {
       if (deleteBranch && check.canDeleteBranch) {
         const repoCur = (await currentBranch(w.repo)).branch;
         if (repoCur !== check.branch) {
-          const flag = check.branchDeleteSafe || (forceDeleteBranch && !check.gitCheckFailed) ? '-D' : '-d';
-          try {
-            await git(w.repo, ['branch', flag, '--', check.branch], { timeout: 10000 });
-            branchDeleted = true;
-          } catch (e) {
-            warnings.push(tr('작업 공간 폴더는 지웠지만 로컬 브랜치({branch})는 남았어요: {msg}', { branch: check.branch, msg: gitErr(e) }));
+          // When Git checks succeeded and confirmed unmerged/unverified-remote commits without explicit forceDeleteBranch,
+          // keep the branch directly: `git branch -d` can still delete a branch if a stale local upstream tracking ref matches it.
+          if (!check.gitCheckFailed && !check.branchDeleteSafe && !forceDeleteBranch) {
+            warnings.push(tr('작업 공간 폴더는 지웠지만 로컬 브랜치({branch})는 남았어요: {msg}', {
+              branch: check.branch,
+              msg: tr('아직 머지되지 않았거나 원격에서 확인되지 않은 커밋이 있어요'),
+            }));
+          } else {
+            const flag = check.branchDeleteSafe || (forceDeleteBranch && !check.gitCheckFailed) ? '-D' : '-d';
+            try {
+              await git(w.repo, ['branch', flag, '--', check.branch], { timeout: 10000 });
+              branchDeleted = true;
+            } catch (e) {
+              warnings.push(tr('작업 공간 폴더는 지웠지만 로컬 브랜치({branch})는 남았어요: {msg}', { branch: check.branch, msg: gitErr(e) }));
+            }
           }
         }
       }

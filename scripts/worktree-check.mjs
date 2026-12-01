@@ -639,6 +639,88 @@ try {
   assert.equal(notFreed.branch, 'feat/keep-commits-2', 'a branch that still exists is never reused');
   wt.setPrStatusFn(null);
 
+  // Review round 4 P1 #1: a stale local remote-tracking ref after the branch was deleted on origin must NOT count as pushed
+  const staleRem = await wt.createWorkspace({ cwd: appDir, name: 'stale-remote', copySettings: false });
+  write(path.join(staleRem.rawPath, 'sr.txt'), 'remote then deleted\n');
+  git(staleRem.rawPath, 'add', 'sr.txt');
+  git(staleRem.rawPath, 'commit', '-qm', 'sr work');
+  git(staleRem.rawPath, 'push', '-q', '-u', 'origin', staleRem.branch);
+  const checkLiveRem = await wt.inspectWorkspaceForRemoval(staleRem.rawPath);
+  assert.equal(checkLiveRem.pushed, true, 'verified on live remote before deletion');
+  assert.equal(checkLiveRem.branchDeleteSafe, true);
+  // Delete the remote branch from another clone; appDir still keeps its stale refs/remotes/origin/<branch>
+  git(other, 'push', '-q', 'origin', `:${staleRem.branch}`);
+  const checkGoneRem = await wt.inspectWorkspaceForRemoval(staleRem.rawPath);
+  assert.equal(checkGoneRem.pushed, false, 'deleted remote branch is no longer treated as backed up');
+  assert.equal(checkGoneRem.branchDeleteSafe, false);
+  assert.equal(checkGoneRem.safe, false);
+  const staleRemRemoved = await wt.removeWorkspace(staleRem.rawPath, { force: true, deleteBranch: true, confirmToken: checkGoneRem.confirmToken });
+  assert.equal(staleRemRemoved.branchDeleted, false, 'local branch is preserved when remote copy is gone');
+  assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${staleRem.branch}`], { cwd: appDir }).status, 0);
+
+  // Review round 4 P1 #2: branch created in another folder after work area creation is NEVER auto-deleted
+  const ambig = await wt.createWorkspace({ cwd: appDir, name: '모호한 브랜치', copySettings: false });
+  git(appDir, 'branch', 'from-main-dir', 'refs/remotes/origin/main');
+  git(ambig.rawPath, 'checkout', '-q', 'from-main-dir');
+  const checkAmbig = await wt.inspectWorkspaceForRemoval(ambig.rawPath);
+  assert.equal(checkAmbig.ambiguousOwner, true, 'placeholder-leftover adoption marks ambiguousOwner');
+  assert.equal(checkAmbig.canDeleteBranch, false, 'ambiguous branch is excluded from deletion');
+  assert.equal(checkAmbig.branchDeleteSafe, false);
+  const ambigRemoved = await wt.removeWorkspace(ambig.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true, confirmToken: checkAmbig.confirmToken });
+  assert.equal(ambigRemoved.branchDeleted, false, 'external branch created in original folder is never deleted');
+  assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/from-main-dir'], { cwd: appDir }).status, 0);
+
+  // Review round 4 P1 #3: adding a second file inside an untracked directory invalidates confirmToken
+  const udir = await wt.createWorkspace({ cwd: appDir, name: 'untracked-dir', copySettings: false });
+  write(path.join(udir.rawPath, 'notes', 'one.txt'), 'one\n');
+  const checkUdir1 = await wt.inspectWorkspaceForRemoval(udir.rawPath);
+  assert.equal(checkUdir1.dirty, 1);
+  write(path.join(udir.rawPath, 'notes', 'two.txt'), 'two\n');
+  let udirErr = null;
+  try {
+    await wt.removeWorkspace(udir.rawPath, { force: true, confirmToken: checkUdir1.confirmToken });
+  } catch (e) { udirErr = e; }
+  assert.equal(udirErr?.code, 'STATE_CHANGED', 'new file inside an untracked directory invalidates confirmToken');
+  assert.equal(udirErr?.check?.dirty, 2);
+  assert.ok(fs.existsSync(path.join(udir.rawPath, 'notes', 'two.txt')), 'new file remains intact after STATE_CHANGED');
+
+  // Review round 4 P2 #4: detached HEAD local commit is flagged as detached + unpushed + unsafe
+  const det = await wt.createWorkspace({ cwd: appDir, name: 'detached-commit', copySettings: false });
+  git(det.rawPath, 'checkout', '-q', '--detach', 'HEAD');
+  write(path.join(det.rawPath, 'det.txt'), 'detached work\n');
+  git(det.rawPath, 'add', 'det.txt');
+  git(det.rawPath, 'commit', '-qm', 'detached commit');
+  const checkDet = await wt.inspectWorkspaceForRemoval(det.rawPath);
+  assert.equal(checkDet.detached, true);
+  assert.equal(checkDet.unmergedCommits, 1);
+  assert.equal(checkDet.pushed, false);
+  assert.equal(checkDet.canDeleteBranch, false);
+  assert.equal(checkDet.safe, false);
+
+  // Review round 4 P2 #5: hitting the 100 .env file cap with unvisited subdirectories marks envScanIncomplete=true
+  const env100 = await wt.createWorkspace({ cwd: appDir, name: 'env-cap', copySettings: false });
+  for (let i = 1; i <= 100; i++) {
+    write(path.join(appDir, `.env.cap${i}`), `V=${i}\n`);
+    write(path.join(env100.rawPath, `.env.cap${i}`), `V=${i}\n`);
+  }
+  write(path.join(env100.rawPath, 'subcap', '.env'), 'UNIQUE_SUB=1\n');
+  const checkEnv100 = await wt.inspectWorkspaceForRemoval(env100.rawPath);
+  assert.equal(checkEnv100.envScanIncomplete, true, '100 .env cap with unvisited subdir marks scan incomplete');
+  assert.equal(checkEnv100.safe, false);
+  for (let i = 1; i <= 100; i++) fs.unlinkSync(path.join(appDir, `.env.cap${i}`));
+
+  // Review round 4 P2 #6: incoming removal while a handoff hold is active fails with RUNNING without setting WORKSPACE_REMOVING
+  const raceWs = await wt.createWorkspace({ cwd: appDir, name: 'hold-race', copySettings: false });
+  const releaseRace = wt.holdWorkspace(raceWs.rawPath, { tool: 'codex', title: 'handoff summary' });
+  try {
+    const rmPromise = wt.removeWorkspace(raceWs.rawPath, { force: true });
+    // Synchronously right after calling removeWorkspace, the ongoing hold must NOT see WORKSPACE_REMOVING
+    assert.doesNotThrow(() => wt.assertWorkspaceUsable(raceWs.rawPath), 'active hold is not aborted with WORKSPACE_REMOVING by incoming removal');
+    await assert.rejects(rmPromise, (err) => err.code === 'RUNNING');
+  } finally {
+    releaseRace();
+  }
+
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
 } finally {
   try { fs.unlinkSync(path.join(HOME, 'ws-link')); } catch { /* absent or windows */ }

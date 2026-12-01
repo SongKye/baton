@@ -1660,5 +1660,9 @@
  "Git 상태를 확인하지 못해서, Git이 머지됐다고 확인한 경우에만 지워요.": "Couldn't check the Git state, so it's deleted only if Git confirms it's merged.",
  "켜면 푸시도 머지도 안 된 커밋 {n}개가 함께 사라져요.": "Turning this on also deletes {n} commit(s) that are neither pushed nor merged.",
  "변경 {n}개 버리고 정리": "Discard {n} change(s) and clean up",
+ "커밋 {n}개 버리고 정리": "Discard {n} commit(s) and clean up",
+ "임시 브랜치({placeholder})에서 전환된 브랜치({branch})는 로컬 브랜치를 남기고 폴더만 정리해요.": "Switched from the temporary branch ({placeholder}) to {branch}, so only the folder will be removed and the branch will be kept.",
+ "브랜치에서 분리된 상태(detached HEAD)에 푸시·머지되지 않은 커밋 {n}개가 있어요. 작업 공간을 정리하면 이 커밋은 사라지니 남기려면 먼저 새 브랜치를 만들어주세요.": "{n} unpushed, unmerged commit(s) are on a detached HEAD. Cleaning up will lose them — create a branch first to keep them.",
+ "아직 머지되지 않았거나 원격에서 확인되지 않은 커밋이 있어요": "there are commits not merged or not verified on a remote",
  "그래도 정리": "Clean up anyway"
 }
