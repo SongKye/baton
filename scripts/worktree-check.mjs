@@ -91,7 +91,7 @@ try {
   }
 
   // 2. create from the default branch: fetched first, no upstream, next to the project, settings copied
-  const a = await wt.createWorkspace({ cwd: appDir, name: 'Fix login bug!', prompt: '로그인 버그 고쳐줘' });
+  const a = await wt.createWorkspace({ cwd: appDir, name: 'Fix login bug!', prompt: '로그인 버그 고쳐줘', prefix: 'feat' });
   const A = path.join(real(ws), 'app-worktrees', 'fix-login-bug');
   assert.equal(a.branch, 'feat/fix-login-bug');
   assert.equal(a.rawPath, A);
@@ -113,37 +113,57 @@ try {
   assert.equal(git(appDir, 'rev-parse', 'HEAD'), localTip);
 
   // 3. names: collision suffix, standard prefixes, explicit prefix/name, non-Latin names + AI auto-rename, sub-folder kept
-  const a2 = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', copySettings: false });
+  const a2 = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', prefix: 'feat', copySettings: false });
   assert.equal(a2.branch, 'feat/fix-login-bug-2', 'taken name gets -2');
   assert.deepEqual(a2.copied, []);
   assert.ok(!fs.existsSync(path.join(a2.rawPath, '.env')), 'copy switched off');
   const k = await wt.createWorkspace({ cwd: appDir, name: '로그인 버그', copySettings: false });
-  assert.equal(k.branch, `feat/task-${mmdd()}`, 'a Korean name gives a neutral temporary branch');
+  assert.equal(k.branch, `task-${mmdd()}`, 'default auto prefix + Korean name gives a neutral temporary branch without forced feat/');
   assert.equal(k.autoNamed, true, 'temporary name is marked for AI auto-rename');
   assert.equal(k.name, '로그인 버그', 'the display name keeps the user words');
-  assert.match(wt.workspaceNote(k.rawPath), /git branch -m/, 'auto-named work area tells AI to rename before pushing');
+  assert.match(wt.workspaceNote(k.rawPath), /Conventional Commits prefix.*refactor\//, 'auto-named work area lists Conventional Commits prefixes for AI');
   // AI renames its temporary placeholder branch -> Baton adopts it cleanly without a "moved" warning
   git(k.rawPath, 'branch', '-m', 'fix/korean-login');
   const kView = wt.workspaceView(k.rawPath);
   assert.equal(kView.branch, 'fix/korean-login', 'AI rename is adopted as the work area branch');
   assert.equal(kView.moved, false, 'adopting an auto-named rename does not trigger a moved warning');
   assert.equal(kView.autoNamed, false);
+  // Auto prefix + bare English name: starts on bare slug and asks AI to add a fitting Conventional Commits prefix
+  const autoSlug = await wt.createWorkspace({ cwd: appDir, name: 'login-bug', prefix: 'auto', copySettings: false });
+  assert.equal(autoSlug.branch, 'login-bug', 'auto prefix + English name starts on bare slug');
+  assert.equal(autoSlug.autoNamed, true, 'auto prefix + bare slug is marked so AI can add a prefix');
+  assert.match(wt.workspaceNote(autoSlug.rawPath), /was created without a prefix.*git branch -m fix\/login-bug/, 'auto-prefix note states no prefix yet and suggests prefixing the user slug');
+  git(autoSlug.rawPath, 'branch', '-m', 'fix/login-bug');
+  assert.equal(wt.workspaceView(autoSlug.rawPath).branch, 'fix/login-bug');
+  assert.equal(wt.workspaceView(autoSlug.rawPath).moved, false);
+  assert.equal(wt.workspaceView(autoSlug.rawPath).autoNamed, false);
+  // Fixed prefix + empty/Korean name: keeps chosen prefix in placeholder and instructs AI to keep it
+  const fixedTemp = await wt.createWorkspace({ cwd: appDir, name: '', prefix: 'refactor', copySettings: false });
+  assert.equal(fixedTemp.branch, `refactor/task-${mmdd()}`, 'explicit Conventional Commits prefix kept on temporary branch');
+  assert.equal(fixedTemp.autoNamed, true);
+  assert.match(wt.workspaceNote(fixedTemp.rawPath), /keep the `refactor\/` prefix.*git branch -m refactor\/short-topic/, 'fixed-prefix note tells AI to preserve chosen prefix');
+  // No prefix + empty name: starts on bare temporary branch and instructs AI to rename without a prefix
+  const noneTemp = await wt.createWorkspace({ cwd: appDir, name: '', prefix: '', copySettings: false });
+  assert.match(noneTemp.branch, new RegExp(`^task-${mmdd()}(?:-\\d+)?$`), 'no-prefix temporary branch has no prefix');
+  assert.equal(noneTemp.autoNamed, true);
+  assert.match(wt.workspaceNote(noneTemp.rawPath), /without a prefix.*git branch -m short-topic/, 'no-prefix note tells AI not to add a prefix');
   // Explicit prefix in name wins over selector; empty prefix makes a bare branch name
   const fx = await wt.createWorkspace({ cwd: appDir, name: 'fix/pay-error', prefix: 'feat', copySettings: false });
   assert.equal(fx.branch, 'fix/pay-error', 'explicit prefix in name overrides selector');
   const bare = await wt.createWorkspace({ cwd: appDir, name: 'quick-check', prefix: '', copySettings: false });
   assert.equal(bare.branch, 'quick-check', 'empty prefix produces bare branch name');
-  const e = await wt.createWorkspace({ cwd: path.join(appDir, 'web'), prompt: 'Add dark mode toggle to the settings page', copySettings: false });
+  assert.equal(bare.autoNamed, false);
+  const e = await wt.createWorkspace({ cwd: path.join(appDir, 'web'), prompt: 'Add dark mode toggle to the settings page', prefix: 'feat', copySettings: false });
   assert.equal(e.branch, 'feat/add-dark-mode-toggle-to');
   assert.equal(e.cwd, path.join(e.rawPath, 'web'), 'the picked sub-folder is kept inside the work area');
   assert.equal(e.name, e.branch, 'the first message is not kept as a name: chips show the branch, not a sentence');
   assert.equal(wt.workspaceView(e.rawPath).name, e.branch);
-  const c = await wt.createWorkspace({ cwd: appDir, name: 'from current', base: 'current', copySettings: false });
+  const c = await wt.createWorkspace({ cwd: appDir, name: 'from current', base: 'current', prefix: 'feat', copySettings: false });
   assert.equal(git(c.rawPath, 'rev-parse', 'HEAD'), localTip, 'current branch start includes local commits');
   assert.equal(c.base, 'main');
   assert.equal(wt.baseSlug('build'), 'build-work', 'names projectRoot() folds into the parent are avoided');
   assert.equal(wt.baseSlug('', '버그 고쳐줘 server.js'), `task-${mmdd()}`, 'a mostly Korean message does not name the branch');
-  const [p1, p2] = await Promise.all([wt.createWorkspace({ cwd: appDir, name: 'race', copySettings: false }), wt.createWorkspace({ cwd: appDir, name: 'race', copySettings: false })]);
+  const [p1, p2] = await Promise.all([wt.createWorkspace({ cwd: appDir, name: 'race', prefix: 'feat', copySettings: false }), wt.createWorkspace({ cwd: appDir, name: 'race', prefix: 'feat', copySettings: false })]);
   assert.notEqual(p1.branch, p2.branch, 'two creations at once never get the same name');
 
   // 3b. a work area switched to another branch outside Baton shows the real branch (#137 review)
@@ -161,7 +181,7 @@ try {
   const localOnly = await wt.inspectFolder(path.join(appDir, 'localpkg'));
   assert.deepEqual(localOnly.subdir, { path: 'localpkg', inBase: false, inCurrent: true });
   await assert.rejects(wt.createWorkspace({ cwd: path.join(appDir, 'localpkg'), name: 'pkg', copySettings: false }), (err) => err.code === 'SUBDIR_MISSING', 'not in origin/main: stop before creating anything');
-  const pkg = await wt.createWorkspace({ cwd: path.join(appDir, 'localpkg'), name: 'pkg', base: 'current', copySettings: false });
+  const pkg = await wt.createWorkspace({ cwd: path.join(appDir, 'localpkg'), name: 'pkg', base: 'current', prefix: 'feat', copySettings: false });
   assert.equal(pkg.branch, 'feat/pkg', 'the refused attempt left no branch behind');
   assert.equal(pkg.cwd, path.join(pkg.rawPath, 'localpkg'));
 
@@ -279,7 +299,7 @@ try {
   assert.equal(inArea.workspace?.branch, 'feat/race', 'inspecting a work area says so');
   assert.equal(inArea.project, shortHome(wt.workspaceView(path.join(real(ws), 'app-worktrees', 'race')).repo), 'and points at the original project');
   assert.ok(inArea.settings.includes('.env'), 'settings discovery inside a work area checks the original project');
-  const again = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', copySettings: false });
+  const again = await wt.createWorkspace({ cwd: appDir, name: 'fix login bug', prefix: 'feat', copySettings: false });
   assert.equal(again.branch, 'feat/fix-login-bug-3', 'a removed work area name is not reused');
 
   // 9. phase 2 safe removal: running guard (sessions + activeRuns + lock), ignored-dir .env, post-merge commits,
@@ -510,17 +530,35 @@ try {
 
   // Review round 3 (Claude Code) P1: names with any Korean word start on a temporary branch; a prefix the user wrote stays
   const today = `task-${mmdd()}`;
-  assert.deepEqual(wt.resolveNaming({ name: 'fix/로그인 버그', prefix: 'feat' }), { prefix: 'fix', slug: today, autoNamed: true }, 'explicit prefix kept, Korean rest -> temporary');
-  assert.deepEqual(wt.resolveNaming({ name: '로그인 fix', prefix: 'feat' }), { prefix: 'feat', slug: today, autoNamed: true }, 'mixed Korean/English -> temporary, not feat/fix');
-  assert.deepEqual(wt.resolveNaming({ name: '버그 #12', prefix: 'chore' }), { prefix: 'chore', slug: today, autoNamed: true }, 'no feat/12 from a Korean name');
-  assert.deepEqual(wt.resolveNaming({ name: '로그인/버그', prefix: 'feat' }), { prefix: 'feat', slug: today, autoNamed: true }, 'a Korean "prefix" is not a prefix');
-  assert.deepEqual(wt.resolveNaming({ name: 'Café menu', prefix: 'feat' }), { prefix: 'feat', slug: 'cafe-menu', autoNamed: false }, 'accented Latin is still Latin');
-  assert.deepEqual(wt.resolveNaming({ name: 'fix/pay-error', prefix: 'feat' }), { prefix: 'fix', slug: 'pay-error', autoNamed: false });
+  assert.deepEqual(wt.resolveNaming({ name: 'fix/로그인 버그', prefix: 'feat' }), { prefix: 'fix', slug: today, autoNamed: true, prefixMode: 'fixed' }, 'explicit prefix kept, Korean rest -> temporary');
+  assert.deepEqual(wt.resolveNaming({ name: '로그인 fix', prefix: 'feat' }), { prefix: 'feat', slug: today, autoNamed: true, prefixMode: 'fixed' }, 'mixed Korean/English -> temporary, not feat/fix');
+  assert.deepEqual(wt.resolveNaming({ name: '버그 #12', prefix: 'chore' }), { prefix: 'chore', slug: today, autoNamed: true, prefixMode: 'fixed' }, 'no feat/12 from a Korean name');
+  assert.deepEqual(wt.resolveNaming({ name: '로그인/버그', prefix: 'feat' }), { prefix: 'feat', slug: today, autoNamed: true, prefixMode: 'fixed' }, 'a Korean "prefix" is not a prefix');
+  assert.deepEqual(wt.resolveNaming({ name: 'Café menu', prefix: 'feat' }), { prefix: 'feat', slug: 'cafe-menu', autoNamed: false, prefixMode: 'fixed' }, 'accented Latin is still Latin');
+  assert.deepEqual(wt.resolveNaming({ name: 'fix/pay-error', prefix: 'feat' }), { prefix: 'fix', slug: 'pay-error', autoNamed: false, prefixMode: 'fixed' });
+  // Auto prefix & Conventional Commits coverage
+  assert.deepEqual(wt.resolveNaming({ name: '', prompt: 'Fix login bug on Safari' }), { prefix: '', slug: today, autoNamed: true, prefixMode: 'auto' }, 'auto prefix lets AI pick prefix + topic even for English prompt');
+  assert.deepEqual(wt.resolveNaming({ name: 'login-bug', prefix: 'auto' }), { prefix: '', slug: 'login-bug', autoNamed: true, prefixMode: 'auto' }, 'auto prefix + bare slug keeps slug and lets AI add prefix');
+  assert.deepEqual(wt.resolveNaming({ name: 'docs/api-guide', prefix: 'auto' }), { prefix: 'docs', slug: 'api-guide', autoNamed: false, prefixMode: 'fixed' }, 'explicit slash overrides auto prefix');
+  assert.deepEqual(wt.resolveNaming({ name: '', prefix: 'refactor' }), { prefix: 'refactor', slug: today, autoNamed: true, prefixMode: 'fixed' }, 'fixed Conventional Commits prefix + empty name');
+  assert.deepEqual(wt.resolveNaming({ name: '', prefix: '' }), { prefix: '', slug: today, autoNamed: true, prefixMode: 'none' }, 'empty prefix + empty name');
+  for (const pre of wt.CONVENTIONAL_PREFIXES) {
+    assert.deepEqual(wt.resolveNaming({ name: 'topic', prefix: pre }), { prefix: pre, slug: 'topic', autoNamed: false, prefixMode: 'fixed' }, `supports Conventional Commits prefix ${pre}/`);
+    assert.equal(wt.resolveNaming({ name: pre, prefix: 'auto' }).slug, `${pre}-work`, `bare auto slug avoids D/F ref collision with ${pre}/`);
+    assert.equal(wt.resolveNaming({ name: pre, prefix: '' }).slug, `${pre}-work`, `bare no-prefix slug avoids D/F ref collision with ${pre}/`);
+  }
+  assert.deepEqual(wt.resolveNaming({ name: 'docs', prefix: 'feat' }), { prefix: 'feat', slug: 'docs', autoNamed: false, prefixMode: 'fixed' }, 'prefixed feat/docs does not conflict with docs/*');
+  assert.deepEqual(wt.resolveNaming({ name: '', prompt: 'docs', prefix: '' }), { prefix: '', slug: 'docs-work', autoNamed: false, prefixMode: 'none' }, 'prompt-derived bare prefix word avoids D/F collision');
+  // Real git check: creating `name: 'docs'` in auto mode must not block `docs/api-guide` in the same repo
+  const docsAuto = await wt.createWorkspace({ cwd: appDir, name: 'docs', prefix: 'auto', copySettings: false });
+  assert.equal(docsAuto.branch, 'docs-work');
+  const docsFixed = await wt.createWorkspace({ cwd: appDir, name: 'docs/api-guide', prefix: 'auto', copySettings: false });
+  assert.equal(docsFixed.branch, 'docs/api-guide');
 
   // Review round 3 P1: the sheet sends force (discard the folder) + deleteBranch for an unsafe area. Unpushed, unmerged
   // commits must survive that: only an explicit forceDeleteBranch may use -D.
   wt.setPrStatusFn(async () => null);
-  const keep = await wt.createWorkspace({ cwd: appDir, name: 'keep-commits', copySettings: false });
+  const keep = await wt.createWorkspace({ cwd: appDir, name: 'keep-commits', prefix: 'feat', copySettings: false });
   write(path.join(keep.rawPath, 'precious.txt'), 'precious\n');
   git(keep.rawPath, 'add', 'precious.txt');
   git(keep.rawPath, 'commit', '-qm', 'precious work');
@@ -578,7 +616,7 @@ try {
     wt.setGitFn(null);
   }
   // an explicit forceDeleteBranch with a working git check does use -D
-  const explicitDel = await wt.createWorkspace({ cwd: appDir, name: 'explicit-del', copySettings: false });
+  const explicitDel = await wt.createWorkspace({ cwd: appDir, name: 'explicit-del', prefix: 'feat', copySettings: false });
   write(path.join(explicitDel.rawPath, 'x.txt'), 'x\n');
   git(explicitDel.rawPath, 'add', 'x.txt');
   git(explicitDel.rawPath, 'commit', '-qm', 'throwaway');
@@ -624,11 +662,11 @@ try {
   assert.equal(oldView.moved, true);
 
   // Review round 3 P3: a cleaned-up name frees its branch, but its folder path stays reserved for the old read-only chats
-  const reuse = await wt.createWorkspace({ cwd: appDir, name: 'explicit-del', copySettings: false });
+  const reuse = await wt.createWorkspace({ cwd: appDir, name: 'explicit-del', prefix: 'feat', copySettings: false });
   assert.equal(reuse.branch, 'feat/explicit-del', 'the deleted branch name is free again');
   assert.equal(path.basename(reuse.rawPath), 'explicit-del-2', 'the old folder path is not reused');
   assert.ok(wt.isGone(wt.workspaceFor(explicitDel.rawPath)), 'the old row still says gone (old chats stay read-only)');
-  const notFreed = await wt.createWorkspace({ cwd: appDir, name: 'keep-commits', copySettings: false });
+  const notFreed = await wt.createWorkspace({ cwd: appDir, name: 'keep-commits', prefix: 'feat', copySettings: false });
   assert.equal(notFreed.branch, 'feat/keep-commits-2', 'a branch that still exists is never reused');
   wt.setPrStatusFn(null);
 
