@@ -19,7 +19,7 @@ const sameDir = (a, b) => Boolean(a && b) && realDir(a) === realDir(b);
 const isInside = (p, base) => { const rel = path.relative(base, p); return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel)); };
 const routes = new Map();
 const ctx = vm.createContext({
-  fs, fsp: countedFsp, path, HOME: home, tr: (x) => x,
+  fs, fsp: countedFsp, path, process, HOME: home, tr: (x) => x,
   shortHome: (p) => (p === home ? '~' : p.replace(home + path.sep, '~/')),
   store: { getSettings: () => settings, updateSettings: (p) => (settings = { ...settings, ...p }) },
   body: async (r) => r,
@@ -78,11 +78,13 @@ try {
   assert(!d1.items.some((x) => x.path === '~/outside'), 'symlink outside home must be excluded');
   assert(readdirCalls <= 300, `readdir cap exceeded: ${readdirCalls}`);
 
-  // Direct symlink pointing inside home (to a distinct target not already listed) should be allowed
+  // Direct symlinks under ~ (e.g. Windows legacy junctions) are skipped, while symlinks inside workspace pointing inside home are allowed
   await fsp.mkdir(path.join(home, 'Library', 'target-inside'), { recursive: true });
-  await fsp.symlink(path.join(home, 'Library', 'target-inside'), path.join(home, 'my-link'));
-  const dLink = await dirs('my-link');
-  assert(dLink.items.some((x) => x.path === '~/my-link'), 'home-internal symlink directory should be discoverable');
+  await fsp.symlink(path.join(home, 'Library', 'target-inside'), path.join(home, 'home-junction'));
+  await fsp.symlink(path.join(home, 'Library', 'target-inside'), path.join(home, 'workspace', 'ws-link'));
+  await fsp.symlink(os.tmpdir(), path.join(home, 'workspace', 'ws-outside'));
+  const dHomeLink = await dirs('home-junction');
+  assert(!dHomeLink.items.some((x) => x.path === '~/home-junction'), 'top-level symlink under ~ should be skipped');
 
   // Search query across a large home tree must still respect the readdir cap and home depth limit (depth <= 1)
   readdirCalls = 0;
@@ -92,17 +94,20 @@ try {
   const dDeep = await dirs('nested-2');
   assert(!dDeep.items.some((x) => x.path.endsWith('/nested-2')), 'home scan should stop at depth 1');
 
-  // Dedicated workspace root should be scanned before ~ so workspace projects appear first
+  // Dedicated workspace root should be scanned before ~ and include home-internal symlinks while excluding outside links
   settings = { defaultCwd: '~', workspaceRoots: ['~/workspace'] };
   const dBoth = await dirs();
   const wsIdx = dBoth.items.findIndex((x) => x.path === '~/workspace/한글 space');
   const homeIdx = dBoth.items.findIndex((x) => x.path === '~/z-demo');
   assert(wsIdx >= 0 && homeIdx >= 0 && wsIdx < homeIdx, 'workspace root direct children should precede ~ children');
+  assert(dBoth.items.some((x) => x.path === '~/workspace/ws-link'), 'home-internal symlink inside workspace should be discoverable');
+  assert(!dBoth.items.some((x) => x.path === '~/workspace/ws-outside'), 'outside symlink inside workspace must be excluded');
 
-  // Verify folderPicker renders direct browse items before /api/dirs finishes
+  // Verify folderPicker renders direct browse items before /api/dirs finishes and reuses in-flight requests
   const appSrc = fs.readFileSync('public/app.js', 'utf8');
   const fpSrc = appSrc.slice(appSrc.indexOf('function folderPicker('), appSrc.indexOf('\nfunction promptSheet('));
   let resolveSlowDirs;
+  let dirsCalls = 0;
   let renderedHtml = '';
   const fakeList = {
     set innerHTML(v) { renderedHtml = v; },
@@ -126,8 +131,8 @@ try {
     $: (sel) => bySel[sel] || {},
     $$: () => [],
     api: (u) => {
-      if (u.startsWith('/api/dirs/browse')) return Promise.resolve({ path: '~', parent: null, items: [{ name: 'z-demo', path: '~/z-demo', hidden: false }] });
-      if (u.startsWith('/api/dirs?')) return new Promise((resolve) => { resolveSlowDirs = resolve; });
+      if (u.startsWith('/api/dirs/browse')) return Promise.resolve({ path: '~', parent: null, items: [{ name: 'z-demo', path: '~/z-demo', hidden: false }, { name: '.dot', path: '~/.dot', hidden: true }] });
+      if (u.startsWith('/api/dirs?')) { dirsCalls++; return new Promise((resolve) => { resolveSlowDirs = resolve; }); }
       return Promise.resolve({});
     },
     sheet: ({ onMount }) => { onMount({}, () => {}); return Promise.resolve(); },
@@ -136,9 +141,14 @@ try {
   fpCtx.folderPicker('~');
   await new Promise((r) => setImmediate(r));
   assert(renderedHtml.includes('z-demo'), 'folderPicker must render direct children before /api/dirs resolves');
+  // Toggling hidden folders while /api/dirs is still in flight should reuse the same request
+  fakeHidden.checked = true;
+  fakeHidden.onchange();
+  assert(renderedHtml.includes('.dot'), 'hidden toggle should immediately re-render direct children');
+  assert.equal(dirsCalls, 1, 'in-flight /api/dirs request should not be duplicated on hidden toggle');
   resolveSlowDirs({ items: [{ path: '~/workspace/extra', name: 'extra', known: false }] });
   await new Promise((r) => setImmediate(r));
-  assert(renderedHtml.includes('z-demo') && renderedHtml.includes('extra'), 'folderPicker should append /api/dirs suggestions once resolved');
+  assert(renderedHtml.includes('z-demo') && renderedHtml.includes('.dot') && renderedHtml.includes('extra'), 'folderPicker should append /api/dirs suggestions once resolved');
 
   console.log('PASS: directory navigation, /api/dirs BFS/caps/symlinks, folderPicker immediate render, Unicode/spaces, hidden directories, file exclusion, missing paths, home boundary/symlink restrictions, automatic defaults, and settings validation');
 } finally { await fsp.rm(home,{recursive:true,force:true}); }

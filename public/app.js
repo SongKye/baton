@@ -341,6 +341,22 @@ function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
       let current = null, serial = 0, navigation = 0, timer;
       const remoteCache = new Map();
       const list = $('[data-folders]', el), search = $('[data-search]', el), select = $('[data-select]', el);
+      const fetchRemote = (q) => {
+        const hit = remoteCache.get(q);
+        if (hit) return hit;
+        const p = api('/api/dirs?q=' + encodeURIComponent(q))
+          .then((r) => {
+            const items = (r.items || []).map((x) => ({ value: x.path, label: x.name, desc: x.path, workspace: x.workspace || null }));
+            remoteCache.set(q, { done: true, items });
+            return items;
+          })
+          .catch(() => {
+            remoteCache.delete(q);
+            return [];
+          });
+        remoteCache.set(q, p);
+        return p;
+      };
       const renderRows = (q, extra = [], loading = false) => {
         if (!current) return;
         const showHidden = $('[data-hidden]', el).checked;
@@ -358,18 +374,14 @@ function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
       const draw = async () => {
         const id = ++serial, q = search.value.trim().toLowerCase();
         if (!current) return;
-        if (remoteCache.has(q)) {
-          renderRows(q, remoteCache.get(q), false);
+        const cached = remoteCache.get(q);
+        if (cached?.done) {
+          renderRows(q, cached.items, false);
           return;
         }
         // Render direct children of the current folder immediately; append /api/dirs recommendations once ready.
         renderRows(q, [], true);
-        let extra = [];
-        try {
-          const r = await api('/api/dirs?q=' + encodeURIComponent(q));
-          extra = (r.items || []).map((x) => ({ value: x.path, label: x.name, desc: x.path, workspace: x.workspace || null }));
-          remoteCache.set(q, extra);
-        } catch { /* Browsing the current directory remains available. */ }
+        const extra = await fetchRemote(q);
         if (id !== serial || !current) return;
         renderRows(q, extra, false);
       };
@@ -1314,7 +1326,7 @@ async function viewProjects(_, params) {
     const renderList = () => {
       const rows = items.filter((p) => `${p.name} ${p.id}`.toLowerCase().includes(query.toLowerCase())).map(projectRow).join('');
       if (rows) return rows;
-      if (!showArchived && !query && !items.length) {
+      if (!showArchived && !query && !items.length && !archived.length) {
         return `<div class="empty"><b>${t('아직 프로젝트가 없어요')}</b>${t('폴더를 골라 대화를 시작하면 여기 자동으로 정리돼요')}<div class="pact center" style="margin-top:12px"><a class="btn primary sm" href="#/new">${t('첫 대화 시작하기')}</a></div></div>`;
       }
       return `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
@@ -4223,22 +4235,10 @@ function mountNewChatPane(root, opts = {}) {
     if (ta.value) sessionStorage.setItem(draftKey, ta.value);
     else if (sessionDraft) sessionStorage.removeItem(draftKey);
   };
-  const isHomePath = (p) => { const s = String(p || '').trim(); return s === '~' || s === '~/' || s === '~\\'; };
-  const validProjectName = (raw) => {
-    const name = String(raw || '').trim();
-    if (!name || name === '.' || name === '..' || name.startsWith('.')) return null;
-    if (/[\\/\0<>:"|?*]/.test(name)) return null;
-    return name;
-  };
-  let pendingMkdirCwd = null;
-  const newProj = { open: false, name: '' };
   const pickDir = async () => {
     const selected = await folderPicker(cwd);
     if (!selected || destroyed) return;
     cwd = selected;
-    pendingMkdirCwd = null;
-    newProj.open = false;
-    newProj.name = '';
     if (prefillCwdKey) {
       sessionStorage.setItem(prefillCwdKey, cwd);
       const m = location.hash.match(/^#\/new\?(.*)$/);
@@ -4253,82 +4253,6 @@ function mountNewChatPane(root, opts = {}) {
       }
     }
     store.set('newcwd', cwd); keepDraft(); render2();
-  };
-  const renderHomeGuide = () => {
-    const box = $('[data-ref="nhome"]', root);
-    if (!box) return;
-    if (pendingMkdirCwd && pendingMkdirCwd === cwd) {
-      box.hidden = false;
-      box.innerHTML = `<div class="wshint wshint-row"><span>${glyph('folder', 'inl')}${t('첫 메시지를 보내면 {p} 폴더를 만들고 시작해요', { p: `<code>${esc(cwd)}</code>` })}</span><button type="button" class="btn sm ghost" data-home-cancel>${t('취소')}</button></div>`;
-      const cancelBtn = $('[data-home-cancel]', box);
-      if (cancelBtn) cancelBtn.onclick = () => { if (area.creating) return; cwd = '~'; pendingMkdirCwd = null; keepDraft(); render2(); };
-      return;
-    }
-    if (!isHomePath(cwd)) { box.hidden = true; box.innerHTML = ''; return; }
-    box.hidden = false;
-    const renderPreview = () => {
-      const pv = $('[data-ref="nhomepath"]', box);
-      const applyBtn = $('[data-home-apply]', box);
-      const raw = newProj.name.trim();
-      const valid = validProjectName(raw);
-      if (applyBtn) applyBtn.disabled = !valid;
-      if (!pv) return;
-      if (!raw) {
-        pv.className = 'wshint';
-        pv.innerHTML = t('{p} 경로로 만들어져요', { p: '<code>~/workspace/…</code>' });
-      } else if (!valid) {
-        pv.className = 'wshint warn';
-        pv.textContent = t('폴더 이름에 쓸 수 없는 문자가 있어요');
-      } else {
-        pv.className = 'wshint';
-        pv.innerHTML = t('{p} 폴더를 만들고 여기서 시작해요', { p: `<code>~/workspace/${esc(valid)}</code>` });
-      }
-    };
-    const applyNewProj = () => {
-      if (area.creating) return;
-      const valid = validProjectName(newProj.name);
-      if (!valid) { toast(t('폴더 이름에 쓸 수 없는 문자가 있어요'), true); return; }
-      cwd = `~/workspace/${valid}`;
-      pendingMkdirCwd = cwd;
-      newProj.open = false;
-      newProj.name = '';
-      keepDraft();
-      render2();
-      $('[data-ref="input"]', root)?.focus();
-    };
-    box.innerHTML = `<div class="wshint wshint-row">
-        <span>${glyph('alert', 'inl')}${t('홈 폴더(~)에서는 파일 멘션과 공유 메모리를 쓸 수 없어요')}</span>
-        <span class="homeopt-acts">
-          <button type="button" class="btn sm" data-home-pick>${t('기존 폴더 선택')}</button>
-          <button type="button" class="btn sm${newProj.open ? ' primary' : ''}" data-home-new>${t('새 프로젝트 만들기')}</button>
-        </span>
-      </div>${newProj.open ? `<div class="homenew">
-        <div class="wsname-row">
-          <input type="text" data-ref="nhomename" maxlength="80" autocomplete="off" placeholder="${t('프로젝트 이름 (예: my-app)')}" value="${esc(newProj.name)}">
-          <button type="button" class="btn sm primary" data-home-apply>${t('적용')}</button>
-        </div>
-        <div class="wshint" data-ref="nhomepath"></div>
-      </div>` : ''}`;
-    const pickBtn = $('[data-home-pick]', box);
-    if (pickBtn) pickBtn.onclick = () => { if (!area.creating) pickDir(); };
-    const newBtn = $('[data-home-new]', box);
-    if (newBtn) newBtn.onclick = () => {
-      if (area.creating) return;
-      newProj.open = !newProj.open;
-      renderHomeGuide();
-      if (newProj.open) $('[data-ref="nhomename"]', box)?.focus();
-    };
-    const nameEl = $('[data-ref="nhomename"]', box);
-    if (nameEl) {
-      renderPreview();
-      nameEl.oninput = () => { newProj.name = nameEl.value; renderPreview(); };
-      nameEl.onkeydown = (e) => {
-        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); applyNewProj(); }
-        if (e.key === 'Escape') { e.preventDefault(); newProj.open = false; renderHomeGuide(); }
-      };
-    }
-    const applyBtn = $('[data-home-apply]', box);
-    if (applyBtn) applyBtn.onclick = applyNewProj;
   };
   // Separate work area (#137): offered only for a git project. "This folder" stays the default; when another AI
   // is already working in this folder, a new work area is recommended instead.
@@ -4473,21 +4397,9 @@ function mountNewChatPane(root, opts = {}) {
     try { return await sendOnce(text, prefs, imgs); } finally { area.sending = false; }
   };
   const sendOnce = async (text, prefs, imgs) => {
-    let autoApplied = false;
-    if (isHomePath(cwd) && newProj.open && newProj.name.trim()) {
-      const valid = validProjectName(newProj.name);
-      if (!valid) { toast(t('폴더 이름에 쓸 수 없는 문자가 있어요'), true); return false; }
-      cwd = `~/workspace/${valid}`;
-      pendingMkdirCwd = cwd;
-      newProj.open = false;
-      newProj.name = '';
-      autoApplied = true;
-    }
     // a restored "new work area" choice must not be dropped because the folder check hasn't answered yet
     if (area.for === cwd && area.loading) await area.loading;
     let body = { tool, cwd, prompt: text, model: prefs.model, effort: prefs.effort, perm: prefs.perm, images: imgPayload(imgs) };
-    const shouldMkdir = Boolean(pendingMkdirCwd && pendingMkdirCwd === cwd);
-    if (shouldMkdir) body.mkdir = true;
     const making = area.mode === 'new' && area.info?.eligible && area.for === cwd;
     if (making) {
       body.workspace = { name: area.name.trim(), prefix: area.prefix, base: area.base };
@@ -4497,14 +4409,12 @@ function mountNewChatPane(root, opts = {}) {
     try { r = await api('/api/run', { body }); }
     catch (e) {
       if (making) setCreating(false);
-      if (autoApplied) { keepDraft(); render2(); }
       if (e.data?.code === 'NO_DIR') {
         const ok = await pick(`${cwd} ${t('폴더가 없어요')}`, [{ value: true, label: t('새로 만들고 시작하기') }, { value: false, label: t('취소') }]);
         if (!ok) return false;
         r = await api('/api/run', { body: { ...body, mkdir: true } });
       } else { toast(e.message, true); return false; }
     }
-    if (shouldMkdir) { store.set('newcwd', cwd); pendingMkdirCwd = null; }
     if (prefillCwdKey) sessionStorage.removeItem(prefillCwdKey);
     sessionStorage.removeItem(areaKey);
     if (r.workspace) {
@@ -4548,7 +4458,6 @@ function mountNewChatPane(root, opts = {}) {
     $('.chat-head', root).insertAdjacentHTML('afterend', `<div class="newbar">
       <div class="seg" data-ref="ntool">${INSTALLED().map((k) => `<button class="${k === tool ? 'on' : ''}" data-t="${k}">${TOOL[k].name}</button>`).join('')}<a class="seg-add" href="#/setup" title="${t('도구 추가')}">+</a></div>
       <button class="dirpick" data-ref="ndir">${ICON.folder}<span class="v">${esc(cwd)}</span>${ICON.down}</button>
-      <div class="homeopt" data-ref="nhome" hidden></div>
       <div class="wsopt" data-ref="nws" hidden></div>
     </div>`);
     $('[data-ref="msgs"]', root).innerHTML = `<div class="empty" style="padding-top:12vh"><b>${t('무엇을 만들어볼까요? 🏃')}</b>${t('보낸 뒤에는 이 화면에서 바로 대화가 이어져요')}</div>`;
@@ -4556,7 +4465,6 @@ function mountNewChatPane(root, opts = {}) {
     $('[data-ref="ndir"]', root).onclick = () => { if (!area.creating) pickDir(); };
     comp = wireComposer(root, tool, send, draftKey, () => ({ cwd }), { sessionOnly: sessionDraft });
     $('[data-ref="input"]', root)?.addEventListener('input', () => area.drawSlug?.());
-    renderHomeGuide();
     if (!opts.attach) loadArea();
   };
   render2();

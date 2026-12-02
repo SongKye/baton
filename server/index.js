@@ -751,9 +751,12 @@ route('GET', '/api/dirs', async (req, url) => {
   }
   const MAX_OUT = 60;
   const MAX_READS = 300;
-  const HOME_SKIP = new Set(['applications', 'library', 'pictures', 'movies', 'music', 'public', 'appdata', 'onedrive', 'snap', 'templates', 'videos']);
+  const HOME_SKIP = new Set(['applications', 'library', 'pictures', 'movies', 'music', 'public', 'appdata', 'snap', 'templates', 'videos']);
   const homeReal = await fsp.realpath(HOME).catch(() => path.resolve(HOME));
   const insideHome = (p) => { const rel = path.relative(homeReal, p); return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel); };
+  const normReal = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const containerReals = new Set(containers.map((c) => normReal(realDir(c))));
+  const areaReals = areas.map((w) => realDir(w.path));
   const roots = [];
   const visited = new Set();
   for (const rootRaw of new Set([defaultCwd(), ...(store.getSettings().workspaceRoots || [])])) {
@@ -781,7 +784,8 @@ route('GET', '/api/dirs', async (req, url) => {
     for (const e of ents) {
       if (out.length >= MAX_OUT) break;
       if ((!e.isDirectory() && !e.isSymbolicLink()) || e.name.startsWith('.') || e.name === 'node_modules') continue;
-      if (isHome && depth === 0 && HOME_SKIP.has(e.name.toLowerCase())) continue;
+      // Avoid following Windows legacy home junctions (Application Data, My Documents, etc.) directly under ~.
+      if (isHome && depth === 0 && (e.isSymbolicLink() || HOME_SKIP.has(e.name.toLowerCase()))) continue;
       const full = path.join(dir, e.name);
       let realFull;
       if (e.isSymbolicLink()) {
@@ -793,7 +797,7 @@ route('GET', '/api/dirs', async (req, url) => {
         realFull = realDir(full);
         if (!insideHome(realFull)) continue;
       }
-      if (containers.some((c) => sameDir(realFull, c)) || areas.some((w) => isInside(realFull, w.path))) continue;
+      if (containerReals.has(normReal(realFull)) || areaReals.some((a) => isInside(realFull, a))) continue;
       const short = shortHome(full);
       if (!seen.has(realFull) && (!q || full.toLowerCase().includes(q) || short.toLowerCase().includes(q))) {
         seen.add(realFull);
