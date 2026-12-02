@@ -82,9 +82,10 @@ try {
     ...env, HOME: fakeUser, USERPROFILE: fakeUser, GIT_INDEX_FILE: index, BATON_ASK_FILE: callback,
     CODEX_HOME: fakeUser, BATON_WT_TEST_ISOLATED: '1',
   };
-  for (const name of ['worktree', 'ask-mcp', 'skill-create', 'server-card']) {
+  for (const name of ['worktree', 'ask-mcp', 'skill-create']) {
     passed(run(path.join(app, 'scripts', name + '-check.mjs'), app, caller));
   }
+  refused(run(path.join(app, 'scripts', 'server-card-check.mjs'), app, caller, '--baton-test-child'));
   // Internal modes may be entered only by their own launcher.
   for (const name of ['codex-fallback', 'live-cache', 'opencode-live', 'opencode-models', 'opencode-storage', 'session-restore', 'runner', 'compat-remote']) {
     refused(run(path.join(app, 'scripts', name + '-check.mjs'), app, caller, '--child'));

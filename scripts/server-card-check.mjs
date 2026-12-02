@@ -131,6 +131,10 @@ try {
   const miniPath = path.join(await fs.realpath(proj), 'mini-srv.cjs');
   await fs.writeFile(miniPath, `
     const http = require('http');
+    // A timed-out test must release the fixture's cwd and port even if the launcher dies.
+    setInterval(() => {
+      try { process.kill(${process.pid}, 0); } catch { process.exit(0); }
+    }, 500).unref();
     http.createServer((req, res) => { res.writeHead(200, {'content-type':'text/html'}); res.end('<title>Mini</title>'); })
       .listen(${actualPort}, '127.0.0.1', () => console.log('READY_ON_${actualPort}'));
   `);

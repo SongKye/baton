@@ -39,17 +39,25 @@ export function createTestEnv(runDir, scriptUrl) {
   // npm configuration, or CLI storage paths. Preserve only platform and browser-test prerequisites.
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (/^(SystemRoot|SystemDrive|windir|ComSpec|PATHEXT|ProgramFiles(?:\(x86\))?|ProgramW6432|ProgramData|PROCESSOR_ARCHITECTURE|LANG|LC_\w+|TZ|BATON_PLAYWRIGHT|BATON_BROWSER|PLAYWRIGHT_BROWSERS_PATH)$/i.test(key)) env[key] = value;
+    if (/^(SystemRoot|SystemDrive|windir|ComSpec|COMPUTERNAME|OS|USERNAME|USERDOMAIN|ALLUSERSPROFILE|PATHEXT|ProgramFiles(?:\(x86\))?|ProgramW6432|ProgramData|PROCESSOR_ARCHITECTURE|LANG|LC_\w+|TZ|BATON_PLAYWRIGHT|BATON_BROWSER|PLAYWRIGHT_BROWSERS_PATH)$/i.test(key)) env[key] = value;
   }
   const appdata = path.join(home, 'AppData', 'Roaming');
   const local = path.join(home, 'AppData', 'Local');
   if (process.platform === 'win32') {
+    // NetTCPIP/CIM needs the Windows machine identity and the system PowerShell modules.
+    // Keep the account's profile paths private even when the test runs from a Git hook.
+    env.PSModulePath = [
+      path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'),
+      path.join(process.env.ProgramFiles, 'WindowsPowerShell', 'Modules'),
+    ].join(path.delimiter);
+    env.HOMEDRIVE = path.parse(home).root.slice(0, -1);
+    env.HOMEPATH = home.slice(env.HOMEDRIVE.length);
     for (const dir of [path.join(appdata, 'Microsoft', 'Windows', 'Start Menu', 'Programs'), local, path.join(home, 'Desktop')]) fs.mkdirSync(dir, { recursive: true });
   }
   return {
     ...env, HOME: home, USERPROFILE: home, APPDATA: appdata, LOCALAPPDATA: local,
     TMPDIR: run, TMP: run, TEMP: run, PATH: unavailableCliPath(home, undefined, process.env.PATH),
-    BATON_NO_SHELL_ENV: '1', BATON_TEST_RUN: id, GIT_CONFIG_NOSYSTEM: '1',
+    BATON_NO_SHELL_ENV: '1', BATON_TEST_RUN: id, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: run,
   };
 }
 
