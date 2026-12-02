@@ -339,20 +339,51 @@ function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
     footer: `<button class="btn ghost" data-cancel>${t('취소')}</button><button class="btn primary" data-select disabled>${t('이 폴더 선택')}</button>`,
     onMount: (el, close) => {
       let current = null, serial = 0, navigation = 0, timer;
+      const remoteCache = new Map();
       const list = $('[data-folders]', el), search = $('[data-search]', el), select = $('[data-select]', el);
+      const fetchRemote = (q) => {
+        const hit = remoteCache.get(q);
+        if (hit) return hit;
+        const p = api('/api/dirs?q=' + encodeURIComponent(q))
+          .then((r) => {
+            const items = (r.items || []).map((x) => ({ value: x.path, label: x.name, desc: x.path, workspace: x.workspace || null }));
+            remoteCache.set(q, { done: true, items });
+            return items;
+          })
+          .catch(() => {
+            remoteCache.delete(q);
+            return [];
+          });
+        remoteCache.set(q, p);
+        return p;
+      };
+      const renderRows = (q, extra = [], loading = false) => {
+        if (!current) return;
+        const showHidden = $('[data-hidden]', el).checked;
+        const folders = current.items.filter((x) => (showHidden || !x.hidden) && (!q || x.name.toLowerCase().includes(q)));
+        const localKnown = suggestions.filter((x) => !q || `${x.label} ${x.value}`.toLowerCase().includes(q));
+        const known = [...localKnown];
+        for (const x of extra) {
+          if (!known.some((k) => k.value === x.value)) known.push(x);
+        }
+        const rows = [...folders.map((x) => ({ value: x.path, label: x.name, desc: x.path })), ...known.filter((x) => !folders.some((f) => f.path === x.value))];
+        list.innerHTML = rows.map((x, i) => `<button class="opt-row" data-folder="${i}"><span class="oi">${glyph(x.workspace ? 'branch' : 'folder')}</span><div class="l"><b>${esc(x.label)}</b><span>${esc(x.desc || x.value)}</span></div><span>›</span></button>`).join('')
+          || `<p class="small muted">${loading ? t('불러오는 중…') : t('일치하는 폴더가 없어요')}</p>`;
+        $$('[data-folder]', el).forEach((b) => b.onclick = () => open(rows[+b.dataset.folder].value));
+      };
       const draw = async () => {
         const id = ++serial, q = search.value.trim().toLowerCase();
         if (!current) return;
-        let known = suggestions.filter((x) => !q || `${x.label} ${x.value}`.toLowerCase().includes(q));
-        {
-          try { const r = await api('/api/dirs?q=' + encodeURIComponent(q)); known = [...known, ...r.items.filter((x) => !known.some((k) => k.value === x.path)).map((x) => ({ value: x.path, label: x.name, desc: x.path, workspace: x.workspace || null }))]; }
-          catch { /* Browsing the current directory remains available. */ }
+        const cached = remoteCache.get(q);
+        if (cached?.done) {
+          renderRows(q, cached.items, false);
+          return;
         }
-        if (id !== serial) return;
-        const folders = current.items.filter((x) => ($('[data-hidden]', el).checked || !x.hidden) && (!q || x.name.toLowerCase().includes(q)));
-        const rows = [...folders.map((x) => ({ value: x.path, label: x.name, desc: x.path })), ...known.filter((x) => !folders.some((f) => f.path === x.value))];
-        list.innerHTML = rows.map((x, i) => `<button class="opt-row" data-folder="${i}"><span class="oi">${glyph(x.workspace ? 'branch' : 'folder')}</span><div class="l"><b>${esc(x.label)}</b><span>${esc(x.desc || x.value)}</span></div><span>›</span></button>`).join('') || `<p class="small muted">${t('일치하는 폴더가 없어요')}</p>`;
-        $$('[data-folder]', el).forEach((b) => b.onclick = () => open(rows[+b.dataset.folder].value));
+        // Render direct children of the current folder immediately; append /api/dirs recommendations once ready.
+        renderRows(q, [], true);
+        const extra = await fetchRemote(q);
+        if (id !== serial || !current) return;
+        renderRows(q, extra, false);
       };
       const open = async (path) => {
         const id = ++navigation;
@@ -1309,7 +1340,9 @@ async function viewProjects(_, params) {
       const hitActive = active.filter(matches);
       const hitMissing = missing.filter(matches);
       if (!hitActive.length && !hitMissing.length) {
-        listEl.innerHTML = `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
+        listEl.innerHTML = (!needle && !archived.length)
+          ? `<div class="empty"><b>${t('아직 프로젝트가 없어요')}</b>${t('폴더를 골라 대화를 시작하면 여기 자동으로 정리돼요')}<div class="pact center" style="margin-top:12px"><a class="btn primary sm" href="#/new">${t('첫 대화 시작하기')}</a></div></div>`
+          : `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
         missEl.innerHTML = '';
         return;
       }
