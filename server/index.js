@@ -749,26 +749,63 @@ route('GET', '/api/dirs', async (req, url) => {
     }
     if (++projCount >= 30 || out.length >= 50) break;
   }
-  for (const rootRaw of new Set([defaultCwd(), ...store.getSettings().workspaceRoots])) {
-    let root;
-    try { root = resolveCwd(rootRaw); } catch { continue; }
-    const walk = async (dir, depth) => {
-      if (depth > 2 || out.length >= 60) return;
-      let ents = [];
-      try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
-      for (const e of ents) {
-        if (out.length >= 60) break;
-        if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
-        const full = path.join(dir, e.name);
-        const realFull = realDir(full);
-        if (containers.some((c) => sameDir(realFull, c)) || areas.some((w) => isInside(realFull, w.path))) continue;
-        if (!seen.has(realFull) && (!q || full.toLowerCase().includes(q))) { seen.add(realFull); out.push({ path: shortHome(full), name: e.name, known: false }); }
-        await walk(full, depth + 1);
-      }
-    };
-    await walk(root, 0);
+  const MAX_OUT = 60;
+  const MAX_READS = 300;
+  const HOME_SKIP = new Set(['applications', 'library', 'pictures', 'movies', 'music', 'public', 'appdata', 'onedrive', 'snap', 'templates', 'videos']);
+  const homeReal = await fsp.realpath(HOME).catch(() => path.resolve(HOME));
+  const insideHome = (p) => { const rel = path.relative(homeReal, p); return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel); };
+  const roots = [];
+  const visited = new Set();
+  for (const rootRaw of new Set([defaultCwd(), ...(store.getSettings().workspaceRoots || [])])) {
+    let root, rootReal;
+    try {
+      root = resolveCwd(rootRaw);
+      rootReal = await fsp.realpath(root);
+      if (!insideHome(rootReal) || !(await fsp.stat(rootReal)).isDirectory()) continue;
+    } catch { continue; }
+    if (visited.has(rootReal)) continue;
+    visited.add(rootReal);
+    const isHome = sameDir(rootReal, homeReal);
+    roots.push({ dir: root, depth: 0, maxDepth: isHome ? 1 : 2, isHome });
   }
-  return { items: out.slice(0, 60) };
+  // Scan dedicated workspace roots before ~ so direct project folders appear first.
+  roots.sort((a, b) => Number(a.isHome) - Number(b.isHome));
+  const queue = [...roots];
+  let reads = 0;
+  for (let head = 0; head < queue.length && out.length < MAX_OUT && reads < MAX_READS; head++) {
+    const { dir, depth, maxDepth, isHome } = queue[head];
+    reads++;
+    let ents = [];
+    try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+    ents.sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of ents) {
+      if (out.length >= MAX_OUT) break;
+      if ((!e.isDirectory() && !e.isSymbolicLink()) || e.name.startsWith('.') || e.name === 'node_modules') continue;
+      if (isHome && depth === 0 && HOME_SKIP.has(e.name.toLowerCase())) continue;
+      const full = path.join(dir, e.name);
+      let realFull;
+      if (e.isSymbolicLink()) {
+        try {
+          realFull = await fsp.realpath(full);
+          if (!insideHome(realFull) || !(await fsp.stat(realFull)).isDirectory()) continue;
+        } catch { continue; }
+      } else {
+        realFull = realDir(full);
+        if (!insideHome(realFull)) continue;
+      }
+      if (containers.some((c) => sameDir(realFull, c)) || areas.some((w) => isInside(realFull, w.path))) continue;
+      const short = shortHome(full);
+      if (!seen.has(realFull) && (!q || full.toLowerCase().includes(q) || short.toLowerCase().includes(q))) {
+        seen.add(realFull);
+        out.push({ path: short, name: e.name, known: false });
+      }
+      if (depth < maxDepth && !visited.has(realFull)) {
+        visited.add(realFull);
+        queue.push({ dir: full, depth: depth + 1, maxDepth, isHome });
+      }
+    }
+  }
+  return { items: out.slice(0, MAX_OUT) };
 });
 
 route('GET', '/api/events', async () => ({ items: store.listEvents(60), unread: store.unreadCount() }));

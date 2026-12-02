@@ -402,8 +402,13 @@ body.kb-open .newbar { max-height: 40%; }
 .dirpick { display: flex; align-items: center; gap: 8px; height: 40px; flex: none; padding: 0 12px; border-radius: 12px; background: var(--surface-2); font-size: 14px; }
 .dirpick .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
 /* New chat: "this folder" or a separate work area (#137) */
-.wsopt { display: flex; flex-direction: column; gap: 8px; }
-.wsopt[hidden], .wshint[hidden], .wsbusy[hidden] { display: none; }
+.wsopt, .homeopt { display: flex; flex-direction: column; gap: 8px; }
+.wsopt[hidden], .homeopt[hidden], .wshint[hidden], .wsbusy[hidden] { display: none; }
+.homeopt-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; flex: 0 0 auto; }
+.homenew { display: flex; flex-direction: column; gap: 6px; }
+.homenew input[type=text] { flex: 1; min-width: 0; height: 38px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); padding: 0 12px; font-size: 15px; color: var(--text); outline: none; }
+.homenew input[type=text]:focus { border-color: var(--accent); }
+.homeopt code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
 .wsopt .seg button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .wsopt .seg svg.i { width: 15px; height: 15px; flex: none; }
 .wsnew { display: flex; flex-direction: column; gap: 8px; }
@@ -1141,12 +1146,12 @@ details.card.env[open] > summary { border-bottom: 1px solid var(--border); }
   .msgs { padding-left: 16px; padding-right: 16px; }
   .newbar { flex-direction: row; flex-wrap: wrap; align-items: center; max-height: 60%; }
   .newbar .dirpick { flex: 1; min-width: 220px; }
-  .newbar .wsopt { flex-basis: 100%; }
+  .newbar .wsopt, .newbar .homeopt { flex-basis: 100%; }
   .wsopt .seg { max-width: 420px; }
   /* Runs of other sessions stay in view while reading a chat — top right, clear of the composer. */
   body.chat-mode .runpill { display: flex; top: calc(var(--safe-t) + 68px); bottom: auto; left: auto; right: 24px; max-width: min(360px, calc(100% - 48px)); }
   body.chat-mode:has(.newbar) .runpill { top: calc(var(--safe-t) + 132px); }
-  body.chat-mode:has(.newbar .wsnew) .runpill { display: none; }
+  body.chat-mode:has(.newbar .wsnew) .runpill, body.chat-mode:has(.newbar .homenew) .runpill { display: none; }
 }
 @media (min-width: 1280px) { :root { --chat-w: 920px; } }
 .layout-return { display: block; text-align: center; font-size: 12.5px; font-weight: 650; color: var(--text-2); padding: calc(var(--safe-t) + 8px) 16px 8px; background: var(--surface-2); text-decoration: none; }

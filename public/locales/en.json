@@ -1695,5 +1695,17 @@
  "내 서버 · 호환 게이트웨이": "Your own server · compatible gateway",
  "Anthropic Messages API(/v1/messages)를 지원하는 주소. LiteLLM 등으로 자체 서빙 모델을 연결할 때": "An endpoint that speaks the Anthropic Messages API (/v1/messages) — for LiteLLM or self-hosted models",
  "내 서버 · 호환 서버": "Your own server · compatible server",
- "설정 파일({files})은 자동으로 복사돼요.": "Settings files ({files}) are copied automatically."
+ "설정 파일({files})은 자동으로 복사돼요.": "Settings files ({files}) are copied automatically.",
+ "아직 프로젝트가 없어요": "No projects yet",
+ "폴더를 골라 대화를 시작하면 여기 자동으로 정리돼요": "Pick a folder and start a chat — your projects appear here automatically",
+ "첫 대화 시작하기": "Start your first chat",
+ "첫 메시지를 보내면 {p} 폴더를 만들고 시작해요": "Your first message will create {p} and start there",
+ "{p} 경로로 만들어져요": "Will be created at {p}",
+ "폴더 이름에 쓸 수 없는 문자가 있어요": "Folder name contains invalid characters",
+ "{p} 폴더를 만들고 여기서 시작해요": "Create {p} and start here",
+ "홈 폴더(~)에서는 파일 멘션과 공유 메모리를 쓸 수 없어요": "File mentions and shared memory are unavailable in the home folder (~)",
+ "기존 폴더 선택": "Choose existing folder",
+ "새 프로젝트 만들기": "New project",
+ "프로젝트 이름 (예: my-app)": "Project name (e.g. my-app)",
+ "적용": "Apply"
 }
