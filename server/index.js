@@ -364,7 +364,6 @@ route('POST', '/api/run', async (req) => {
           base: b.workspace.base === 'current' ? 'current' : 'default',
           prefix: b.workspace.prefix !== undefined ? String(b.workspace.prefix) : undefined,
           copySettings: b.workspace.copySettings !== false,
-          linkNodeModules: Boolean(b.workspace.linkNodeModules),
         });
       } catch (e) { return [400, { error: e.message, code: e.code || 'WORKSPACE_FAILED' }]; }
       cwd = created.cwd;
@@ -408,7 +407,7 @@ route('POST', '/api/run', async (req) => {
       const listener = (ev) => { if (ev.t === 'session') { mem.markSeen(ev.id); run.listeners.delete(listener); } };
       run.listeners.add(listener);
     }
-    const workspace = created ? { name: created.name, branch: created.branch, path: created.path, repo: created.repo, project: shortHome(created.repo), base: created.base, copied: created.copied, linkedDeps: Boolean(created.linkedDeps), warnings: created.warnings } : undefined;
+    const workspace = created ? { name: created.name, branch: created.branch, path: created.path, repo: created.repo, project: shortHome(created.repo), base: created.base, copied: created.copied, warnings: created.warnings } : undefined;
     return { run: publicRun(run), workspace };
   } catch (e) {
     const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
@@ -820,7 +819,6 @@ route('POST', '/api/sessions/:tool/:id/split-workspace', async (req, url, { tool
       prefix: b?.prefix !== undefined ? String(b.prefix) : undefined,
       base: b?.base === 'default' ? 'default' : 'current',
       copySettings: b?.copySettings !== false,
-      linkNodeModules: Boolean(b?.linkNodeModules),
       moveChanges: b?.moveChanges !== false,
       liveSessions: live,
       activeRuns,
@@ -832,7 +830,6 @@ route('POST', '/api/sessions/:tool/:id/split-workspace', async (req, url, { tool
     store.setKV(`split_ws_note:${tool}:${sid}`, {
       copied: res.workspace.copied || [],
       skipped: res.workspace.skipped || [],
-      linkedDeps: Boolean(res.workspace.linkedDeps),
     });
     return {
       ok: true,
@@ -843,7 +840,6 @@ route('POST', '/api/sessions/:tool/:id/split-workspace', async (req, url, { tool
         repo: res.workspace.repo,
         base: res.workspace.base,
         copied: res.workspace.copied,
-        linkedDeps: Boolean(res.workspace.linkedDeps),
         warnings: res.workspace.warnings,
       },
       movedChanges: res.movedChanges,

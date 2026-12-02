@@ -13,8 +13,8 @@
 //  - A work area whose folder is gone must never fall back to the original folder (that would edit the original
 //    checkout): chats, scheduled messages and handoffs from it stop with an error, and the chat stays readable.
 //  - Git-ignored files (.env, node_modules) are not in a new worktree. `.env*` files (or what `.worktreeinclude`
-//    lists) are copied only when the user leaves that option on, and only while git still ignores them in the new
-//    folder: a copy git would commit is removed again.
+//    lists) are copied automatically while git still ignores them in the new folder: a copy git would commit is
+//    removed again.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -621,61 +621,6 @@ function unlinkLink(p) {
   catch { try { fs.rmdirSync(p); return true; } catch { return false; } }
 }
 
-/**
- * Opt-in `node_modules` link from the original project into a new work area so tests/builds work right away without
- * copying hundreds of MB. Uses a directory symlink on Unix and a junction on Windows (no admin needed), and verifies
- * Git ignores `node_modules` in the work area before keeping it.
- */
-async function linkNodeModules(srcRepo, destWt) {
-  const src = path.join(srcRepo, 'node_modules');
-  const dest = path.join(destWt, 'node_modules');
-  let isDir = false;
-  try { isDir = fs.statSync(src).isDirectory(); } catch { return { linked: false, warnings: [] }; }
-  if (!isDir) return { linked: false, warnings: [] };
-  try { fs.lstatSync(dest); return { linked: false, warnings: [] }; } catch { /* absent: good */ }
-  const warnings = [];
-  // First confirm the repository itself intends to ignore `node_modules` (real directory in `srcRepo`).
-  const srcIg = await checkIgnoredPaths(srcRepo, ['node_modules']);
-  if (srcIg.failed || !srcIg.ignored.has('node_modules')) {
-    warnings.push(tr('이 저장소에서 Git이 node_modules를 무시하지 않아 연결하지 않았어요'));
-    return { linked: false, warnings };
-  }
-  try {
-    fs.symlinkSync(src, dest, IS_WIN ? 'junction' : 'dir');
-  } catch (e) {
-    warnings.push(tr('node_modules를 연결하지 못했어요: {msg}', { msg: oneLine(e.message).slice(0, 120) }));
-    return { linked: false, warnings };
-  }
-  let dstIg = await checkIgnoredPaths(destWt, ['node_modules']);
-  if (!dstIg.failed && !dstIg.ignored.has('node_modules')) {
-    // `.gitignore` rules with a trailing slash (`node_modules/`) only match real directories, not symlinks.
-    // Since the repo already ignores `node_modules`, add `/node_modules` to local-only `.git/info/exclude`
-    // so the symlink never shows up as untracked or gets committed by `git add .`.
-    const gd = gitCommonDir(destWt);
-    if (gd) {
-      try {
-        const exFile = path.join(gd, 'info', 'exclude');
-        fs.mkdirSync(path.dirname(exFile), { recursive: true });
-        const cur = fs.existsSync(exFile) ? fs.readFileSync(exFile, 'utf8') : '';
-        if (!cur.split(/\r?\n/).some((l) => l.trim() === '/node_modules' || l.trim() === 'node_modules')) {
-          fs.appendFileSync(exFile, `${cur && !cur.endsWith('\n') ? '\n' : ''}/node_modules\n`);
-        }
-      } catch { /* re-check below will fail closed */ }
-      dstIg = await checkIgnoredPaths(destWt, ['node_modules']);
-    }
-  }
-  if (dstIg.failed || !dstIg.ignored.has('node_modules')) {
-    unlinkLink(dest);
-    warnings.push(tr('node_modules는 새 작업 공간에서 Git이 무시하지 않아 연결하지 않았어요'));
-    return { linked: false, warnings };
-  }
-  return { linked: true, warnings };
-}
-
-function hasNodeModulesDir(dir) {
-  try { return fs.statSync(path.join(dir, 'node_modules')).isDirectory(); } catch { return false; }
-}
-
 // ---------------------------------------------------------------- inspect / create
 /**
  * What the new-chat screen needs for a folder: can a work area be made here, where would it start, which settings
@@ -716,7 +661,6 @@ export async function inspectFolder(cwd, { liveSessions = [], includeDirty = fal
     workspace: info.workspace ? workspaceView(info.top) : null,
     settings: settings.files,
     include: settings.include,
-    hasNodeModules: hasNodeModulesDir(settingsSrc),
     ...(includeDirty ? { dirty } : {}),
     busy,
   };
@@ -727,7 +671,7 @@ export async function inspectFolder(cwd, { liveSessions = [], includeDirty = fal
  * (e.g. feat/<slug>, fix/<slug>, no upstream), started from the default branch (fetched first, best effort) or from
  * the current branch. Throws on any failure: the caller must not fall back to the original folder.
  */
-export async function createWorkspace({ cwd, name = '', prompt = '', base = 'default', prefix, copySettings: copy = true, linkNodeModules: linkDeps = false } = {}) {
+export async function createWorkspace({ cwd, name = '', prompt = '', base = 'default', prefix, copySettings: copy = true } = {}) {
   const info = await repoOf(cwd);
   if (!info) throw fail(tr('Git 저장소가 아니라서 새 작업 공간을 만들 수 없어요'), 'NOT_GIT');
   const { top, project } = info;
@@ -781,18 +725,12 @@ export async function createWorkspace({ cwd, name = '', prompt = '', base = 'def
       copied = r.copied;
       warnings.push(...r.warnings);
     }
-    let linkedDeps = false;
-    if (linkDeps) {
-      const lr = await linkNodeModules(settingsSrc, real);
-      linkedDeps = lr.linked;
-      warnings.push(...lr.warnings);
-    }
     db.prepare('UPDATE worktrees SET copied_paths = ? WHERE path = ?').run(JSON.stringify(copied), real);
     cache = null;
     const skipped = settings.files.filter((f) => !copied.includes(f));
     // keep the sub-folder the user picked (a package in a monorepo; checked above to exist at the start point)
     const runCwd = sub && fs.existsSync(path.join(real, sub)) ? path.join(real, sub) : real;
-    return { ...workspaceView(real), cwd: runCwd, rawPath: real, copied, skipped, linkedDeps, warnings };
+    return { ...workspaceView(real), cwd: runCwd, rawPath: real, copied, skipped, warnings };
   });
 }
 
@@ -1305,7 +1243,7 @@ export async function removeWorkspace(areaPath, {
       if (lastSha !== check.headSha || (lastHead?.branch || w.branch) !== check.branch || Boolean(lastHead?.detached) !== check.detached) {
         throw stateChanged(await inspectWorkspaceForRemoval(w.path, { liveSessions, activeRuns: latestRuns, runningServers: remainingServers }));
       }
-      // Unlink an opt-in `node_modules` symlink/junction before `git worktree remove` so Windows never refuses
+      // Unlink any existing or manually created `node_modules` symlink/junction before `git worktree remove` so Windows never refuses
       // or touches the original project's `node_modules`. Restore the link if Git refuses removal (e.g. locked).
       const nmPath = path.join(w.path, 'node_modules');
       let nmTarget = null;
@@ -1355,7 +1293,7 @@ export async function removeWorkspace(areaPath, {
  * Told to the AI on the first turn of a new session in a work area (appended after the user's message, like the
  * shared-memory block, and hidden from the chat by cleanPrompt()).
  */
-export function workspaceNote(cwd, { copied = [], skipped = [], linkedDeps = false } = {}) {
+export function workspaceNote(cwd, { copied = [], skipped = [] } = {}) {
   const w = workspaceFor(cwd);
   if (!w) return '';
   const code = (s) => `\`${s}\``;
@@ -1375,10 +1313,9 @@ export function workspaceNote(cwd, { copied = [], skipped = [], linkedDeps = fal
     );
   }
   lines.push(
-    '- Git-ignored files (.env, node_modules, build output) are not here unless listed as copied/linked below. If dependencies are missing, ask the user before installing them.',
+    '- Git-ignored files (.env, node_modules, build output) are not here unless listed as copied below. If dependencies are missing, ask the user before installing them.',
     '- A dev server from another work area may already use a port: do not reuse or stop it, start yours on a free port.',
   );
-  if (linkedDeps) lines.push(`- Linked from the original folder (symlink): ${code('node_modules')}. You can run tests/builds right away; do not run package installs into this shared link without asking the user first.`);
   if (copied.length) lines.push(`- Copied from the original folder: ${copied.map(code).join(', ')}.`);
   if (skipped.length) lines.push(`- Only in the original folder (not copied; ask the user before copying secrets): ${skipped.map(code).join(', ')}.`);
   lines.push('</baton-workspace>');
@@ -1641,7 +1578,7 @@ function sha256File(filePath) {
  * after re-verifying their exact diff/file hashes so concurrent edits are never lost.
  */
 export async function prepareSplitWorkspace({
-  cwd, name = '', prefix, base = 'current', copySettings = true, linkNodeModules: linkDeps = false,
+  cwd, name = '', prefix, base = 'current', copySettings = true,
   moveChanges = true, liveSessions = [], activeRuns = [], beforeCleanup = null,
 } = {}) {
   const info = await repoOf(cwd);
@@ -1677,7 +1614,7 @@ export async function prepareSplitWorkspace({
   // Moving uncommitted changes requires starting from the exact same HEAD commit so the patch applies cleanly.
   const effectiveBase = willMove ? 'current' : (base === 'default' ? 'default' : 'current');
   const created = await createWorkspace({
-    cwd, name, prefix, base: effectiveBase, copySettings, linkNodeModules: linkDeps,
+    cwd, name, prefix, base: effectiveBase, copySettings,
   });
 
   const rollbackNew = async () => {
