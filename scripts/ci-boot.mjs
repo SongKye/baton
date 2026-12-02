@@ -49,7 +49,11 @@ try {
   failed++;
   console.log(`✗ ${e.message}`);
 } finally {
-  server.kill();
+  if (server.exitCode === null && !server.killed) {
+    const exited = new Promise((resolve) => server.once('exit', resolve));
+    server.kill();
+    await Promise.race([exited, sleep(5000)]);
+  }
 }
 if (failed) { console.log('\n--- server log ---\n' + log.slice(-4000)); process.exit(1); }
 console.log('\nall endpoints OK');

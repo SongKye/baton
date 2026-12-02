@@ -19,7 +19,7 @@ if (!process.argv.includes('--child')) {
     await fs.symlink(path.join(root, 'node_modules'), path.join(app, 'node_modules'), 'junction');
     env.PATH = unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'opencode', 'cursor-agent', 'agent']);
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts/session-restore-check.mjs'), '--child'], { cwd: app, env, stdio: 'inherit', timeout: 60000 });
-  } finally { await fs.rm(tmp, { recursive: true, force: true }); }
+  } finally { await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 }); }
 } else {
   assertIsolated(import.meta.url);
   const { DatabaseSync } = await import('node:sqlite');
@@ -117,5 +117,21 @@ if (!process.argv.includes('--child')) {
     await indexer.forceRefresh();
     assert(!(await indexer.decoratedSessions()).some((row) => row.key === s.key), `${f.id} must not reappear after permanent deletion`);
   }
-  console.log('PASS: Claude/Codex/Antigravity old/new histories, transcript/project/attachments, trash/restore/purge, destination conflicts and missing backups');
+  // Defense-in-depth: emptyTrash skips entries outside data/trash without deleting them or blocking valid entries,
+  // and agy id traversal must never touch outside brain/.
+  const outsideVictim = path.join(os.homedir(), 'victim-keep');
+  await write(path.join(outsideVictim, 'precious.txt'), 'keep');
+  batonDb.prepare('INSERT INTO trash (key, tool, id, title, project, deleted_at, dir, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run('bad:1', 'claude', 'bad-1', 'bad', cwd, 0, outsideVictim, '[]');
+
+  const agyConv = path.join(agyRoot, 'conversations', 'trav.pb');
+  await write(agyConv, 'conv');
+  const brainEscape = path.join(agyRoot, 'escape-keep');
+  await write(path.join(brainEscape, 'note.txt'), 'keep');
+  await trashSession({ key: 'agy:../escape-keep', tool: 'agy', id: '../escape-keep', file: agyConv, title: 'trav', project: cwd });
+  assert.equal(await fs.readFile(path.join(brainEscape, 'note.txt'), 'utf8'), 'keep');
+  assert.equal(await emptyTrash(), 1, 'valid entry is purged even when an out-of-bounds row is present');
+  assert.equal(await fs.readFile(path.join(outsideVictim, 'precious.txt'), 'utf8'), 'keep');
+  assert.equal(listTrash().length, 0, 'skipped out-of-bounds row does not permanently clog the trash');
+  console.log('PASS: Claude/Codex/Antigravity old/new histories, transcript/project/attachments, trash/restore/purge, destination conflicts, missing backups and delete boundary guards');
 }

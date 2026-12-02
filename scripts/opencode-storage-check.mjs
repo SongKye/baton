@@ -149,9 +149,24 @@ try {
     await restoreSession('opencode:ses_v2');
     assert.ok((await listOpencode()).some((r) => r.id === 'ses_v2'));
 
+    // Even if Baton was relocated (old trash.dir now outside data/trash), emptyTrash still purges opencode.db
+    // while refusing to delete the external directory.
+    const { db: batonDb } = await import(pathToFileURL(path.join(process.cwd(), 'server', 'store.js')).href);
+    const relocatedDir = path.join(os.homedir(), 'relocated-keep');
+    await fs.mkdir(relocatedDir, { recursive: true });
+    await fs.writeFile(path.join(relocatedDir, 'keep.txt'), 'keep');
+    await trashSession({ ...rows.get('ses_v2'), key: 'opencode:ses_v2' });
+    batonDb.prepare('UPDATE trash SET dir = ? WHERE key = ?').run(relocatedDir, 'opencode:ses_v2');
+    assert.equal(await emptyTrash(), 1);
+    assert.equal(await fs.readFile(path.join(relocatedDir, 'keep.txt'), 'utf8'), 'keep');
+    assert.equal(listTrash().length, 0);
+    c = check();
+    assert.equal(c.prepare("SELECT count(*) AS n FROM session_v2 WHERE id = 'ses_v2'").get().n, 0, 'opencode row purged despite out-of-bounds dir');
+    c.close();
+
     console.log('PASS: OpenCode 2 sessions (migrated + new): list, transcript, usage, trash, restore and permanent deletion');
     process.exit(0);
   }
 } finally {
-  if (tmp) await fs.rm(tmp, { recursive: true, force: true });
+  if (tmp) await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
 }

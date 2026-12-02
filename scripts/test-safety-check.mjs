@@ -41,9 +41,12 @@ try {
     fs.writeFileSync(path.join(group, 'sibling'), 'keep');
     fs.mkdirSync(victim);
     fs.writeFileSync(path.join(victim, 'outside'), 'keep');
+    assert(!fs.existsSync(path.join(home, 'unavailable-bin')), 'test HOME must stay clean of CLI shims');
     assert.throws(() => remove(home), /refusing/);
     assert.throws(() => remove(victim), /refusing/);
+    assert.throws(() => remove(path.join(victim, 'missing', 'nested')), /refusing/);
     assert.throws(() => remove(group + path.sep + '..'), /refusing/);
+    remove(path.join(home, 'missing', 'nested'));
     remove(item + path.sep + '.');
     assert(!fs.existsSync(item));
     assert.equal(fs.readFileSync(path.join(group, 'sibling'), 'utf8'), 'keep');
@@ -90,6 +93,11 @@ try {
   for (const name of ['codex-fallback', 'live-cache', 'opencode-live', 'opencode-models', 'opencode-storage', 'session-restore', 'runner', 'compat-remote']) {
     refused(run(path.join(app, 'scripts', name + '-check.mjs'), app, caller, '--child'));
   }
+  // compat-smoke --child and unsafe BATON_COMPAT_HOME must also be refused before touching DB or real HOME.
+  refused(run(path.join(app, 'scripts', 'compat-smoke.mjs'), app, caller, '--child', 'codex'));
+  for (const badCompatHome of [os.userInfo().homedir, path.parse(tmp).root]) {
+    refused(run(path.join(app, 'scripts', 'compat-smoke.mjs'), app, { ...caller, BATON_COMPAT_HOME: badCompatHome }, 'codex'));
+  }
   for (const file of [index, callback, auth, path.join(project, 'precious.txt')]) assert.equal(fs.readFileSync(file, 'utf8'), 'keep');
   assert.deepEqual(fs.readdirSync(fakeUser).sort(), ['auth.json', 'callback', 'index', 'workspace']);
   assert(!fs.existsSync(path.join(app, 'data')), 'standalone checks must not open the caller’s database or backups');
@@ -112,14 +120,21 @@ try {
   // New offline entry points must guard their test body or be explicitly reviewed as fixture-only.
   const exceptions = new Set([
     'access', 'chat-images', 'choice-parser', 'compat-contracts', 'compat-weekly', 'folder', 'i18n', 'listener',
-    'update-alerts', 'test-safety', 'browser-run', // fixture-only tests and an imported browser helper
+    'test-safety', 'browser-run', // fixture-only tests and an imported browser helper
     'compat', 'release', // explicit live compatibility and release commands
   ]);
+  const badTmpGuard = new RegExp('startsWith\\(\\s*(?:os\\.)?tmpdir\\(\\)');
   for (const file of fs.readdirSync(path.join(root, 'scripts'))) {
-    if (!file.endsWith('-check.mjs') || exceptions.has(file.slice(0, -'-check.mjs'.length))) continue;
+    if (!/\.(?:m?js|cjs)$/.test(file)) continue;
     const src = fs.readFileSync(path.join(root, 'scripts', file), 'utf8');
-    assert.match(src, /(?:selfIsolate|assertIsolated)\(import\.meta\.url\b/, file + ' must guard its test body');
+    assert.doesNotMatch(src, badTmpGuard, file + ' must not infer isolation from tmpdir prefix');
+    const isGuardedEntry = file === 'ci-boot.mjs' || (file.endsWith('-check.mjs') && !exceptions.has(file.slice(0, -'-check.mjs'.length)));
+    if (!isGuardedEntry) continue;
+    const guardMatch = src.match(/^(?!\s*\/\/).*?\b(?:selfIsolate|assertIsolated)\(import\.meta\.url\b/m);
+    assert.ok(guardMatch, file + ' must guard its test body');
     assert.doesNotMatch(src, /^import\s+(?:[^;'"]*?\s+from\s+)?['"]\.\.\/server\//m, file + ' must defer server imports');
+    const dynamicServer = src.match(/import\(\s*(?:['"]\.\.\/server\/|pathToFileURL\([^)]*['"]server['"])/);
+    if (dynamicServer) assert.ok(guardMatch.index < dynamicServer.index, file + ' must call isolation guard before importing server modules');
   }
   console.log('PASS: isolated entry points, owned deletes, and preservation of caller files');
 } finally {

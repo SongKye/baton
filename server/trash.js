@@ -11,6 +11,32 @@ import { isOpencodeDbRef, changeOpencodeArchive } from './sources/opencode.js';
 const TRASH_DIR = path.join(DATA_DIR, 'trash');
 const TRASH_DAYS = 30;
 
+function isInside(child, parent) {
+  const rel = path.relative(parent, child);
+  return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+function realAncestor(p) {
+  const abs = path.resolve(p);
+  let cur = abs;
+  const tail = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return abs;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  return path.join(fs.realpathSync.native(cur), ...tail);
+}
+
+function safeTrashDir(dir) {
+  if (!dir || typeof dir !== 'string' || !path.isAbsolute(dir)) return null;
+  if (dir.split(/[\\/]/).includes('..')) return null;
+  const trashRoot = realAncestor(TRASH_DIR);
+  const target = realAncestor(dir);
+  return isInside(target, trashRoot) ? target : null;
+}
+
 db.exec(`CREATE TABLE IF NOT EXISTS trash (
   key TEXT PRIMARY KEY, tool TEXT NOT NULL, id TEXT NOT NULL, title TEXT, project TEXT,
   deleted_at INTEGER NOT NULL, dir TEXT NOT NULL, files TEXT NOT NULL
@@ -30,7 +56,11 @@ function sessionFiles(s) {
   if (s.tool === 'cursor') { out.length = 0; add(path.dirname(s.file)); } // whole chat folder
   if (s.tool === 'agy') {
     add(`${s.file}-wal`); add(`${s.file}-shm`);
-    add(path.join(HOME, '.gemini', 'antigravity-cli', 'brain', s.id)); // plan/artifact files
+    const brainRoot = path.join(HOME, '.gemini', 'antigravity-cli', 'brain');
+    if (s.id && !/[\\/]/.test(s.id) && s.id !== '.' && s.id !== '..') {
+      const brainDir = path.join(brainRoot, s.id);
+      if (isInside(realAncestor(brainDir), realAncestor(brainRoot))) add(brainDir);
+    }
   }
   return out;
 }
@@ -93,7 +123,8 @@ export async function restoreSession(key) {
     throw e;
   }
   // Only empty container directories remain. A cleanup failure must not hide a restored session.
-  await fsp.rm(r.dir, { recursive: true, force: true }).catch(() => {});
+  const safeDir = safeTrashDir(r.dir);
+  if (safeDir) await fsp.rm(safeDir, { recursive: true, force: true }).catch(() => {});
 }
 
 export function listTrash() {
@@ -103,15 +134,26 @@ export function listTrash() {
 
 export async function emptyTrash(olderThanMs = 0) {
   const cutoff = Date.now() - olderThanMs;
-  const rows = db.prepare('SELECT key, dir, files FROM trash WHERE deleted_at <= ?').all(cutoff);
+  const rows = db.prepare('SELECT key, dir, files FROM trash WHERE deleted_at <= ? ORDER BY deleted_at ASC').all(cutoff);
+  let removed = 0;
   for (const r of rows) {
+    const safeDir = safeTrashDir(r.dir);
+    let purgedOpencode = false;
     for (const entry of JSON.parse(r.files)) {
-      if (entry.kind === 'opencode-db') changeOpencodeArchive(entry.id, null, true);
+      if (entry.kind === 'opencode-db') {
+        changeOpencodeArchive(entry.id, null, true);
+        purgedOpencode = true;
+      }
     }
-    await fsp.rm(r.dir, { recursive: true, force: true });
+    if (safeDir) {
+      await fsp.rm(safeDir, { recursive: true, force: true });
+    } else {
+      console.warn(`[trash] skipping file delete outside ${TRASH_DIR}: ${r.dir}`);
+    }
     db.prepare('DELETE FROM trash WHERE key = ?').run(r.key);
+    if (safeDir || purgedOpencode) removed++;
   }
-  return rows.length;
+  return removed;
 }
 
 export function startTrashPurge() {

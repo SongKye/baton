@@ -31,7 +31,7 @@ main() {
     else
       say "$dir is a git checkout on a branch (development), so it stays as it is."
     fi
-  elif [[ -e "$dir" ]]; then
+  elif [[ -e "$dir" || -L "$dir" ]]; then
     die "$dir already exists and is not a Baton install. Pick another folder with BATON_DIR=… and run this again."
   else
     say "Downloading Baton into $dir…"

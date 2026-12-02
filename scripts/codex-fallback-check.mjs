@@ -79,5 +79,5 @@ try {
     process.exit(0);
   }
 } finally {
-  if (tmp) await fs.rm(tmp, { recursive: true, force: true });
+  if (tmp) await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
 }

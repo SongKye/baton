@@ -46,17 +46,18 @@ export function createTestEnv(runDir, scriptUrl) {
   if (process.platform === 'win32') {
     // NetTCPIP/CIM needs the Windows machine identity and the system PowerShell modules.
     // Keep the account's profile paths private even when the test runs from a Git hook.
-    env.PSModulePath = [
-      path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'),
-      path.join(process.env.ProgramFiles, 'WindowsPowerShell', 'Modules'),
-    ].join(path.delimiter);
+    const psModules = [
+      process.env.SystemRoot && path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'WindowsPowerShell', 'Modules'),
+    ].filter(Boolean);
+    if (psModules.length) env.PSModulePath = psModules.join(path.delimiter);
     env.HOMEDRIVE = path.parse(home).root.slice(0, -1);
     env.HOMEPATH = home.slice(env.HOMEDRIVE.length);
     for (const dir of [path.join(appdata, 'Microsoft', 'Windows', 'Start Menu', 'Programs'), local, path.join(home, 'Desktop')]) fs.mkdirSync(dir, { recursive: true });
   }
   return {
     ...env, HOME: home, USERPROFILE: home, APPDATA: appdata, LOCALAPPDATA: local,
-    TMPDIR: run, TMP: run, TEMP: run, PATH: unavailableCliPath(home, undefined, process.env.PATH),
+    TMPDIR: run, TMP: run, TEMP: run, PATH: unavailableCliPath(run, undefined, process.env.PATH),
     BATON_NO_SHELL_ENV: '1', BATON_TEST_RUN: id, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: run,
   };
 }
@@ -107,13 +108,28 @@ export function selfIsolate(scriptUrl, { timeout = 180000 } = {}) {
   process.exit(status);
 }
 
+function realNearestParent(dir) {
+  let cur = dir;
+  const tail = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return dir;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  return path.join(real(cur), ...tail);
+}
+
 export function rmInTestHome(target, scriptUrl) {
   const home = assertIsolated(scriptUrl);
   if (!path.isAbsolute(target) || target.split(path.sep === '/' ? '/' : /[\\/]/).includes('..')) {
     throw new Error(`refusing ambiguous delete path: ${target}`);
   }
   const absolute = path.resolve(target);
-  const resolved = path.join(real(path.dirname(absolute)), path.basename(absolute));
+  const parent = path.dirname(absolute);
+  const parentExists = fs.existsSync(parent);
+  const resolved = path.join(parentExists ? real(parent) : realNearestParent(parent), path.basename(absolute));
   if (!within(resolved, home)) throw new Error(`refusing to delete outside the test HOME: ${target}`);
-  fs.rmSync(resolved, { recursive: true, force: true });
+  if (!parentExists) return;
+  fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 5 });
 }

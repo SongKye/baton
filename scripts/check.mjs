@@ -28,5 +28,5 @@ try {
   if (process.platform !== 'win32') checks.push('mention', 'folder'); // creating symlinks requires Windows privileges
   for (const name of checks) run(['--no-warnings', `scripts/${name}-check.mjs`]);
   run(['--no-warnings', 'scripts/ci-boot.mjs']);
-} finally { await fs.rm(tmp, { recursive: true, force: true }); }
+} finally { await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 }); }
 process.exitCode = failed ? 1 : 0;

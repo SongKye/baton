@@ -93,5 +93,5 @@ try {
   console.log(`compat-remote-check: ok (${hits} table fetches, only for a newer release)`);
 } finally {
   server.close();
-  await fs.rm(tmp, { recursive: true, force: true });
+  await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
 }
