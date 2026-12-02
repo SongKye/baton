@@ -132,7 +132,7 @@ try {
   const autoSlug = await wt.createWorkspace({ cwd: appDir, name: 'login-bug', prefix: 'auto', copySettings: false });
   assert.equal(autoSlug.branch, 'login-bug', 'auto prefix + English name starts on bare slug');
   assert.equal(autoSlug.autoNamed, true, 'auto prefix + bare slug is marked so AI can add a prefix');
-  assert.match(wt.workspaceNote(autoSlug.rawPath), /git branch -m fix\/login-bug/, 'auto-prefix note suggests prefixing the user slug');
+  assert.match(wt.workspaceNote(autoSlug.rawPath), /was created without a prefix.*git branch -m fix\/login-bug/, 'auto-prefix note states no prefix yet and suggests prefixing the user slug');
   git(autoSlug.rawPath, 'branch', '-m', 'fix/login-bug');
   assert.equal(wt.workspaceView(autoSlug.rawPath).branch, 'fix/login-bug');
   assert.equal(wt.workspaceView(autoSlug.rawPath).moved, false);
@@ -545,7 +545,16 @@ try {
   assert.deepEqual(wt.resolveNaming({ name: '', prefix: '' }), { prefix: '', slug: today, autoNamed: true, prefixMode: 'none' }, 'empty prefix + empty name');
   for (const pre of wt.CONVENTIONAL_PREFIXES) {
     assert.deepEqual(wt.resolveNaming({ name: 'topic', prefix: pre }), { prefix: pre, slug: 'topic', autoNamed: false, prefixMode: 'fixed' }, `supports Conventional Commits prefix ${pre}/`);
+    assert.equal(wt.resolveNaming({ name: pre, prefix: 'auto' }).slug, `${pre}-work`, `bare auto slug avoids D/F ref collision with ${pre}/`);
+    assert.equal(wt.resolveNaming({ name: pre, prefix: '' }).slug, `${pre}-work`, `bare no-prefix slug avoids D/F ref collision with ${pre}/`);
   }
+  assert.deepEqual(wt.resolveNaming({ name: 'docs', prefix: 'feat' }), { prefix: 'feat', slug: 'docs', autoNamed: false, prefixMode: 'fixed' }, 'prefixed feat/docs does not conflict with docs/*');
+  assert.deepEqual(wt.resolveNaming({ name: '', prompt: 'docs', prefix: '' }), { prefix: '', slug: 'docs-work', autoNamed: false, prefixMode: 'none' }, 'prompt-derived bare prefix word avoids D/F collision');
+  // Real git check: creating `name: 'docs'` in auto mode must not block `docs/api-guide` in the same repo
+  const docsAuto = await wt.createWorkspace({ cwd: appDir, name: 'docs', prefix: 'auto', copySettings: false });
+  assert.equal(docsAuto.branch, 'docs-work');
+  const docsFixed = await wt.createWorkspace({ cwd: appDir, name: 'docs/api-guide', prefix: 'auto', copySettings: false });
+  assert.equal(docsFixed.branch, 'docs/api-guide');
 
   // Review round 3 P1: the sheet sends force (discard the folder) + deleteBranch for an unsafe area. Unpushed, unmerged
   // commits must survive that: only an explicit forceDeleteBranch may use -D.

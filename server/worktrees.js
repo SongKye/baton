@@ -611,6 +611,12 @@ function hasForeignLetters(text) {
 const RESERVED = /^(assets-src|assets|concept|scratchpad|node_modules|dist|build)$/;
 const notReserved = (s) => (RESERVED.test(s) ? `${s}-work` : s);
 export const CONVENTIONAL_PREFIXES = ['feat', 'fix', 'refactor', 'chore', 'docs', 'test', 'perf', 'style', 'ci', 'build', 'revert'];
+const CONVENTIONAL_PREFIX_SET = new Set(CONVENTIONAL_PREFIXES);
+// Avoid bare branches like `docs` or `test` that block `docs/*` / `test/*` via Git D/F ref rules.
+const safeSlug = (s, pre) => {
+  const base = notReserved(s);
+  return !pre && CONVENTIONAL_PREFIX_SET.has(base) ? `${base}-work` : base;
+};
 export const DEFAULT_BRANCH_PREFIX = 'auto';
 function isAutoPrefix(raw) {
   return raw === undefined || raw === null || String(raw).trim().toLowerCase() === 'auto';
@@ -655,21 +661,21 @@ export function resolveNaming({ name = '', prompt = '', prefix = DEFAULT_BRANCH_
   const fromName = slugify(rest);
   if (fromName.length >= 2) {
     // In auto-prefix mode, a bare English slug starts as `<slug>` and lets the AI add a fitting Conventional Commits prefix.
-    return { prefix: effPrefix, slug: notReserved(fromName), autoNamed: useAutoPrefix, prefixMode };
+    return { prefix: effPrefix, slug: safeSlug(fromName, effPrefix), autoNamed: useAutoPrefix, prefixMode };
   }
   // Empty name: in auto-prefix mode, let the AI pick both prefix and topic even when the first prompt is in English.
   if (!useAutoPrefix) {
     const p = oneLine(String(prompt || '')).slice(0, 160);
     if (!rawName && allLatin(p)) {
       const fromPrompt = slugify(p.split(/\s+/).slice(0, 5).join(' '));
-      if (fromPrompt.length >= 3) return { prefix: effPrefix, slug: notReserved(fromPrompt), autoNamed: false, prefixMode };
+      if (fromPrompt.length >= 3) return { prefix: effPrefix, slug: safeSlug(fromPrompt, effPrefix), autoNamed: false, prefixMode };
     }
   }
   return temporary(effPrefix, prefixMode);
 }
-/** Name -> slug; with no name, an English first message; else task-MMDD (the display name keeps the user's words). */
-export function baseSlug(name, prompt) {
-  return resolveNaming({ name, prompt }).slug;
+/** Name -> slug (using default auto-prefix naming unless `prefix` is passed); blank or non-Latin names become task-MMDD. */
+export function baseSlug(name, prompt, prefix) {
+  return resolveNaming({ name, prompt, prefix }).slug;
 }
 
 /** True if `branch` collides with an existing ref or a Git ref directory/file prefix (e.g. `feat` vs `feat/x`). */
@@ -1500,7 +1506,7 @@ export function workspaceNote(cwd, { copied = [], skipped = [] } = {}) {
     } else if (mode === 'none') {
       renameLine = `- This branch name (${code(w.branch)}) is a temporary placeholder. Once you know the task, rename it once to a short, descriptive ASCII branch name without a prefix (e.g. ${code('git branch -m short-topic')}), and push that renamed branch with ${code('git push -u origin <branch>')}.`;
     } else if (!isTaskTemp && !w.branch.includes('/')) {
-      renameLine = `- This branch (${code(w.branch)}) was created with an automatic prefix. Once you know the task, rename it once to add a fitting Conventional Commits prefix (${prefixList} — e.g. ${code(`git branch -m feat/${w.branch}`)} or ${code(`git branch -m fix/${w.branch}`)}), and push that renamed branch with ${code('git push -u origin <branch>')}.`;
+      renameLine = `- This branch (${code(w.branch)}) was created without a prefix. Once you know the task, rename it once to add a fitting Conventional Commits prefix (${prefixList} — e.g. ${code(`git branch -m feat/${w.branch}`)} or ${code(`git branch -m fix/${w.branch}`)}), and push that renamed branch with ${code('git push -u origin <branch>')}.`;
     } else {
       renameLine = `- This branch name (${code(w.branch)}) is a temporary placeholder. Once you know the task, rename it once to a short, descriptive ASCII branch name with a fitting Conventional Commits prefix (${prefixList} — e.g. ${code('git branch -m feat/short-topic')} or ${code('git branch -m fix/short-topic')}), and push that renamed branch with ${code('git push -u origin <branch>')}.`;
     }

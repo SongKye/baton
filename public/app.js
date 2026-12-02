@@ -1014,6 +1014,7 @@ function wsPreview(name, prefix = 'auto', prompt = '') {
   const useAutoPrefix = !explicit && autoPre;
   const p = explicit || (useAutoPrefix ? '' : cleanPre(prefix));
   const prefixMode = explicit ? 'fixed' : (useAutoPrefix ? 'auto' : (p ? 'fixed' : 'none'));
+  const safe = (s) => (!p && WS_BRANCH_PREFIXES.includes(s) ? `${s}-work` : s);
   const out = (slug, autoNamed, slugAuto) => ({
     branch: p ? `${p}/${slug}` : slug,
     prefix: p,
@@ -1024,14 +1025,14 @@ function wsPreview(name, prefix = 'auto', prompt = '') {
   });
   if (foreign(rest)) return out(auto, true, true);
   const slug = wsSlug(rest);
-  if (slug) return out(slug, useAutoPrefix, false);
+  if (slug) return out(safe(slug), useAutoPrefix, false);
   if (!useAutoPrefix) {
     const pr = String(prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160);
     if (!raw && pr) {
       const ls = letters(pr);
       if (ls.length > 0 && ls.every((c) => /[A-Za-z]/.test(c))) {
         const fromPrompt = wsSlug(pr.split(/\s+/).slice(0, 5).join(' '));
-        if (fromPrompt.length >= 3) return out(fromPrompt, false, false);
+        if (fromPrompt.length >= 3) return out(safe(fromPrompt), false, false);
       }
     }
   }
