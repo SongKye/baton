@@ -54,6 +54,31 @@ function assertSafeCompatHome(dir) {
   }
   return target;
 }
+const STRIP_COMPAT_ENV = [
+  'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
+  'BATON_ASK_FILE', 'BATON_ASK_URL', 'BATON_ASK_TOKEN', 'BATON_PORT', 'BATON_HOST', 'BATON_ALLOWED_LOGINS',
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_SUPER_PREFIX',
+];
+function compatEnv(home, extra = {}) {
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CEILING_DIRECTORIES: home,
+    BATON_NO_SHELL_ENV: '1', // Windows: USERPROFILE is the home folder
+    ...extra,
+  };
+  if (process.platform === 'win32') {
+    env.HOMEDRIVE = path.parse(home).root.slice(0, -1);
+    env.HOMEPATH = home.slice(env.HOMEDRIVE.length);
+  }
+  for (const k of STRIP_COMPAT_ENV) delete env[k];
+  return env;
+}
 function assertSmokeIsolated(tool) {
   try {
     const home = assertSafeCompatHome(os.homedir());
@@ -171,25 +196,13 @@ async function runChild(tool, binDir, expectedVersion) {
     await fsp.copyFile(path.join(REPO, 'package.json'), path.join(app, 'package.json'));
     await fsp.symlink(path.join(REPO, 'node_modules'), path.join(app, 'node_modules'), 'junction').catch(() => {});
     await fsp.mkdir(TEST_HOME, { recursive: true });
-    const [realTmp, realApp, realHome] = await Promise.all([fsp.realpath(tmp), fsp.realpath(app), fsp.realpath(TEST_HOME)]);
-    const userHome = os.userInfo().homedir;
-    const account = userHome ? await fsp.realpath(userHome).catch(() => path.resolve(userHome)) : null;
-    const relToHome = account ? path.relative(realHome, account) : null;
-    if (!account || relToHome === '' || (relToHome && relToHome !== '..' && !relToHome.startsWith('..' + path.sep) && !path.isAbsolute(relToHome))) {
-      throw new Error(`REFUSED: compat-smoke TEST_HOME must not be the real OS account home or its ancestor (${TEST_HOME})`);
-    }
-    const runId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const realHome = assertSafeCompatHome(TEST_HOME);
+    const [realTmp, realApp] = await Promise.all([fsp.realpath(tmp), fsp.realpath(app)]);
+    const runId = crypto.randomUUID();
     const markerFile = path.join(realTmp, 'smoke-run.json');
     await fsp.writeFile(markerFile, JSON.stringify({ id: runId, app: realApp, home: realHome, tool, parent: process.pid, entry: 'compat-smoke.mjs' }), { flag: 'wx', mode: 0o600 });
-    const appdata = path.join(realHome, 'AppData', 'Roaming');
-    const localAppdata = path.join(realHome, 'AppData', 'Local');
-    const env = {
-      ...process.env, HOME: realHome, USERPROFILE: realHome, APPDATA: appdata, LOCALAPPDATA: localAppdata,
+    const env = compatEnv(realHome, {
       TMPDIR: realTmp, TMP: realTmp, TEMP: realTmp,
-      GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: realHome,
-      BATON_NO_SHELL_ENV: '1', // Windows: USERPROFILE is the home folder
       PATH: [binDir, path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter),
       BATON_EXPECT_VERSION: expectedVersion || '', BATON_EXPECT_BIN_DIR: binDir ? path.resolve(binDir) : '',
       BATON_SMOKE_REPORT_FILE: path.join(realTmp, 'report.json'),
@@ -197,17 +210,7 @@ async function runChild(tool, binDir, expectedVersion) {
       // Pinned test installs must stay on the version under test: Antigravity otherwise replaces its own binary
       // (it only honors the exact value 'true').
       AGY_CLI_DISABLE_AUTO_UPDATE: 'true', DISABLE_AUTOUPDATER: '1',
-    };
-    if (process.platform === 'win32') {
-      env.HOMEDRIVE = path.parse(realHome).root.slice(0, -1);
-      env.HOMEPATH = realHome.slice(env.HOMEDRIVE.length);
-    }
-    for (const k of [
-      'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
-      'BATON_ASK_FILE', 'BATON_ASK_URL', 'BATON_ASK_TOKEN', 'BATON_PORT', 'BATON_HOST', 'BATON_ALLOWED_LOGINS',
-      'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-      'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_SUPER_PREFIX',
-    ]) delete env[k];
+    });
     const out = await new Promise((resolve) => {
       const c = spawn(process.execPath, ['--no-warnings', path.join(realApp, 'scripts', 'compat-smoke.mjs'), '--child', tool], { cwd: realHome, env, stdio: ['ignore', 'pipe', 'pipe'] });
       let se = '';
@@ -243,6 +246,7 @@ async function installVersion(tool, version) {
 /** One-time sign-in for the test home. Separate tokens from the everyday CLIs, so neither logs the other out. */
 async function login() {
   await fsp.mkdir(TEST_HOME, { recursive: true });
+  const realHome = assertSafeCompatHome(TEST_HOME);
   const win = process.platform === 'win32';
   const table = JSON.parse(await fsp.readFile(path.join(REPO, 'server', 'compat.json'), 'utf8'));
   const onPath = (tool) => spawnSync(win ? 'where' : 'which', [tool], { stdio: 'ignore' }).status === 0;
@@ -253,15 +257,15 @@ async function login() {
     return path.join(await installVersion(tool, table[tool].verified), win ? `${tool}.cmd` : tool);
   };
   const run = (cmd, args) => new Promise((resolve) => {
-    console.log(`\n$ ${cmd} ${args.join(' ')}   (home: ${TEST_HOME})`);
+    console.log(`\n$ ${cmd} ${args.join(' ')}   (home: ${realHome})`);
     // shell on Windows: npm-installed CLIs are .cmd shims that Node only starts through one (quoted: paths may have spaces)
-    spawn(win && cmd.includes(path.sep) ? `"${cmd}"` : cmd, args, { cwd: TEST_HOME, stdio: 'inherit', shell: win, env: { ...process.env, HOME: TEST_HOME, USERPROFILE: TEST_HOME } })
+    spawn(win && cmd.includes(path.sep) ? `"${cmd}"` : cmd, args, { cwd: realHome, stdio: 'inherit', shell: win, env: compatEnv(realHome) })
       .on('close', resolve).on('error', (e) => { console.log(e.message); resolve(1); });
   });
-  console.log(`Signing in the test copies of Claude Code and Codex (test home: ${TEST_HOME}).\nUse the same accounts as usual; your everyday sign-ins are not touched. Antigravity needs nothing.`);
+  console.log(`Signing in the test copies of Claude Code and Codex (test home: ${realHome}).\nUse the same accounts as usual; your everyday sign-ins are not touched. Antigravity needs nothing.`);
   const a = await run(await cmdFor('claude'), ['auth', 'login']);
   const b = await run(await cmdFor('codex'), ['login', '--device-auth']);
-  const ok = fs.existsSync(path.join(TEST_HOME, '.claude', '.credentials.json')) && fs.existsSync(path.join(TEST_HOME, '.codex', 'auth.json'));
+  const ok = fs.existsSync(path.join(realHome, '.claude', '.credentials.json')) && fs.existsSync(path.join(realHome, '.codex', 'auth.json'));
   console.log(ok ? '\nDone: both are signed in.' : `\nNot finished (claude exit ${a}, codex exit ${b}). Run the same command again.`);
 }
 

@@ -134,17 +134,23 @@ export function listTrash() {
 
 export async function emptyTrash(olderThanMs = 0) {
   const cutoff = Date.now() - olderThanMs;
-  const rows = db.prepare('SELECT key, dir, files FROM trash WHERE deleted_at <= ?').all(cutoff);
+  const rows = db.prepare('SELECT key, dir, files FROM trash WHERE deleted_at <= ? ORDER BY deleted_at ASC').all(cutoff);
+  let removed = 0;
   for (const r of rows) {
     const safeDir = safeTrashDir(r.dir);
-    if (!safeDir) throw new Error(`Refusing to delete trash entry outside ${TRASH_DIR}: ${r.dir}`);
+    if (!safeDir) {
+      console.warn(`[trash] skipping entry outside ${TRASH_DIR}: ${r.dir}`);
+      db.prepare('DELETE FROM trash WHERE key = ?').run(r.key);
+      continue;
+    }
     for (const entry of JSON.parse(r.files)) {
       if (entry.kind === 'opencode-db') changeOpencodeArchive(entry.id, null, true);
     }
     await fsp.rm(safeDir, { recursive: true, force: true });
     db.prepare('DELETE FROM trash WHERE key = ?').run(r.key);
+    removed++;
   }
-  return rows.length;
+  return removed;
 }
 
 export function startTrashPurge() {

@@ -1,5 +1,7 @@
 // Exercise pipeline decisions with local fixtures. Never runs git, gh, installers or an AI.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -118,9 +120,15 @@ try {
   }
   // A > pipe-buffer report must survive even though the child exits immediately after producing it.
   const large = { tool: 'codex', ok: true, steps: [], shapes: { stream: ['x'.repeat(250000)] } };
+  const smokeHelpers = smoke.slice(smoke.indexOf('const samePath'), smoke.indexOf('function assertSmokeIsolated('));
+  const smokeRunChild = smoke.slice(smoke.indexOf('async function runChild('), smoke.indexOf('/** npm install'));
   for (const mode of ['large', 'missing', 'bad-exit']) {
-    const ctx = context({ REPO: root, TEST_HOME: path.join(tmp, 'home'),
+    let seenEnv = null;
+    const ctx = context({
+      REPO: root, TEST_HOME: path.join(tmp, 'home'), fs: fsSync, crypto,
+      process: { ...process, env: { ...process.env, CLAUDE_CONFIG_DIR: '/real/claude', CODEX_HOME: '/real/codex', GIT_INDEX_FILE: '/real/index' } },
       spawn: (bin, args, opts) => {
+        seenEnv = opts.env;
         const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stdout.resume = () => {}; child.stderr = new EventEmitter(); child.kill = () => {};
         setTimeout(async () => {
           if (mode !== 'missing') await fs.writeFile(opts.env.BATON_SMOKE_REPORT_FILE, JSON.stringify(large));
@@ -129,10 +137,14 @@ try {
         return child;
       },
     });
-    vm.runInContext(smoke.slice(smoke.indexOf('async function runChild('), smoke.indexOf('/** npm install')), ctx);
+    vm.runInContext(smokeHelpers + '\n' + smokeRunChild, ctx);
     const r = await ctx.runChild('codex', '/fake/bin', '1.0.0');
     assert.equal(r.ok, mode === 'large');
     if (mode === 'large') assert.equal(r.shapes.stream[0].length, 250000);
+    assert.equal(seenEnv.CLAUDE_CONFIG_DIR, undefined);
+    assert.equal(seenEnv.CODEX_HOME, undefined);
+    assert.equal(seenEnv.GIT_INDEX_FILE, undefined);
+    assert.equal(seenEnv.APPDATA, path.join(fsSync.realpathSync.native(path.join(tmp, 'home')), 'AppData', 'Roaming'));
   }
   console.log('PASS: scheduled health checks, failure routing, drift review, pinned old/new versions, frozen verifier, large/missing reports');
 } finally { await fs.rm(tmp, { recursive: true, force: true }); }
