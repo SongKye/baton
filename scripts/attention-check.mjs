@@ -8,7 +8,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { attentionOf, compareAttention, continuedOutside } from '../server/indexer.js';
+import { selfIsolate } from './lib-test-home.mjs';
+
+// server/indexer.js opens data/baton.db: never run against the real one (lib-test-home.mjs).
+selfIsolate(import.meta.url);
+const { attentionOf, compareAttention, continuedOutside } = await import('../server/indexer.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 

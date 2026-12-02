@@ -5,17 +5,13 @@
 //   node scripts/mcp-install-check.mjs
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { selfIsolate } from './lib-test-home.mjs';
 
-const home = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'baton-mcphome-')));
-process.env.HOME = home;
-process.env.USERPROFILE = home;
-process.env.BATON_NO_SHELL_ENV = '1';
-for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME']) delete process.env[k];
+const home = selfIsolate(import.meta.url);
 
 const mi = await import('../server/mcp-install.js');
 const mp = await import('../server/mcp-probe.js');
@@ -328,6 +324,5 @@ try {
   const h = getKV('mcp_health', {}) || {};
   for (const k of healthKeys()) delete h[k];
   setKV('mcp_health', h);
-  await fsp.rm(home, { recursive: true, force: true });
 }
 process.exit(0);

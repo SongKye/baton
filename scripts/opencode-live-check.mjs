@@ -3,6 +3,7 @@
 // Covers a one-shot `opencode run` (background), the TUI (terminal), an abandoned run, and a run inside OpenCode's
 // background service (no process of its own). Runs the real modules in a throwaway copy with a fake HOME.
 import assert from 'node:assert/strict';
+import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,13 +20,14 @@ try {
     for (const d of ['server', 'scripts', path.join('public', 'locales')]) await fs.cp(path.join(repo, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(repo, 'package.json'), path.join(app, 'package.json'));
     await fs.symlink(path.join(repo, 'node_modules'), path.join(app, 'node_modules'), 'junction').catch(() => {});
-    const home = path.join(tmp, 'home');
-    await fs.mkdir(home, { recursive: true });
+    const env = createTestEnv(tmp, import.meta.url);
+    const home = env.HOME;
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'opencode-live-check.mjs'), '--child'], {
       stdio: 'inherit', cwd: app,
-      env: { ...process.env, HOME: home, USERPROFILE: home, XDG_DATA_HOME: path.join(home, 'data'), BATON_NO_SHELL_ENV: '1', PATH: path.dirname(process.execPath) + path.delimiter + '/usr/bin:/bin', CHECK_TMP: tmp },
+      env: { ...env, XDG_DATA_HOME: path.join(home, 'data'), PATH: path.dirname(process.execPath) + path.delimiter + '/usr/bin:/bin', CHECK_TMP: tmp },
     });
   } else {
+    assertIsolated(import.meta.url);
     const { opencodeFixture } = await import('./lib-opencode-fixture.mjs');
     const base = path.join(process.env.XDG_DATA_HOME, 'opencode');
     await fs.mkdir(base, { recursive: true });

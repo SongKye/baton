@@ -7,30 +7,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { selfIsolate, rmInTestHome } from './lib-test-home.mjs';
 
-// Run on its own this would write into the real data/baton.db and ~/.claude: re-run inside a throwaway copy.
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-if (process.env.BATON_WT_TEST_ISOLATED !== '1' && !ROOT.startsWith(os.tmpdir())) {
-  const iso = fs.mkdtempSync(path.join(os.tmpdir(), 'baton-wt-iso-'));
-  let status = 1;
-  try {
-    const app = path.join(iso, 'app'), home = path.join(iso, 'home');
-    fs.mkdirSync(path.join(app, 'scripts'), { recursive: true });
-    fs.mkdirSync(home);
-    for (const dir of ['server', 'public']) fs.cpSync(path.join(ROOT, dir), path.join(app, dir), { recursive: true });
-    fs.copyFileSync(fileURLToPath(import.meta.url), path.join(app, 'scripts', 'worktree-check.mjs'));
-    fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(app, 'package.json'));
-    fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(app, 'node_modules'), 'junction');
-    const env = { ...process.env, HOME: home, USERPROFILE: home, BATON_NO_SHELL_ENV: '1', BATON_WT_TEST_ISOLATED: '1' };
-    for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'GH_TOKEN', 'GITHUB_TOKEN']) delete env[key];
-    const r = spawnSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'worktree-check.mjs')], { cwd: app, env, stdio: 'inherit', timeout: 120000 });
-    status = r.status ?? 1;
-  } finally {
-    fs.rmSync(iso, { recursive: true, force: true });
-  }
-  process.exit(status);
-}
+// The parent allocates a fresh HOME and checkout for this invocation.
+selfIsolate(import.meta.url);
 
 const { HOME, cleanPrompt, shortHome } = await import('../server/util.js');
 const { db, getSessionMeta, getKV } = await import('../server/store.js');
@@ -51,10 +31,14 @@ const ws = path.join(HOME, 'workspace');
 const remote = path.join(HOME, 'remote', 'app.git');
 const appDir = path.join(ws, 'app');
 const other = path.join(HOME, 'other-clone');
-fs.mkdirSync(path.dirname(remote), { recursive: true });
-fs.mkdirSync(ws, { recursive: true });
-
+const owned = [];
 try {
+  // git clone accepts a pre-created empty destination. Claim each directory exclusively
+  // so an EEXIST or a later setup failure cannot authorize cleanup of an existing tree.
+  for (const dir of [ws, path.dirname(remote), other]) {
+    fs.mkdirSync(dir);
+    owned.push(dir);
+  }
   // ---- fixture: a clone with origin/HEAD, a pushed history, a commit only on the remote and one only local
   execFileSync('git', ['init', '--bare', '-b', 'main', remote], { env: GIT_ENV, stdio: 'ignore' });
   execFileSync('git', ['clone', '-q', remote, appDir], { env: GIT_ENV, stdio: 'ignore' });
@@ -101,6 +85,7 @@ try {
   const wsLink = path.join(HOME, 'ws-link');
   if (process.platform !== 'win32') {
     fs.symlinkSync(ws, wsLink);
+    owned.push(wsLink);
     const busyLink = await wt.inspectFolder(path.join(appDir, 'web'), { liveSessions: [{ live: true, cwd: path.join(wsLink, 'app'), tool: 'codex', id: 'x2', title: 'busy' }] });
     assert.deepEqual(busyLink.busy.map((b) => b.tool), ['codex'], 'live sessions reported across symlinked paths');
   }
@@ -1113,8 +1098,5 @@ try {
 
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
 } finally {
-  try { fs.unlinkSync(path.join(HOME, 'ws-link')); } catch { /* absent or windows */ }
-  fs.rmSync(ws, { recursive: true, force: true });
-  fs.rmSync(path.dirname(remote), { recursive: true, force: true });
-  fs.rmSync(other, { recursive: true, force: true });
+  for (const target of owned.reverse()) rmInTestHome(target, import.meta.url);
 }

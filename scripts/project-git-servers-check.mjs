@@ -6,9 +6,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { gitInfo, gitWorkingDiff, gitCommitDiff } from '../server/projects.js';
-import { isTempScriptCmd, looksLikeDevServer, observe, pruneBrokenAutoServers, removeServer } from '../server/servers.js';
-import { getKV, setKV } from '../server/store.js';
+import { selfIsolate } from './lib-test-home.mjs';
+
+// This check rewrites the saved server list in data/baton.db: never run it against the real one (lib-test-home.mjs).
+selfIsolate(import.meta.url);
+const { gitInfo, gitWorkingDiff, gitCommitDiff } = await import('../server/projects.js');
+const { isTempScriptCmd, looksLikeDevServer, observe, pruneBrokenAutoServers, removeServer } = await import('../server/servers.js');
+const { getKV, setKV } = await import('../server/store.js');
 
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'baton-git-srv-'));
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' } });

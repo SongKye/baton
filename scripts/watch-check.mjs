@@ -4,21 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { selfIsolate } from './lib-test-home.mjs';
 
-// Point every CLI's home at a throwaway folder before the source modules read their paths.
-const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'baton-watch-home-'));
-process.env.HOME = fakeHome;
-process.env.USERPROFILE = fakeHome;
-process.env.BATON_NO_SHELL_ENV = '1'; // don't pull CLAUDE_CONFIG_DIR/CODEX_HOME back in from a login shell
-delete process.env.CLAUDE_CONFIG_DIR;
-delete process.env.CODEX_HOME;
+const fakeHome = selfIsolate(import.meta.url);
+
 const { watchStep, transcriptAdvanced, mtimeOf, progressOf } = await import('../server/watch.js');
 const { listClaude } = await import('../server/sources/claude.js');
 const { listCodex } = await import('../server/sources/codex.js');
 const { listCursor } = await import('../server/sources/cursor.js');
 
 const QUIET = 15000;
-try {
+{
   const fresh = (updated) => ({ mtime: 1000, working: false, lastChange: 0, seen: updated, startedAt: 0 });
 
   // 1. A real turn: file grows, transcript moves forward, then goes quiet -> one ping
@@ -211,7 +207,5 @@ try {
   }
 
   console.log('watch-check: OK');
-} finally {
-  fs.rmSync(fakeHome, { recursive: true, force: true });
 }
 process.exit(0);

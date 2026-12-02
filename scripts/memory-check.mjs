@@ -4,34 +4,12 @@
 // state aging by linked issue, the per-extraction add cap, and Dream running early past the size limit.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { selfIsolate, rmInTestHome } from './lib-test-home.mjs';
 
 // Run on its own (`node scripts/memory-check.mjs`), this would write fixture projects into the real
-// data/baton.db and fake transcripts into the real ~/.claude. Re-run inside a throwaway copy instead.
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-if (process.env.BATON_MEM_TEST_ISOLATED !== '1' && !ROOT.startsWith(os.tmpdir())) {
-  const iso = fs.mkdtempSync(path.join(os.tmpdir(), 'baton-mem-iso-'));
-  let status = 1;
-  try {
-    const app = path.join(iso, 'app'), home = path.join(iso, 'home');
-    fs.mkdirSync(path.join(app, 'scripts'), { recursive: true });
-    fs.mkdirSync(home);
-    for (const dir of ['server', 'public']) fs.cpSync(path.join(ROOT, dir), path.join(app, dir), { recursive: true });
-    fs.copyFileSync(fileURLToPath(import.meta.url), path.join(app, 'scripts', 'memory-check.mjs'));
-    fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(app, 'package.json'));
-    fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(app, 'node_modules'), 'junction');
-    const env = { ...process.env, HOME: home, USERPROFILE: home, BATON_NO_SHELL_ENV: '1', BATON_MEM_TEST_ISOLATED: '1' };
-    for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'GH_TOKEN', 'GITHUB_TOKEN']) delete env[key];
-    const r = spawnSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'memory-check.mjs')], { cwd: app, env, stdio: 'inherit', timeout: 120000 });
-    status = r.status ?? 1;
-  } finally {
-    fs.rmSync(iso, { recursive: true, force: true });
-  }
-  process.exit(status);
-}
+// data/baton.db and fake transcripts into the real ~/.claude. Re-run inside a throwaway copy instead (lib-test-home.mjs).
+selfIsolate(import.meta.url);
 
 const { HOME, cleanPrompt } = await import('../server/util.js');
 const { db, patchProjectMeta, updateSettings } = await import('../server/store.js');
@@ -431,12 +409,6 @@ try {
 
   console.log('memory-check: OK');
 } finally {
-  fs.rmSync(tmpBase, { recursive: true, force: true });
-  // The manual-save step writes a fake Claude transcript under ~/.claude/projects. When this script is
-  // run on its own (not via check.mjs) that is the real HOME, and a live Baton would watch it.
-  const claudeProjects = path.join(HOME, '.claude', 'projects');
-  const fixtureSlug = tmpBase.replace(/[^a-zA-Z0-9]/g, '-');
-  for (const d of fs.existsSync(claudeProjects) ? fs.readdirSync(claudeProjects) : []) {
-    if (d.startsWith(fixtureSlug)) fs.rmSync(path.join(claudeProjects, d), { recursive: true, force: true });
-  }
+  rmInTestHome(tmpBase, import.meta.url);
+  // The launcher owns the temporary HOME, including synthetic Claude transcripts.
 }

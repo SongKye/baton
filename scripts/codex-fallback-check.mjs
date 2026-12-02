@@ -2,6 +2,7 @@
 // model must not leak into other setups (custom provider, another account, an edited config.toml).
 // Runs the real catalog + runner helpers in a throwaway copy so Baton's own data/ is never touched.
 import assert from 'node:assert/strict';
+import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,14 +21,16 @@ try {
     for (const d of ['server', 'scripts', path.join('public', 'locales')]) await fs.cp(path.join(repo, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(repo, 'package.json'), path.join(app, 'package.json'));
     await fs.symlink(path.join(repo, 'node_modules'), path.join(app, 'node_modules'), 'junction').catch(() => {});
-    const home = path.join(tmp, 'home');
+    const env = createTestEnv(tmp, import.meta.url);
+    const home = env.HOME;
     await fs.mkdir(path.join(home, '.codex'), { recursive: true });
-    const cliPath = await unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'opencode', 'cursor-agent', 'agent']);
+    const cliPath = unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'opencode', 'cursor-agent', 'agent']);
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'codex-fallback-check.mjs'), '--child'], {
       stdio: 'inherit', cwd: app,
-      env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), CODEX_HOME: path.join(home, '.codex'), BATON_NO_SHELL_ENV: '1', PATH: cliPath },
+      env: { ...env, CODEX_HOME: path.join(home, '.codex'), PATH: cliPath },
     });
   } else {
+    assertIsolated(import.meta.url);
     const codexHome = process.env.CODEX_HOME;
     const write = (f, v) => fs.writeFile(path.join(codexHome, f), typeof v === 'string' ? v : JSON.stringify(v));
     const auth = (account) => write('auth.json', { OPENAI_API_KEY: null, tokens: { access_token: 'x', refresh_token: 'y', id_token: 'z', account_id: account } });

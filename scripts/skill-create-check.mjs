@@ -6,19 +6,15 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { selfIsolate } from './lib-test-home.mjs';
 
-const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'baton-skillhome-'));
-process.env.HOME = home;
-process.env.USERPROFILE = home;
-process.env.BATON_NO_SHELL_ENV = '1';
-for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME']) delete process.env[k];
+const home = selfIsolate(import.meta.url);
 
 const sc = await import('../server/skill-create.js');
 const { frontmatter, invalidateSkills, skillsReport } = await import('../server/skills.js');
-const made = [];
 const J = (...p) => path.join(home, ...p);
 const u = (s) => s.replace(/\\/g, '/'); // shortHome keeps Windows separators
-try {
+{
   // ---- where skills go: the fewest folders every chosen CLI reads
   const all = ['claude', 'codex', 'agy', 'opencode', 'cursor'];
   let plan = sc.planTargets(all, 'global');
@@ -92,7 +88,6 @@ rm -rf /
   assert.equal(frontmatter(fs.readFileSync(J('.codex/skills/release-notes/SKILL.md'), 'utf8')).description, d.description);
   await assert.rejects(sc.saveSkill(draft), (e) => e.code === 'EXISTS');
   r = await sc.saveSkill({ ...draft, body: '# v2', overwrite: true });
-  made.push(...r.backups);
   assert.equal(r.backups.length, 2);
   assert.match(fs.readFileSync(J('.claude/skills/release-notes/SKILL.md'), 'utf8'), /# v2/);
   await assert.rejects(sc.saveSkill({ ...draft, name: 'Bad Name' }));
@@ -111,7 +106,6 @@ rm -rf /
   assert.deepEqual(src.files.map((f) => f.path), ['scripts/log.sh']);
   assert.deepEqual(src.readers, ['claude', 'opencode']);
   r = await sc.saveSkill({ editId: mine.id, description: 'Edited.', body: '# v3', files: [{ path: 'references/notes.md', content: 'n' }], remove: ['scripts/log.sh'] });
-  made.push(r.backup);
   assert(!fs.existsSync(script) && fs.existsSync(J('.claude/skills/release-notes/references/notes.md')));
   assert.equal(frontmatter(fs.readFileSync(J('.claude/skills/release-notes/SKILL.md'), 'utf8')).description, 'Edited.');
 
@@ -121,7 +115,6 @@ rm -rf /
   assert(fs.existsSync(J('.cursor/skills/release-notes/references/notes.md')));
   await assert.rejects(sc.copySkill(mine.id, ['claude']), 'already reads it');
   r = await sc.deleteSkill(mine.id);
-  made.push(r.backup);
   assert(!fs.existsSync(J('.claude/skills/release-notes')));
   assert(fs.existsSync(path.join(r.backup.replace(/^~/, home), 'SKILL.md')), 'backed up');
   fs.mkdirSync(J('.claude/skills/synced/x/y'), { recursive: true });
@@ -131,7 +124,4 @@ rm -rf /
   assert(syncedSkill && !(await sc.skillSource(syncedSkill.id)), 'synced skills are not editable');
   await assert.rejects(sc.deleteSkill(syncedSkill.id));
   console.log('skill-create checks passed');
-} finally {
-  for (const b of made) if (b) await fsp.rm(b.replace(/^~/, home), { recursive: true, force: true });
-  await fsp.rm(home, { recursive: true, force: true });
 }

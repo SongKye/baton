@@ -8,7 +8,10 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { parseServerProposal, classifyServerCommand, extractPackageScriptName } from '../public/server-card-parser.js';
-import { resolveProposalCwd, isKnownProjectScript, launchProposal, serverStatus, stopServer, removeServer, probeHostBlocked } from '../server/servers.js';
+import { selfIsolate } from './lib-test-home.mjs';
+
+selfIsolate(import.meta.url);
+const { resolveProposalCwd, isKnownProjectScript, launchProposal, serverStatus, stopServer, removeServer, probeHostBlocked } = await import('../server/servers.js');
 
 // 1. Parser & safety classifier
 {
@@ -128,6 +131,10 @@ try {
   const miniPath = path.join(await fs.realpath(proj), 'mini-srv.cjs');
   await fs.writeFile(miniPath, `
     const http = require('http');
+    // A timed-out test must release the fixture's cwd and port even if the launcher dies.
+    setInterval(() => {
+      try { process.kill(${process.pid}, 0); } catch { process.exit(0); }
+    }, 500).unref();
     http.createServer((req, res) => { res.writeHead(200, {'content-type':'text/html'}); res.end('<title>Mini</title>'); })
       .listen(${actualPort}, '127.0.0.1', () => console.log('READY_ON_${actualPort}'));
   `);

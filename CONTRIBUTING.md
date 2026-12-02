@@ -45,6 +45,18 @@ Don't name a local variable `t` in `public/app.js` — it shadows the translatio
 npm test                     # isolated regression suite, including translations and server endpoints
 ```
 
+### Checks must never touch your real HOME
+
+Run `selfIsolate(import.meta.url)` before loading modules that modify HOME or
+open `data/baton.db`. Use dynamic imports for those modules. Each invocation gets a fresh app copy, HOME and temp
+directory. Checks with a custom parent/child fixture must build the child's environment with `createTestEnv()`,
+launch it from the copied app and call `assertIsolated()` before the child's first side effect. The launcher and
+child verify the same run ID, parent process, script and paths. Keep any per-test environment overrides fixture-local.
+
+Claim fixture directories with exclusive creation. Let the launcher clean its own temporary tree, or use
+`rmInTestHome(target, import.meta.url)` for directories the check created. The safety regression runs standalone
+checks against a disposable checkout with files representing an existing workspace, Git index and CLI configuration.
+
 If you have Playwright and Chrome, `node scripts/smoke.cjs http://127.0.0.1:7420 <path-to-playwright-core>` opens every screen and reports page errors.
 For isolated reconnect/question regressions, run `npm run test:browser` with `BATON_PLAYWRIGHT` pointing to
 your installed Playwright package directory (`BATON_BROWSER` optionally specifies the Chromium executable).

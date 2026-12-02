@@ -4,6 +4,7 @@
 # Installs Node.js 22 LTS with winget if needed, installs dependencies and opens the dashboard.
 # Everything else (Claude Code, Codex, OpenCode, Cursor, sign-in, auto-start) is done from the
 # dashboard's "Get started" screen. Tip: for Codex/Antigravity, running Baton inside WSL works best.
+param([string[]]$ShortcutFolders = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')))
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 
@@ -51,7 +52,7 @@ try {
   $nodeExe = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   $wsh = New-Object -ComObject WScript.Shell
   $made = @()
-  foreach ($place in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) {
+  foreach ($place in $ShortcutFolders) {
     if (-not $place -or -not (Test-Path $place)) { continue }
     $lnk = $wsh.CreateShortcut((Join-Path $place 'Baton.lnk'))
     $lnk.TargetPath = $nodeExe

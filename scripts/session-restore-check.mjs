@@ -1,5 +1,6 @@
 // Real source readers and trash storage, synthetic histories only; never touches account data.
 import assert from 'node:assert/strict';
+import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,17 +11,17 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (!process.argv.includes('--child')) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'baton-restore-'));
   try {
-    const app = path.join(tmp, 'app'), home = path.join(tmp, 'home');
-    await fs.mkdir(app); await fs.mkdir(home);
+    const env = createTestEnv(tmp, import.meta.url);
+    const app = path.join(tmp, 'app');
+    await fs.mkdir(app);
     for (const d of ['server', 'scripts', 'public']) await fs.cp(path.join(root, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(root, 'package.json'), path.join(app, 'package.json'));
     await fs.symlink(path.join(root, 'node_modules'), path.join(app, 'node_modules'), 'junction');
-    const env = { ...process.env, HOME: home, USERPROFILE: home, BATON_NO_SHELL_ENV: '1',
-      PATH: await unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'opencode', 'cursor-agent', 'agent']) };
-    for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) delete env[k];
+    env.PATH = unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'opencode', 'cursor-agent', 'agent']);
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts/session-restore-check.mjs'), '--child'], { cwd: app, env, stdio: 'inherit', timeout: 60000 });
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 } else {
+  assertIsolated(import.meta.url);
   const { DatabaseSync } = await import('node:sqlite');
   const { trashSession, restoreSession, listTrash, emptyTrash } = await import('../server/trash.js');
   const indexer = await import('../server/indexer.js');
