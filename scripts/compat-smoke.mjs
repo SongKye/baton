@@ -61,18 +61,21 @@ const STRIP_COMPAT_ENV = [
   'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_SUPER_PREFIX',
 ];
 function compatEnv(home, extra = {}) {
+  const appdata = path.join(home, 'AppData', 'Roaming');
+  const localAppdata = path.join(home, 'AppData', 'Local');
   const env = {
     ...process.env,
     HOME: home,
     USERPROFILE: home,
-    APPDATA: path.join(home, 'AppData', 'Roaming'),
-    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    APPDATA: appdata,
+    LOCALAPPDATA: localAppdata,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CEILING_DIRECTORIES: home,
     BATON_NO_SHELL_ENV: '1', // Windows: USERPROFILE is the home folder
     ...extra,
   };
   if (process.platform === 'win32') {
+    for (const dir of [appdata, localAppdata]) fs.mkdirSync(dir, { recursive: true });
     env.HOMEDRIVE = path.parse(home).root.slice(0, -1);
     env.HOMEPATH = home.slice(env.HOMEDRIVE.length);
   }

@@ -138,17 +138,20 @@ export async function emptyTrash(olderThanMs = 0) {
   let removed = 0;
   for (const r of rows) {
     const safeDir = safeTrashDir(r.dir);
-    if (!safeDir) {
-      console.warn(`[trash] skipping entry outside ${TRASH_DIR}: ${r.dir}`);
-      db.prepare('DELETE FROM trash WHERE key = ?').run(r.key);
-      continue;
-    }
+    let purgedOpencode = false;
     for (const entry of JSON.parse(r.files)) {
-      if (entry.kind === 'opencode-db') changeOpencodeArchive(entry.id, null, true);
+      if (entry.kind === 'opencode-db') {
+        changeOpencodeArchive(entry.id, null, true);
+        purgedOpencode = true;
+      }
     }
-    await fsp.rm(safeDir, { recursive: true, force: true });
+    if (safeDir) {
+      await fsp.rm(safeDir, { recursive: true, force: true });
+    } else {
+      console.warn(`[trash] skipping file delete outside ${TRASH_DIR}: ${r.dir}`);
+    }
     db.prepare('DELETE FROM trash WHERE key = ?').run(r.key);
-    removed++;
+    if (safeDir || purgedOpencode) removed++;
   }
   return removed;
 }

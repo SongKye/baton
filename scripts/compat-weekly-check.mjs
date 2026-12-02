@@ -119,9 +119,16 @@ try {
     assert.deepEqual(tested, mode === 'old-unavailable' ? [['/new/bin', '1.1.0']] : [['/new/bin', '1.1.0'], ['/old/bin', '1.0.0']]);
   }
   // A > pipe-buffer report must survive even though the child exits immediately after producing it.
+  // runChild() depends on assertSafeCompatHome() and compatEnv() defined in the helper block above it.
+  const extract = (src, from, to) => {
+    const start = src.indexOf(from);
+    const end = src.indexOf(to, start >= 0 ? start : 0);
+    assert.ok(start >= 0 && end > start, `compat-smoke.mjs layout changed: missing "${from}" .. "${to}"`);
+    return src.slice(start, end);
+  };
   const large = { tool: 'codex', ok: true, steps: [], shapes: { stream: ['x'.repeat(250000)] } };
-  const smokeHelpers = smoke.slice(smoke.indexOf('const samePath'), smoke.indexOf('function assertSmokeIsolated('));
-  const smokeRunChild = smoke.slice(smoke.indexOf('async function runChild('), smoke.indexOf('/** npm install'));
+  const smokeHelpers = extract(smoke, 'const samePath', 'function assertSmokeIsolated(');
+  const smokeRunChild = extract(smoke, 'async function runChild(', '/** npm install');
   for (const mode of ['large', 'missing', 'bad-exit']) {
     let seenEnv = null;
     const ctx = context({
