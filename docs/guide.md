@@ -92,8 +92,6 @@ To change Baton's own code, use a `git clone` of `main` instead. See [CONTRIBUTI
 
 **Verified versions** per CLI and OS are listed in [CLI compatibility](compatibility.md#supported-versions). Baton depends on each CLI's flags, output and session files, so a newer CLI release can break a feature. **Settings → Supported AI tool versions** compares these with what you have installed. See [CLI compatibility](compatibility.md) for what each integration relies on.
 
-**Cursor — unverified and not officially supported.** Integration code exists, but it has not been directly tested or validated, and there are currently no plans for official support. Cursor configuration paths below document the existing implementation; they do not guarantee it works.
-
 ## Bring your own model
 
 Not everyone uses a subscription. In **Get started → Connect AI**, choose *API key* or *Models on your computer*:
@@ -123,7 +121,7 @@ Forms that take a server address load its model list (`/v1/models`) so you can p
 
 Start from **＋** on **Tools → MCP servers**, **Get started → Add tools**, or **Add an MCP for this project** on a project page.
 
-1. **Paste what you were given** — whatever the MCP server's developer handed you: a server URL and token, an install command (`claude mcp add …`, `codex mcp add …`), part of a README, a config JSON for another tool (Claude, Cursor, VS Code, OpenCode) or Codex TOML. Config JSON / TOML and install commands are read directly, without AI; anything else is read by an AI CLI. Token-looking values are masked before the AI sees them and only filled into the form. Well-known servers (Context7, Playwright, GitHub, Notion …) are under **Pick a well-known MCP**.
+1. **Paste what you were given** — whatever the MCP server's developer handed you: a server URL and token, an install command (`claude mcp add …`, `codex mcp add …`), part of a README, a config JSON for another tool (Claude, VS Code, OpenCode) or Codex TOML. Config JSON / TOML and install commands are read directly, without AI; anything else is read by an AI CLI. Token-looking values are masked before the AI sees them and only filled into the form. Well-known servers (Context7, Playwright, GitHub, Notion …) are under **Pick a well-known MCP**.
 2. **Where** — **every folder (global)** or **only this project**, and which CLIs.
 3. **Check the values and each CLI's config** — tokens and keys stay on that screen until they're written into the config files. Below, each CLI's config is shown in that CLI's own format exactly as it will be written (file, and for Claude Code the command), and Baton re-reads it to check the format.
 4. **Add and test** — Baton runs the server itself (or calls its URL) and checks it connects and lists its tools; if it does, Baton writes it into each CLI in that CLI's own format and asks each CLI whether it sees it (`claude mcp get`, `codex mcp get`, `agy mcp list`, otherwise by reading the config file). A failed test writes nothing; **Ask the AI to fix it** sends it the log (secrets masked) and it proposes a corrected config.
@@ -134,7 +132,6 @@ Start from **＋** on **Tools → MCP servers**, **Get started → Add tools**, 
 | Codex | `~/.codex/config.toml` | `<project>/.codex/config.toml` — Codex reads it only in **trusted folders** (Baton can mark the folder trusted if you tick it) |
 | Antigravity | `~/.gemini/config/mcp_config.json` | the `<project>/.agents/plugins/baton-mcp/` workspace plugin |
 | OpenCode | `~/.config/opencode/opencode.json` | `<project>/opencode.json` (in the newer `mcp.servers` layout when the file already uses it) |
-| Cursor | `~/.cursor/mcp.json` | `<project>/.cursor/mcp.json` |
 
 The previous file is kept as `.baton-backup`. You're warned when a token would land in a project file git doesn't ignore.
 On a server's page, **Test connection** checks an existing server the same way, **Add to other CLIs** copies it as is — into the same project or globally (keys included — they stay on your computer) — and **Delete** removes it.
@@ -149,7 +146,6 @@ On a server's page, **Test connection** checks an existing server the same way, 
 | Codex | `~/.codex/config.toml` `[mcp_servers.*]` | `.codex/config.toml` |
 | Antigravity | `~/.gemini/config/mcp_config.json`, plugins | `.agents/plugins/*/mcp_config.json` |
 | OpenCode | `~/.config/opencode/opencode.json` `mcp` | `opencode.json` |
-| Cursor | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
 
 - **What does the agent load here?** A project page and the 🔌 chip in a chat show the servers that apply in that folder. The closest scope wins (local > project > global), and servers that are off, not yet approved, or overridden are marked.
 - **What did it actually use?** Calls are read from Claude Code and Codex transcripts: count, tools, last used, and which sessions used them. Servers nobody calls just cost context.
@@ -169,7 +165,7 @@ There is no password: Baton trusts the Tailscale identity of the request. To all
 
 ## Project shared memory
 
-When you switch between Claude Code, Codex, Antigravity, OpenCode and Cursor on the same project in Baton chat, Baton shares project decisions, feedback/conventions, gotchas, active state, recent cross-CLI activity and running dev servers automatically:
+When you switch between Claude Code, Codex, Antigravity and OpenCode on the same project in Baton chat, Baton shares project decisions, feedback/conventions, gotchas, active state, recent cross-CLI activity and running dev servers automatically:
 
 - **Automatic by default:** After each finished Baton chat turn, Baton records a zero-token activity bridge + neutral session reference log (`.baton/sessions/*.md`) right away, extracts durable memories with a lightweight AI after a short debounce, and periodically consolidates ("Dream") older or duplicate notes while keeping user-pinned rules untouched.
 - **Prompt-cache friendly:** New sessions receive compact working memory (up to 4,000 chars, including smart recall matched to your request); continuing sessions receive only changes from *other* sessions (0 extra tokens when nothing changed).

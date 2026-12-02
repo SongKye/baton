@@ -118,8 +118,6 @@ Skill usage and dev server start/stop controls are also included. [Explore the f
 
 Capabilities depend on the CLI and backend. OpenCode has no subscription limits to show.
 
-**Cursor — unverified and not officially supported.** Integration code exists, but it has not been directly tested or validated, and there are currently no plans for official support. It is excluded from the supported list above because its behavior is not guaranteed.
-
 Bring a subscription, **API key, Bedrock, Vertex, Azure OpenAI, company gateway or local model**. Each backend connects through a compatible CLI. [Choose your connection →](docs/guide.md#bring-your-own-model)
 
 ## How it runs

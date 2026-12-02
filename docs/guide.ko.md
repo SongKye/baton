@@ -92,8 +92,6 @@ Baton 코드를 직접 고치려면 `main`을 `git clone`해서 쓰세요. [CONT
 
 **검증된 버전**은 CLI와 OS별로 [CLI 호환성](compatibility.md#supported-versions)(영문)에 정리돼 있어요. Baton은 각 CLI의 실행 옵션·출력 형식·세션 파일에 맞춰 동작하기 때문에, CLI가 새로 나오면서 일부 기능이 멈출 수 있어요. **설정 → AI 도구 지원 버전**에서 설치된 버전과 비교해 볼 수 있어요. 연동마다 무엇에 기대고 있는지는 [CLI 호환성](compatibility.md)(영문)에 정리돼 있어요.
 
-**Cursor — 미검증 · 공식 지원 대상 아님.** 연동 코드는 있지만 직접 테스트·검증하지 않았으며, 현재 정식 지원 계획도 없어요. 아래 Cursor 설정 경로는 기존 구현을 설명하는 참고 정보이며 동작을 보장하지 않아요.
-
 ## 내 모델 연결하기
 
 구독이 없어도 돼요. **시작하기 → AI 연결**에서 *API 키* 또는 *내 컴퓨터·서버의 모델*을 고르세요:
@@ -122,7 +120,7 @@ Baton 코드를 직접 고치려면 `main`을 `git clone`해서 쓰세요. [CONT
 
 **도구 → MCP 서버**의 **＋**, **시작하기 → 도구 붙이기**, 또는 프로젝트 화면의 **이 프로젝트용 MCP 추가**에서 시작해요.
 
-1. **받은 정보 붙여넣기** — MCP 개발자가 준 걸 그대로 붙여넣으세요: 서버 URL·토큰, 설치 명령(`claude mcp add …`, `codex mcp add …`), README 일부, 다른 도구용 설정 JSON(Claude·Cursor·VS Code·OpenCode)이나 Codex TOML. 설정 JSON·TOML·설치 명령은 AI 없이 바로 읽고, 그 밖의 글은 AI CLI가 읽어요. 토큰처럼 보이는 값은 AI에게 보내기 전에 가리고 입력칸에만 채워 둬요. 잘 알려진 MCP(Context7, Playwright, GitHub, Notion …)는 **잘 알려진 MCP에서 고르기**에 따로 있어요.
+1. **받은 정보 붙여넣기** — MCP 개발자가 준 걸 그대로 붙여넣으세요: 서버 URL·토큰, 설치 명령(`claude mcp add …`, `codex mcp add …`), README 일부, 다른 도구용 설정 JSON(Claude·VS Code·OpenCode)이나 Codex TOML. 설정 JSON·TOML·설치 명령은 AI 없이 바로 읽고, 그 밖의 글은 AI CLI가 읽어요. 토큰처럼 보이는 값은 AI에게 보내기 전에 가리고 입력칸에만 채워 둬요. 잘 알려진 MCP(Context7, Playwright, GitHub, Notion …)는 **잘 알려진 MCP에서 고르기**에 따로 있어요.
 2. **어디에** — **모든 폴더(전역)** 또는 **이 프로젝트에서만**. 그리고 넣을 CLI들.
 3. **값 확인 · CLI별 설정 미리보기** — 토큰·키는 이 화면에만 있다가 설정 파일에 바로 저장돼요. 아래에 CLI마다 실제로 들어갈 설정(파일 위치, Claude Code는 실행할 명령까지)이 그 CLI의 형식으로 나오고, 형식에 맞는지 Baton이 다시 읽어서 확인해요.
 4. **등록하고 테스트** — Baton이 서버를 직접 실행(또는 URL 호출)해서 연결과 도구 목록을 확인하고, 통과하면 CLI마다 맞는 방식으로 넣은 뒤 각 CLI에게 잘 보이는지 물어봐요(`claude mcp get`, `codex mcp get`, `agy mcp list`, 그 밖엔 설정 파일 확인). 테스트에 실패하면 아무 데도 넣지 않고, **AI에게 고쳐 달라고 하기**로 로그를 보여주면(비밀값은 가려서) 고친 설정을 제안해요.
@@ -133,7 +131,6 @@ Baton 코드를 직접 고치려면 `main`을 `git clone`해서 쓰세요. [CONT
 | Codex | `~/.codex/config.toml` | `<프로젝트>/.codex/config.toml` — Codex가 **신뢰한 폴더**에서만 읽어요 (Baton에서 신뢰 표시를 고를 수 있어요) |
 | Antigravity | `~/.gemini/config/mcp_config.json` | `<프로젝트>/.agents/plugins/baton-mcp/` 작업 공간 플러그인 |
 | OpenCode | `~/.config/opencode/opencode.json` | `<프로젝트>/opencode.json` (파일이 새 형식 `mcp.servers`를 쓰면 그 형식대로) |
-| Cursor | `~/.cursor/mcp.json` | `<프로젝트>/.cursor/mcp.json` |
 
 바꾸기 전 파일은 `.baton-backup`으로 남겨요. 프로젝트 파일에 토큰이 들어가는데 git이 무시하지 않는 파일이면 경고해요.
 서버 화면의 **연결 테스트**는 이미 있는 서버를 같은 방식으로 확인하고, **다른 CLI에도 추가**는 설정을 그대로(같은 프로젝트 또는 전역으로) 복사하며(키 포함 — 내 컴퓨터 밖으로 나가지 않아요), **삭제**는 지워요.
@@ -148,7 +145,6 @@ Baton 코드를 직접 고치려면 `main`을 `git clone`해서 쓰세요. [CONT
 | Codex | `~/.codex/config.toml` `[mcp_servers.*]` | `.codex/config.toml` |
 | Antigravity | `~/.gemini/config/mcp_config.json`, 플러그인 | `.agents/plugins/*/mcp_config.json` |
 | OpenCode | `~/.config/opencode/opencode.json` `mcp` | `opencode.json` |
-| Cursor | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
 
 - **이 폴더에선 뭘 물고 있나?** 프로젝트 화면과 채팅의 🔌 칩에서 그 폴더에 적용되는 서버를 보여줘요. 가까운 설정이 우선이고(local > project > 전역), 꺼졌거나 승인 전이거나 다른 설정에 가려진 서버도 표시해요.
 - **실제로 썼나?** Claude Code·Codex 세션 기록에서 호출 횟수, 쓴 도구, 마지막 사용, 쓴 세션을 읽어요. 아무도 안 쓰는 서버는 컨텍스트만 차지해요.
@@ -168,7 +164,7 @@ Baton은 `127.0.0.1`에서만 열려요. **시작하기 → 폰 연결**이 순�
 
 ## 프로젝트 공유 메모리
 
-같은 프로젝트에서 Claude Code, Codex, Antigravity, OpenCode, Cursor를 오가며 Baton 채팅으로 작업할 때, Baton이 결정 사항·피드백/규칙·주의할 점·현재 진행 상태·다른 CLI의 최근 활동·실행 중인 개발 서버를 자동으로 공유해요.
+같은 프로젝트에서 Claude Code, Codex, Antigravity, OpenCode를 오가며 Baton 채팅으로 작업할 때, Baton이 결정 사항·피드백/규칙·주의할 점·현재 진행 상태·다른 CLI의 최근 활동·실행 중인 개발 서버를 자동으로 공유해요.
 
 - **자동으로 쌓이고 정리돼요:** Baton 채팅 턴이 끝나면 즉시 0토큰 활동 기록과 중립 세션 참조 파일(`.baton/sessions/*.md`)을 갱신하고, 짧은 디바운스 뒤 가벼운 AI가 핵심만 추출해 저장해요. 기억이 쌓이면 주기적으로 자동 통합(Dream)해 중복과 오래된 진행 상태를 정리하며, 사용자가 고정(`📌`)한 규칙은 절대 건드리지 않아요.
 - **토큰과 캐시를 아껴요:** 새 세션에는 4,000자 이내의 핵심 기억(질문과 연관된 과거 기억 자동 회상 포함)을 전달하고, 이어가는 세션에는 *다른 세션*에서 새로 바뀐 내용과 철회된 기억만 전달해요(바뀐 게 없으면 추가 토큰 0).

@@ -720,16 +720,13 @@ body.selecting .fab { display: none; }
 #cl, #slist { padding-bottom: 70px; }
 
 /* ---------- more CLIs ---------- */
-:root { --opencode: #7c5cd6; --cursor: #5b6b80; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --opencode: #a48bf0; --cursor: #9aa8bb; } }
-:root[data-theme="dark"] { --opencode: #a48bf0; --cursor: #9aa8bb; }
+:root { --opencode: #7c5cd6; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --opencode: #a48bf0; } }
+:root[data-theme="dark"] { --opencode: #a48bf0; }
 .tool-badge.opencode { color: var(--opencode); background: color-mix(in srgb, var(--opencode) 14%, transparent); }
-.tool-badge.cursor { color: var(--cursor); background: color-mix(in srgb, var(--cursor) 14%, transparent); }
 .tool-avatar.opencode { color: var(--opencode); background: color-mix(in srgb, var(--opencode) 15%, transparent); }
-.tool-avatar.cursor { color: var(--cursor); background: color-mix(in srgb, var(--cursor) 15%, transparent); }
-.tooldots i.opencode { background: var(--opencode); } .tooldots i.cursor { background: var(--cursor); }
+.tooldots i.opencode { background: var(--opencode); }
 .section:has(.tool-badge.opencode) .spark { --tc: var(--opencode); }
-.section:has(.tool-badge.cursor) .spark { --tc: var(--cursor); }
 .seg .seg-add { display: grid; place-items: center; height: 34px; border-radius: 9px; font-weight: 700; color: var(--text-3); text-decoration: none; }
 
 /* ---------- setup ---------- */

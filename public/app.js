@@ -14,8 +14,9 @@ app.addEventListener('error', (event) => {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const TOOL = {
   claude: { name: 'Claude', short: 'C' }, codex: { name: 'Codex', short: 'X' }, agy: { name: 'Antigravity', short: 'A' },
-  opencode: { name: 'OpenCode', short: 'O' }, cursor: { name: 'Cursor', short: 'U' },
+  opencode: { name: 'OpenCode', short: 'O' },
 };
+const toolOf = (id) => TOOL[id] || { name: String(id || '?'), short: String(id || '?').slice(0, 1).toUpperCase() || '?' };
 const TOOL_IDS = () => Object.keys(TOOL);
 /** Tools installed on this machine (falls back to all while state is loading). */
 const INSTALLED = () => { const l = (G.state?.tools || []).filter((x) => x.installed).map((x) => x.id); return l.length ? l : TOOL_IDS(); };
@@ -30,7 +31,6 @@ const PERM_AUTO_NOTE = {
   codex: t('샌드박스 안에서 실행돼요. 프로젝트·git·패키지 캐시 밖에는 쓸 수 없어요'),
   agy: t('git·npm·node·python 같은 개발 도구만 실행돼요. rm과 `> 파일` 리다이렉트는 막혀요'),
   opencode: t('프로젝트 폴더 밖의 파일은 막혀요'),
-  cursor: t('Cursor에서는 확인되지 않았어요. 명령 실행에는 전체 허용이 필요할 수 있어요'),
 };
 const permDesc = (tool, id) => (id === 'auto' && PERM_AUTO_NOTE[tool] ? `${PERM.auto.desc} · ${PERM_AUTO_NOTE[tool]}` : PERM[id]?.desc || '');
 const ICON = {
@@ -942,10 +942,10 @@ function sessionRow(s, { showProject = true, focusAttention = false } = {}) {
   const rowCls = focusAttention && attInfo ? `srow srow-attn ${attInfo.cls}` : 'srow';
   const previewCls = focusAttention && attInfo ? `p attn-p ${attInfo.cls}` : 'p';
   return `<a class="${rowCls}" href="#/s/${s.tool}/${encodeURIComponent(s.id)}">
-    <div class="tool-avatar ${s.tool}">${TOOL[s.tool].short}${s.live ? `<i class="live-dot ${s.running || s.terminal === 'busy' ? 'busy' : ''}"></i>` : ''}</div>
+    <div class="tool-avatar ${esc(s.tool)}">${esc(toolOf(s.tool).short)}${s.live ? `<i class="live-dot ${s.running || s.terminal === 'busy' ? 'busy' : ''}"></i>` : ''}</div>
     <div class="body">
       <div class="t">${s.pinned ? '<span>📌</span>' : ''}<span class="tt">${esc(s.title)}</span>${s.unseen ? '<i class="unseen"></i>' : ''}</div>
-      <div class="m"><span>${TOOL[s.tool].name}</span>${showProject && s.project ? `<span>· ${esc(projectName(s.project))}</span>` : ''}${wsFlag(s.workspace)}<span>· ${ago(focusAttention && s.attention?.at ? s.attention.at : s.updated)}</span>${flags.join('')}</div>
+      <div class="m"><span>${esc(toolOf(s.tool).name)}</span>${showProject && s.project ? `<span>· ${esc(projectName(s.project))}</span>` : ''}${wsFlag(s.workspace)}<span>· ${ago(focusAttention && s.attention?.at ? s.attention.at : s.updated)}</span>${flags.join('')}</div>
       ${preview ? `<div class="${previewCls}">${esc(preview)}</div>` : ''}
     </div><span class="srow-acts"><span class="srow-split" role="button" tabindex="0" title="${t('옆 창에 분할 열기')}" aria-label="${t('옆 창에 분할 열기')}">${WS_ICON.split}</span><span class="srow-more" role="button" tabindex="0" aria-label="${t('세션 메뉴')}">${ICON.more}</span></span></a>`;
 }
@@ -1044,7 +1044,7 @@ document.addEventListener('keydown', onRowMore, true);
 /** Checkbox row for bulk selection (Sessions tab, project page). Running sessions can't be selected. */
 function selRow(s, { showProject = true } = {}) {
   return `<label class="srow ckrow"><input type="checkbox" data-k="${esc(s.key)}" ${s.live ? 'disabled' : ''}>
-    <div class="body"><div class="t"><span class="tt">${esc(s.title)}</span></div><div class="m"><span class="tool-badge ${s.tool}">${TOOL[s.tool].name}</span>${showProject ? `<span>${esc(projectName(s.project || s.cwd))}</span>` : ''}<span>· ${ago(s.updated)}</span>${s.live ? `<span class="flag warn">${t('실행 중')}</span>` : ''}</div></div></label>`;
+    <div class="body"><div class="t"><span class="tt">${esc(s.title)}</span></div><div class="m"><span class="tool-badge ${esc(s.tool)}">${esc(toolOf(s.tool).name)}</span>${showProject ? `<span>${esc(projectName(s.project || s.cwd))}</span>` : ''}<span>· ${ago(s.updated)}</span>${s.live ? `<span class="flag warn">${t('실행 중')}</span>` : ''}</div></div></label>`;
 }
 /** Bulk "move to trash" for the selected session keys; true when it went ahead. */
 async function trashMany(keys) {
@@ -2682,6 +2682,7 @@ async function viewSessions(_, params) {
   let selecting = false;
   const sel = new Set();
   const f = { tool: '', hidden: false, ...store.get('sfilter', {}) };
+  if (f.tool && !TOOL[f.tool]) f.tool = '';
   f.automated = params?.get('auto') === '1'; // opened from the Home widget's "all" link; never sticky
   const seenTools = new Set();
   let q = sessionStorage.getItem('sq') || '';
@@ -3037,7 +3038,7 @@ const sendHint = () => (DESK_KEYS.matches ? t('Enter로 보내기 · Shift+Enter
 function composerHtml(tool, isNew = false) {
   return `<div class="composer"><div class="inner"><div class="mention" data-ref="mention" role="listbox" hidden></div><div class="box">
     <div class="thumbs" data-ref="thumbs" hidden></div>
-    <textarea data-ref="input" rows="1" placeholder="${isNew ? t('{name}에게 첫 메시지…', { name: TOOL[tool].name }) : t('{name}에게 이어서 물어보기…', { name: TOOL[tool].name })}" enterkeyhint="${DESK_KEYS.matches ? 'send' : 'enter'}"></textarea>
+    <textarea data-ref="input" rows="1" placeholder="${isNew ? t('{name}에게 첫 메시지…', { name: toolOf(tool).name }) : t('{name}에게 이어서 물어보기…', { name: toolOf(tool).name })}" enterkeyhint="${DESK_KEYS.matches ? 'send' : 'enter'}"></textarea>
     <div class="row"><button class="attach" data-ref="attach" aria-label="${t('사진 첨부')}" title="${t('사진 첨부 · 붙여넣기나 끌어다 놓기도 돼요')}">${ICON.image}</button><input type="file" data-ref="file" accept="image/*" multiple hidden><div class="opts" data-ref="opts"></div><button class="send" data-ref="send" disabled aria-label="${t('보내기')}" title="${t('보내기')} (${sendHint()})">${ICON.send}</button></div>
   </div></div></div>`;
 }
@@ -3644,7 +3645,7 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = 
   drawOpts(root, tool);
   fit();
   return {
-    setBusy(b) { ta.placeholder = b ? t('응답이 끝나면 이어서 보낼 수 있어요') : t('{name}에게 이어서 물어보기…', { name: TOOL[tool].name }); },
+    setBusy(b) { ta.placeholder = b ? t('응답이 끝나면 이어서 보낼 수 있어요') : t('{name}에게 이어서 물어보기…', { name: toolOf(tool).name }); },
     focus() { ta.focus(); },
     insert(text) {
       ta.value = ta.value.trim() ? `${ta.value.trim()}\n\n${text}` : text;
@@ -3671,7 +3672,7 @@ function mountChatPane(root, opts = {}) {
   chatLayout(root, {
     backHref: '#/',
     title: t('불러오는 중…'),
-    subHtml: `<span class="tool-badge ${tool}">${TOOL[tool].name}</span>`,
+    subHtml: `<span class="tool-badge ${esc(tool)}">${esc(toolOf(tool).name)}</span>`,
     tool,
     showBack: !meta.splitMode,
     extraHead: `<button class="icon-btn" data-ref="cmore" aria-label="${t('세션 메뉴')}">${ICON.more}</button>`,
@@ -3741,7 +3742,7 @@ function mountChatPane(root, opts = {}) {
     if (destroyed || !msgsEl.isConnected) return;
     session = d.session; start = d.start; links = d.links || links;
     $('[data-ref="ctitle"]', root).textContent = session.title;
-    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projectName(session.project || session.cwd))}</span>${wsFlag(session.workspace)}${session.model ? `<span>· ${esc(session.model)}</span>` : ''}${session.notify < 0 ? `<span class="flag bell">${t('🔕 알림 꺼짐')}</span>` : ''}<span data-ref="cmcp"></span><span data-ref="cmem"></span>`;
+    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${esc(tool)}">${esc(toolOf(tool).name)}</span><span>${esc(projectName(session.project || session.cwd))}</span>${wsFlag(session.workspace)}${session.model ? `<span>· ${esc(session.model)}</span>` : ''}${session.notify < 0 ? `<span class="flag bell">${t('🔕 알림 꺼짐')}</span>` : ''}<span data-ref="cmcp"></span><span data-ref="cmem"></span>`;
     mcpChip(root, session);
     memoryChip(root, session);
     renderWsControls();
@@ -4614,10 +4615,11 @@ async function viewSettings() {
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const isIOS = /iPhone|iPad/.test(navigator.userAgent);
   const sw = (k) => `<label class="switch"><input type="checkbox" data-k="${k}" ${s[k] ? 'checked' : ''}><i></i></label>`;
-  const memoryModels = (G.state?.catalogs?.[s.memoryTool]?.models || []).map((m) => `<option value="${esc(m.id)}" ${m.id === s.memoryModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
+  const memTool = TOOL[s.memoryTool] ? s.memoryTool : (INSTALLED()[0] || 'claude');
+  const memoryModels = (G.state?.catalogs?.[memTool]?.models || []).map((m) => `<option value="${esc(m.id)}" ${m.id === s.memoryModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
   v.innerHTML = `
     <div class="section" data-settings="general"><div class="card">
-      <a class="setting" href="#/setup"><div class="l"><b>🚀 ${t('시작하기 · 도구 설치/연동')}</b><span>${t('Claude Code·Codex·Antigravity·OpenCode·Cursor 설치, 로그인, 폰 연결, 자동 시작')}</span></div><span class="muted">›</span></a>
+      <a class="setting" href="#/setup"><div class="l"><b>🚀 ${t('시작하기 · 도구 설치/연동')}</b><span>${t('Claude Code·Codex·Antigravity·OpenCode 설치, 로그인, 폰 연결, 자동 시작')}</span></div><span class="muted">›</span></a>
       <div class="setting"><div class="l"><b>Language · 언어</b></div><select data-k="lang" data-reload><option value="en" ${s.lang !== 'ko' ? 'selected' : ''}>English</option><option value="ko" ${s.lang === 'ko' ? 'selected' : ''}>한국어</option></select></div>
     </div></div>
     <div class="section" data-settings="appearance"><div class="section-h"><h2 id="appearance-title">${t('테마')}</h2></div>
@@ -4662,7 +4664,7 @@ async function viewSettings() {
     </div></div>
     <div class="section" data-settings="memory"><div class="section-h"><h2>${t('프로젝트 공유 메모리')}${glyph('brain', 'h2i')}</h2></div><div class="card">
       <div class="setting"><div class="l"><b>${t('공유 메모리 사용')}</b><span>${t('같은 프로젝트의 AI CLI끼리 결정·규칙·진행 상태를 자동으로 공유해요. 프로젝트마다 따로 끌 수 있어요')}</span></div>${sw('sharedMemory')}</div>
-      <div class="setting"><div class="l"><b>${t('핵심 정리에 쓸 도구')}</b><span>${t('가볍고 빠른 모델을 추천해요')}</span></div><select data-k="memoryTool">${INSTALLED().map((k) => [k, TOOL[k]]).map(([k, tl]) => `<option value="${k}" ${s.memoryTool === k ? 'selected' : ''}>${tl.name}</option>`).join('')}</select></div>
+      <div class="setting"><div class="l"><b>${t('핵심 정리에 쓸 도구')}</b><span>${t('가볍고 빠른 모델을 추천해요')}</span></div><select data-k="memoryTool">${INSTALLED().map((k) => [k, TOOL[k]]).map(([k, tl]) => `<option value="${k}" ${memTool === k ? 'selected' : ''}>${tl.name}</option>`).join('')}</select></div>
       <div class="setting"><div class="l"><b>${t('모델')}</b></div><select data-k="memoryModel">${memoryModels}</select></div>
     </div></div>
     <div class="section" data-settings="sessions"><div class="section-h"><h2>${t('세션')}</h2></div><div class="card">
@@ -5583,7 +5585,7 @@ async function viewPorts() {
     return `<div class="card port-card ${p.baton ? 'baton' : ''}">
       <div class="ph"><span class="pnum">:${p.port}</span><div class="pt"><b>${esc(title || p.name || t('알 수 없음'))}</b><span>${esc(p.name || '')}${p.startedAt ? ` · ${t('{when}부터 실행 중', { when: ago(p.startedAt) })}` : ''}</span></div></div>
       ${p.project ? `<a class="pline" href="#/p/${encodeURIComponent(p.project)}">${glyph('folder', 'inl')}${esc(projectName(p.project))} ${wsFlag(p.workspace)}<span class="muted">${esc(p.cwd || '')}</span></a>` : p.cwd ? `<div class="pline">${glyph('folder', 'inl')}${esc(p.cwd)}</div>` : ''}
-      ${p.agent ? `<a class="pline" href="#/s/${p.agent.tool}/${encodeURIComponent(p.agent.id)}"><span class="tool-badge ${p.agent.tool}">${TOOL[p.agent.tool].name}</span> ${t('「{title}」 세션이 띄움', { title: esc(p.agent.title || '') })}</a>` : ''}
+      ${p.agent ? `<a class="pline" href="#/s/${p.agent.tool}/${encodeURIComponent(p.agent.id)}"><span class="tool-badge ${esc(p.agent.tool)}">${esc(toolOf(p.agent.tool).name)}</span> ${t('「{title}」 세션이 띄움', { title: esc(p.agent.title || '') })}</a>` : ''}
       <div class="pline small muted">${p.local ? `${glyph('lock', 'inl')}${t('이 PC에서만 접속 (127.0.0.1)')}` : `${glyph('globe', 'inl')}${t('테일넷에서 접속 가능')}`}${p.tailnetServe?.length ? ` · ${p.tailnetServe.some((x) => x.funnel) ? `${glyph('alert', 'inl')}${t('인터넷 공개(Funnel)')}` : t('테일넷 공유 중')}` : ''}</div>
       ${p.cmd ? `<details class="pcmd"><summary>${t('실행 명령')}</summary><code>${esc(p.cmd)}</code></details>` : ''}
       ${p.baton ? '' : `<div class="pact">${reach}${unshare}<button class="btn sm ghost danger" data-stop="${p.pid}" data-port="${p.port}">${t('중지')}</button></div>`}
@@ -5653,6 +5655,7 @@ async function viewSkills(_, params) {
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   const d = await api('/api/skills');
   const f = store.get('skfilter', { tool: '', used: false });
+  if (f.tool && !TOOL[f.tool]) f.tool = '';
   let q = sessionStorage.getItem('skq') || '';
   const draw = () => {
     const filtered = d.skills.filter((s) => (!f.tool || s.tool === f.tool) && (!f.used || s.uses)
@@ -6143,6 +6146,7 @@ async function viewMcps() {
   $('#madd').onclick = () => { location.hash = '#/mcp/new'; };
   let d = await api('/api/mcp');
   const f = store.get('mcpfilter', { tool: '', used: false });
+  if (f.tool && !TOOL[f.tool]) f.tool = '';
   let q = sessionStorage.getItem('mcpq') || '';
   const draw = () => {
     const filtered = d.servers.filter((s) => (!f.tool || s.tool === f.tool) && (!f.used || s.uses)
@@ -7306,7 +7310,7 @@ async function viewCleanup() {
       return `<div class="section"><div class="section-h"><label class="ck"><input type="checkbox" data-all="${r}" ${all ? 'checked' : ''}><h2>${t(r)}</h2></label><span class="count">${list.length}</span></div>
         <p class="small muted" style="margin:-4px 2px 8px">${REASON[r]}${r === t('자동 실행') ? t(' · 목록에서만 빼려면 「숨기기」, 지우면 프로젝트 활동 기록에서도 빠져요') : ''}</p>
         <div class="card list">${list.slice(0, n).map((s) => `<label class="srow ckrow"><input type="checkbox" data-k="${esc(s.key)}" ${sel.has(s.key) ? 'checked' : ''}>
-          <div class="body"><div class="t"><span class="tt">${esc(s.title)}</span></div><div class="m"><span class="tool-badge ${s.tool}">${TOOL[s.tool].name}</span><span>${esc(projectName(s.project || s.cwd))}</span><span>· ${ago(s.updated)}</span></div></div></label>`).join('')}
+          <div class="body"><div class="t"><span class="tt">${esc(s.title)}</span></div><div class="m"><span class="tool-badge ${esc(s.tool)}">${esc(toolOf(s.tool).name)}</span><span>${esc(projectName(s.project || s.cwd))}</span><span>· ${ago(s.updated)}</span></div></div></label>`).join('')}
         ${list.length > n ? `<button class="btn block ghost" data-more="${r}">${t('{n}개 더 보기', { n: list.length - n })}</button>` : ''}</div></div>`;
     }).join('') : `<div class="empty" style="padding-top:20vh"><b>${t('정리할 세션이 없어요 ✨')}</b></div>`;
     $('#clbar').hidden = !sel.size;
@@ -7338,7 +7342,7 @@ async function viewTrash() {
   const d = await api('/api/trash');
   v.innerHTML = d.items.length ? `
     <p class="small muted" style="margin:4px 2px 12px">${t('지운 지 30일이 지나면 완전히 삭제돼요')}</p>
-    <div class="card list">${d.items.map((s) => `<div class="srow"><div class="tool-avatar ${s.tool}">${TOOL[s.tool].short}</div>
+    <div class="card list">${d.items.map((s) => `<div class="srow"><div class="tool-avatar ${esc(s.tool)}">${esc(toolOf(s.tool).short)}</div>
       <div class="body"><div class="t"><span class="tt">${esc(s.title || s.id)}</span></div><div class="m"><span>${esc(projectName(s.project || ''))}</span><span>· ${t('{when} 지움', { when: ago(s.deletedAt) })}</span></div></div>
       <button class="btn sm" data-restore="${esc(s.key)}">${t('되살리기')}</button></div>`).join('')}</div>
     <button class="btn block ghost danger" id="tempty" style="margin-top:16px">${t('휴지통 비우기 ({n}개 완전 삭제)', { n: d.items.length })}</button>`
@@ -7385,12 +7389,11 @@ async function viewSetup() {
   ];
   const stepH = (i, id, title, sub, optional) => `<div class="section-h step-h" id="step-${id}"><h2><span class="stepnum ${steps[i][2] ? 'done' : ''}">${steps[i][2] ? '✓' : i + 1}</span>${title}${optional ? ` <span class="opt">${t('선택')}</span>` : ''}</h2></div>${sub ? `<p class="small muted step-sub">${sub}</p>` : ''}`;
 
-  const LOGIN_LABEL = { claude: t('Claude 계정으로 로그인'), codex: t('ChatGPT 계정으로 로그인'), agy: t('Google 계정으로 로그인'), cursor: t('Cursor 계정으로 로그인') };
+  const LOGIN_LABEL = { claude: t('Claude 계정으로 로그인'), codex: t('ChatGPT 계정으로 로그인'), agy: t('Google 계정으로 로그인') };
   const LOGIN_HINT = {
     claude: t('Pro·Max 구독 계정으로 바로 연결돼요. 버튼을 누르고 「로그인 페이지 열기」에서 승인한 뒤, 화면에 나온 코드를 붙여넣으면 끝이에요. API 키는 필요 없어요.'),
     codex: t('ChatGPT Plus·Pro 계정으로 바로 연결돼요. 로그인 페이지를 열고 화면에 보이는 코드를 입력하면 끝이에요.'),
     agy: t('Google 계정으로 바로 연결돼요. 로그인 페이지를 열어 승인하면 끝이에요.'),
-    cursor: t('Cursor 계정으로 바로 연결돼요. 로그인 페이지를 열어 승인하면 끝이에요.'),
   };
   const toolCard = (x) => {
     const state = !x.installed ? 'missing' : x.loggedIn ? 'ready' : x.optionalLogin ? 'ready' : 'login';
@@ -7419,7 +7422,7 @@ async function viewSetup() {
   const toolStrip = () => `<div class="tool-strip">${st.tools.map((x) => `<span class="ts-item ${ready(x) ? 'on' : x.installed ? 'half' : ''}"><span class="tool-avatar ${x.id}">${esc(TOOL[x.id]?.short || '?')}</span>${esc(x.name)}<em>${ready(x) ? (x.provider ? esc(x.provider) : '✓') : x.installed ? t('로그인 필요') : t('없음')}</em></span>`).join('')}</div>`;
 
   const AI_MODES = [
-    ['sub', glyph('card'), t('구독 계정'), t('Claude Pro·Max, ChatGPT Plus, Google, Cursor')],
+    ['sub', glyph('card'), t('구독 계정'), t('Claude Pro·Max, ChatGPT Plus, Google')],
     ['key', glyph('key'), t('API 키'), t('키를 붙여넣으면 맞는 도구에 알아서 연결해요')],
     ['local', glyph('server'), t('내 컴퓨터·서버의 모델'), t('Ollama · LM Studio · vLLM 같은 자체 서빙')],
   ];

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 
 export const OS_KEYS = ['linux', 'windows', 'macos'];
 export const OS_NAMES = { linux: 'Linux', windows: 'Windows', macos: 'macOS' };
-export const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode', cursor: 'Cursor' };
+export const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode' };
 
 /** WSL counts as Linux: the CLIs run there as Linux programs. */
 export const osKey = (platform = process.platform) => process.env.BATON_COMPAT_OS || (platform === 'win32' ? 'windows' : platform === 'darwin' ? 'macos' : 'linux'); // env: tests

@@ -21,7 +21,7 @@ body:
     attributes:
       label: Which CLI is involved?
       multiple: true
-      options: [Claude Code, Codex, Antigravity, OpenCode, Cursor, Not CLI-specific]
+      options: [Claude Code, Codex, Antigravity, OpenCode, Not CLI-specific]
   - type: dropdown
     id: backend
     attributes:

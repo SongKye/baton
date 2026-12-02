@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 // Catalog fixtures refresh other providers in the background too. Never launch a real CLI.
-export function unavailableCliPath(tmp, names = ['claude', 'codex', 'agy', 'opencode', 'cursor-agent', 'agent'], basePath = path.dirname(process.execPath)) {
+export function unavailableCliPath(tmp, names = ['claude', 'codex', 'agy', 'opencode'], basePath = path.dirname(process.execPath)) {
   fs.mkdirSync(tmp, { recursive: true });
   const bin = fs.mkdtempSync(path.join(tmp, 'unavailable-bin-'));
   for (const name of names) fs.writeFileSync(path.join(bin, name + (process.platform === 'win32' ? '.cmd' : '')),

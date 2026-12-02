@@ -1,4 +1,4 @@
-// Spawns Claude / Codex / Antigravity / OpenCode / Cursor CLIs headlessly and normalizes their streaming output
+// Spawns Claude / Codex / Antigravity / OpenCode CLIs headlessly and normalizes their streaming output
 // into a small event vocabulary the UI understands:
 //   {t:'session', id}            session id became known (new sessions)
 //   {t:'text', text}             assistant text delta
@@ -48,7 +48,7 @@ export const rawTap = { fn: null };
 export function childEnv(extra = {}) {
   const env = { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', ...extra };
   for (const k of Object.keys(env)) {
-    if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_') || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT' || k.startsWith('CODEX_THREAD') || k === 'CODEX_SANDBOX' || k === 'OPENCODE' || k === 'CURSOR_AGENT') delete env[k];
+    if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_') || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT' || k.startsWith('CODEX_THREAD') || k === 'CODEX_SANDBOX' || k === 'OPENCODE') delete env[k];
   }
   return env;
 }
@@ -219,20 +219,6 @@ function opencodeCmd({ sessionId, model, effort, perm, prompt, images, askMcp })
   return { bin: 'opencode', args, stdin: prompt, env };
 }
 
-function cursorCmd({ sessionId, model, perm, prompt, images, cwd }) {
-  if (images?.length) {
-    const rel = images.map((im) => `- ${path.relative(cwd, im.path)}`).join('\n');
-    prompt = `${prompt}\n\n[Attached images — open these files to view them]\n${rel}`;
-  }
-  if (perm === 'plan') prompt = `${prompt}\n\n(Plan only: do not modify files or run commands that change anything.)`;
-  const args = ['-p', '--output-format', 'stream-json'];
-  if (sessionId) args.push('--resume', sessionId);
-  if (model) args.push('--model', model);
-  if (perm === 'full') args.push('--force');
-  args.push(prompt);
-  return { bin: 'cursor-agent', args, stdin: null };
-}
-
 // ---------- stream parsers ----------
 function claudeParser(run) {
   const toolIdx = new Map();
@@ -381,31 +367,8 @@ function opencodeParser(run) {
   };
 }
 
-function cursorParser(run) {
-  let inText = false;
-  return (e) => {
-    if (e.session_id) run.setSession(e.session_id);
-    if (e.type === 'system' && e.subtype === 'init') { if (e.model) run.model = run.model || e.model; }
-    else if (e.type === 'assistant') {
-      for (const c of e.message?.content || []) {
-        if (c.type === 'text' && c.text) { run.emit({ t: 'text', text: c.text }); run.lastText = (run.lastText || '') + c.text; inText = true; }
-      }
-    } else if (e.type === 'tool_call') {
-      if (inText) { run.emit({ t: 'text_end' }); inText = false; }
-      const tc = e.tool_call || {};
-      const kind = Object.keys(tc)[0] || 'tool';
-      const name = kind.replace(/ToolCall$/, '');
-      if (e.subtype === 'started') run.emit({ t: 'tool', name, summary: summarizeTool(name, tc[kind]?.args || {}) });
-      else if (e.subtype === 'completed') run.emit({ t: 'tool_done', error: Boolean(tc[kind]?.result?.error || tc[kind]?.result?.rejected) });
-    } else if (e.type === 'result') {
-      if (inText) { run.emit({ t: 'text_end' }); inText = false; }
-      run.result = { ok: !e.is_error && e.subtype !== 'error', result: e.result || run.lastText, error: e.is_error ? (e.result || e.subtype) : null, usage: e.usage };
-    }
-  };
-}
-
-const BUILDERS = { claude: claudeCmd, codex: codexCmd, agy: agyCmd, opencode: opencodeCmd, cursor: cursorCmd };
-const PARSERS = { claude: claudeParser, codex: codexParser, agy: agyParser, opencode: opencodeParser, cursor: cursorParser };
+const BUILDERS = { claude: claudeCmd, codex: codexCmd, agy: agyCmd, opencode: opencodeCmd };
+const PARSERS = { claude: claudeParser, codex: codexParser, agy: agyParser, opencode: opencodeParser };
 
 // ---------- run lifecycle ----------
 export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, model, effort, perm, title, images, initialEvents = null }) {
@@ -611,14 +574,14 @@ process.once('exit', () => {
 
 /**
  * The session a one-shot call left behind in the CLI's own storage, read from its JSON output
- * (OpenCode: `sessionID` on every event; Antigravity: `conversation_id`; Cursor: `session_id`). Claude and Codex
+ * (OpenCode: `sessionID` on every event; Antigravity: `conversation_id`). Claude and Codex
  * don't save one-shot sessions. Returns null when none is found.
  */
 export function oneShotSessionId(tool, out) {
-  if (!['opencode', 'agy', 'cursor'].includes(tool)) return null;
+  if (!['opencode', 'agy'].includes(tool)) return null;
   for (const line of String(out).split('\n')) {
     let e; try { e = JSON.parse(line); } catch { continue; }
-    const id = e?.sessionID || e?.conversation_id || e?.session_id || e?.part?.sessionID;
+    const id = e?.sessionID || e?.conversation_id || e?.part?.sessionID;
     if (typeof id === 'string' && id) return id;
   }
   return null;
@@ -626,7 +589,7 @@ export function oneShotSessionId(tool, out) {
 
 /**
  * One-shot, non-persisted completion (project briefs, skill drafts, connection checks). Resolves to the final text.
- * Always runs in Baton's own one-shot folder, outside every project: OpenCode / Antigravity / Cursor keep these
+ * Always runs in Baton's own one-shot folder, outside every project: OpenCode / Antigravity keep these
  * calls as real sessions (no "don't save" flag), so the session is also hidden, and the indexer drops anything
  * recorded in that folder as a safety net.
  */
@@ -639,12 +602,6 @@ export function oneShot({ tool, model, effort, prompt, timeoutMs = 180000, signa
       bin = 'opencode';
       args = [...OPENCODE_RUN, '--archived', '--agent', 'plan']; // archived: kept out of OpenCode's own session lists
       if (model) args.push('--model', opencodeModelArg(model, effort));
-    } else if (tool === 'cursor') {
-      bin = 'cursor-agent';
-      args = ['-p', '--output-format', 'json'];
-      if (model) args.push('--model', model);
-      args.push(prompt);
-      stdin = false;
     } else if (tool === 'codex') {
       bin = 'codex';
       args = ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '-c', 'sandbox_mode="read-only"'];

@@ -5,7 +5,6 @@
 //   Codex        ~/.codex/config.toml [mcp_servers.*] · <dir>/.codex/config.toml
 //   Antigravity  ~/.gemini/config/mcp_config.json · plugins/<name>/mcp_config.json
 //   OpenCode     ~/.config/opencode/opencode.json(c) "mcp" · <dir>/opencode.json(c)
-//   Cursor       ~/.cursor/mcp.json · <dir>/.cursor/mcp.json
 // Secrets never leave this module: env / header values are dropped (keys only) and token-looking args/URL params are masked.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -328,9 +327,6 @@ function globalServers() {
     const p = path.join(XDG_CONFIG, 'opencode', f);
     out.push(...entriesOf(opencodeServers(readJsonc(p)), { tool: 'opencode', scope: 'user', scopeLabel: L.user(), file: p }));
   }
-  // ---- Cursor
-  const cu = path.join(HOME, '.cursor', 'mcp.json');
-  out.push(...entriesOf(serversOfMcpJson(readJson(cu)), { tool: 'cursor', scope: 'user', scopeLabel: L.user(), file: cu }));
   return out;
 }
 
@@ -371,9 +367,6 @@ function folderServers(dir, label) {
     const p = path.join(dir, f);
     out.push(...entriesOf(opencodeServers(readJsonc(p)), { ...base, tool: 'opencode', file: p }));
   }
-  // ---- Cursor
-  const cu = path.join(dir, '.cursor', 'mcp.json');
-  if (cu !== path.join(HOME, '.cursor', 'mcp.json')) out.push(...entriesOf(serversOfMcpJson(readJson(cu)), { ...base, tool: 'cursor', file: cu }));
   // servers switched off with /mcp in this folder
   const off = new Set(cjp.disabledMcpServers || []);
   return out.map((s) => (s.tool === 'claude' && off.has(s.name) && s.enabled === true ? { ...s, enabled: false, why: tr('이 폴더에서 /mcp로 꺼 두었어요') } : s));

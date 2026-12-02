@@ -2,7 +2,7 @@
 # Baton setup for Windows (PowerShell).
 #   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 # Installs Node.js 22 LTS with winget if needed, installs dependencies and opens the dashboard.
-# Everything else (Claude Code, Codex, OpenCode, Cursor, sign-in, auto-start) is done from the
+# Everything else (Claude Code, Codex, OpenCode, sign-in, auto-start) is done from the
 # dashboard's "Get started" screen. Tip: for Codex/Antigravity, running Baton inside WSL works best.
 param([string[]]$ShortcutFolders = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')))
 $ErrorActionPreference = 'Stop'

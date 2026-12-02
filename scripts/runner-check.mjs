@@ -212,7 +212,6 @@ if (!process.argv.includes('--child')) {
   assert.equal(runner.oneShotSessionId('opencode', '{"type":"step_start","sessionID":"ses_a","part":{}}\n{"type":"text","sessionID":"ses_a"}'), 'ses_a');
   assert.equal(runner.oneShotSessionId('opencode', 'not json\n{"type":"x","part":{"sessionID":"ses_b"}}'), 'ses_b');
   assert.equal(runner.oneShotSessionId('agy', '{"conversation_id":"c-1","status":"SUCCESS","response":"OK"}'), 'c-1');
-  assert.equal(runner.oneShotSessionId('cursor', '{"type":"result","session_id":"s-9"}'), 's-9');
   assert.equal(runner.oneShotSessionId('claude', '{"session_id":"x"}'), null, 'claude/codex do not keep one-shot sessions');
   assert.equal(runner.oneShotSessionId('opencode', 'garbage'), null);
   // Sessions recorded in Baton's own folders are never listed

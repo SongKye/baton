@@ -105,9 +105,8 @@ async function discover() {
   all.push(...await skillsIn(path.join(HOME, '.gemini', 'config', 'skills'), { tool: 'agy', scope: 'global', scopeLabel: tr('내 전역 스킬') }));
   all.push(...await skillsIn(path.join(G, 'skills'), { tool: 'agy', scope: 'global', scopeLabel: tr('내 전역 스킬') }));
   all.push(...await skillsIn(path.join(HOME, '.gemini', 'skills'), { tool: 'agy', scope: 'global', scopeLabel: tr('내 전역 스킬 (~/.gemini)') }));
-  // ---- OpenCode / Cursor (their own folders; the shared ~/.claude and ~/.agents ones are listed above)
+  // ---- OpenCode (its own folder; the shared ~/.claude and ~/.agents ones are listed above)
   all.push(...await skillsIn(path.join(XDG_CONFIG, 'opencode', 'skills'), { tool: 'opencode', scope: 'global', scopeLabel: tr('내 전역 스킬') }));
-  all.push(...await skillsIn(path.join(HOME, '.cursor', 'skills'), { tool: 'cursor', scope: 'global', scopeLabel: tr('내 전역 스킬') }));
   // ---- per project (every project Baton knows about)
   const projects = await projectsList();
   const roots = [...new Set(projects.map((p) => p.id).filter((r) => r && r !== HOME))];
@@ -121,7 +120,6 @@ async function discover() {
     all.push(...await skillsIn(path.join(root, '.agent', 'skills'), { ...base, tool: 'agy' }));
     all.push(...await skillsIn(path.join(root, '.gemini', 'skills'), { ...base, tool: 'agy' }));
     all.push(...await skillsIn(path.join(root, '.opencode', 'skills'), { ...base, tool: 'opencode' }));
-    all.push(...await skillsIn(path.join(root, '.cursor', 'skills'), { ...base, tool: 'cursor' }));
   }
   // de-dupe by path
   const seen = new Set();
@@ -139,7 +137,6 @@ export const PICK_DIRS = {
   agy: { mine: () => [path.join(HOME, '.gemini', 'config', 'skills'), path.join(HOME, '.gemini', 'antigravity-cli', 'skills'), path.join(HOME, '.gemini', 'skills')], builtin: () => [path.join(HOME, '.gemini', 'antigravity-cli', 'builtin', 'skills')], project: ['.agents/skills', '.agent/skills', '.gemini/skills'] },
   // OpenCode also reads the Claude- and agents-style folders
   opencode: { mine: () => [path.join(XDG_CONFIG, 'opencode', 'skills'), path.join(CLAUDE_HOME, 'skills'), path.join(HOME, '.agents', 'skills')], builtin: () => [], project: ['.opencode/skills', '.claude/skills', '.agents/skills'] },
-  cursor: { mine: () => [path.join(HOME, '.cursor', 'skills')], builtin: () => [], project: ['.cursor/skills', '.claude/skills'] },
 };
 const pickCache = new Map();
 const notSynced = (s) => !s.dir.includes(`${path.sep}synced${path.sep}`);

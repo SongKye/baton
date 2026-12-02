@@ -25,7 +25,7 @@ import {
 } from './mcp-install.js';
 
 const fail = (msg, code) => Object.assign(new Error(msg), code ? { code } : {});
-const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode', cursor: 'Cursor' };
+const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode' };
 const PH = /\{\{\s*([A-Za-z][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
 const SECRETISH = /(token|secret|password|passwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|bearer|credential|cookie|authorization)/i;
 
@@ -117,7 +117,7 @@ ${fixing ? 'The config below FAILED Baton\'s test. Find the cause in the test ou
 Baton (the app running you) converts your neutral JSON into each CLI's own config format, then tests it by starting the server (or calling its URL) and running initialize + tools/list. You never write CLI-specific files.
 
 Which server:
-- The user usually pastes what the server's developer gave them: a URL, a token, an install command, a README excerpt, or a config snippet written for some other client (Claude Desktop / Cursor / VS Code JSON, a \`claude mcp add\` line…). Set up EXACTLY that server: the same package or command, URL, arguments, env var names and header names. Translate the snippet into the neutral JSON below; never swap in a different or "better known" server, never rename env vars or headers.
+- The user usually pastes what the server's developer gave them: a URL, a token, an install command, a README excerpt, or a config snippet written for some other client (Claude Desktop / VS Code JSON, a \`claude mcp add\` line…). Set up EXACTLY that server: the same package or command, URL, arguments, env var names and header names. Translate the snippet into the neutral JSON below; never swap in a different or "better known" server, never rename env vars or headers.
 - Where the pasted text and the reference pages disagree, the pasted text wins (it is what the developer gave the user).
 - Only when the user just names a product without any details, use its official server (otherwise the most widely used one) and prefer what works with the fewest manual steps: a token pasted once, or no auth. Use an OAuth-only endpoint only when that is the official way; then set oauth true.
 - Never make up a package name, image, URL or flag. If something needed is missing or unclear, keep a {{PLACEHOLDER}} input for it, set confidence "low" and say what is missing in notes.
@@ -283,7 +283,7 @@ async function verifyOne(tool, name, w, writtenFile) {
     if (/disabled/i.test(row)) return { status: 'warn', how: 'cli', detail: tr('꺼져 있어요') };
     return { status: 'ok', how: 'cli', detail: tr('Antigravity가 설정을 읽었어요') };
   }
-  return fileCheck(); // OpenCode, Cursor and Antigravity's project plugins: no "is it loaded here?" command
+  return fileCheck(); // OpenCode and Antigravity's project plugins: no "is it loaded here?" command
 }
 
 // ---------------------------------------------------------------- install + test

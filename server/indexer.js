@@ -4,10 +4,9 @@ import { listClaude, readClaude } from './sources/claude.js';
 import { listCodex, readCodex } from './sources/codex.js';
 import { listAgy, readAgy } from './sources/agy.js';
 import { listOpencode, readOpencode } from './sources/opencode.js';
-import { listCursor, readCursor, noteCursorDirs } from './sources/cursor.js';
 import { liveSessions } from './live.js';
 import { groupProjects } from './projects.js';
-import { projectOf, workspacePaths } from './worktrees.js';
+import { projectOf } from './worktrees.js';
 import { allSessionMeta, allProjectMeta, allPendingAsks, allRunOutcomes, clearPendingAsk, clearRunOutcome, cwdOverrides } from './store.js';
 import { activeRunFor, childPids, listRuns } from './runner.js';
 import { trashedKeys } from './trash.js';
@@ -121,11 +120,9 @@ async function rebuild() {
     listAgy().catch((e) => { console.warn('[agy]', e.message); return []; }),
     listOpencode().catch((e) => { console.warn('[opencode]', e.message); return []; }),
   ]);
-  noteCursorDirs([...[...cl, ...cx, ...ag, ...oc].map((s) => s.cwd), ...workspacePaths()]); // a new work area may only have Cursor sessions
-  const cu = await listCursor().catch((e) => { console.warn('[cursor]', e.message); return []; });
   const moved = cwdOverrides(); // sessions the user moved to another folder in Baton
   // Baton's own one-shot calls (and their older copies under data/) are not the user's sessions: never list them.
-  const sessions = [...cl, ...cx, ...ag, ...oc, ...cu].filter((s) => !isInternalCwd(s.cwd)).map((s) => {
+  const sessions = [...cl, ...cx, ...ag, ...oc].filter((s) => !isInternalCwd(s.cwd)).map((s) => {
     const key = `${s.tool}:${s.id}`;
     const cwd = moved.get(key) || s.cwd;
     // A Baton work area (#137) is grouped under its original project, not shown as a project of its own.
@@ -251,7 +248,6 @@ export async function readMessages(s) {
   if (s.tool === 'codex') return readCodex(s.file);
   if (s.tool === 'agy') return readAgy(s.file);
   if (s.tool === 'opencode') return readOpencode(s.file);
-  if (s.tool === 'cursor') return readCursor(s.file);
   return [];
 }
 

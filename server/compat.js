@@ -62,11 +62,6 @@ const CHECKS = {
       { args: ['upgrade', '--help'], expect: ['target', '--method'] },
     ],
   },
-  cursor: {
-    checks: [
-      { args: ['--help'], expect: ['--print', '--output-format', '--resume', '--model', '--force', 'models', 'status', 'login'] },
-    ],
-  },
 };
 
 export const COMPAT = Object.fromEntries(Object.entries(CHECKS).map(([id, c]) => [id, { level: 'unverified', verified: null, verifiedAt: null, ...TABLE[id], ...c }]));

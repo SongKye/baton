@@ -1070,7 +1070,7 @@ export function projectServersFrom(ports, project, ownRoot = project) {
   for (const p of ports || []) {
     if (!p.mine || p.baton || !p.port || !p.project || groupOf(p.project) !== project) continue;
     if (p.page?.kind === 'tcp') continue;
-    if (/^(claude|codex|agy|antigravity|gemini|opencode|cursor-agent)$/.test(String(p.name || '').split(' ')[0])) continue;
+    if (/^(claude|codex|agy|antigravity|gemini|opencode)$/.test(String(p.name || '').split(' ')[0])) continue;
     if (seen.has(p.port)) continue;
     seen.add(p.port);
     const who = p.agent ? `started by ${toolLabel(p.agent.tool)} session "${clip(p.agent.title || '', 40)}"` : (prettyCmd(p.cmd) || p.name || 'running');
@@ -1158,7 +1158,7 @@ function sessionRefPath(project, key) {
 /**
  * Wrap a user prompt with shared project memory (full on turn 1 or project switch, delta-only on continuing turns).
  * Appends <baton-memory> AFTER the user's prompt so CLI previews/auto-titles see the real request first.
- * Enforces a strict <=4,000-char inline budget across all sections (safe for agy/cursor Windows argv).
+ * Enforces a strict <=4,000-char inline budget across all sections (safe for agy Windows argv).
  */
 export async function withMemory({ tool, sessionId = null, cwd, prompt, excludeSessionKey = null, includeClaudeMemory = true } = {}) {
   const noop = { wirePrompt: prompt, memoryEvent: null, markSeen: () => {} };
