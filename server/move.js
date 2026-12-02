@@ -52,7 +52,7 @@ const encodeClaude = (dir) => dir.replace(/[^a-zA-Z0-9]/g, '-');
 // Only where it's safe: Claude Code keeps transcripts in ~/.claude/projects/<encoded folder>/, and
 // `claude --resume` lists that folder's files -> moving the file is all it takes (verified).
 // Codex (state_5.sqlite threads.cwd) and Antigravity (conversation_summaries.db) index sessions in their
-// own databases; editing another app's live DB could corrupt it, and OpenCode/Cursor formats aren't
+// own databases; editing another app's live DB could corrupt it, and OpenCode's format isn't
 // verified here. For those, the Baton-level move is what we do — they still resume in the new folder
 // from Baton, and their own CLIs can still open the session by id from any folder.
 export const TERMINAL_MOVE = new Set(['claude']);

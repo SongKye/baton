@@ -34,7 +34,7 @@ import { requireContract, checkVersion, checkResume, checkTranscript, failureCat
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_HOME = path.resolve((process.env.BATON_COMPAT_HOME || path.join(os.homedir(), '.baton-compat', 'home')).replace(/^~(?=$|\/)/, os.homedir()));
 const FIXTURES = path.join(REPO, 'scripts', 'compat-fixtures');
-const SMOKE_TOOLS = ['claude', 'codex', 'agy', 'opencode']; // Cursor is unverified and not supported
+const SMOKE_TOOLS = ['claude', 'codex', 'agy', 'opencode'];
 const HAS_LIMITS = new Set(['claude', 'codex', 'agy']); // OpenCode has no subscription limits
 const MARK = '__BATON_SMOKE_REPORT__';
 const NPM_PKG = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex', opencode: '@opencode/cli' };

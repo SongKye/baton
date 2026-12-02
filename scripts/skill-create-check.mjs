@@ -16,16 +16,16 @@ const J = (...p) => path.join(home, ...p);
 const u = (s) => s.replace(/\\/g, '/'); // shortHome keeps Windows separators
 {
   // ---- where skills go: the fewest folders every chosen CLI reads
-  const all = ['claude', 'codex', 'agy', 'opencode', 'cursor'];
+  const all = ['claude', 'codex', 'agy', 'opencode'];
   let plan = sc.planTargets(all, 'global');
-  assert.deepEqual(plan.map((x) => x.dir), [J('.claude/skills'), J('.codex/skills'), J('.gemini/config/skills'), J('.cursor/skills')]);
+  assert.deepEqual(plan.map((x) => x.dir), [J('.claude/skills'), J('.codex/skills'), J('.gemini/config/skills')]);
   assert.deepEqual(plan[0].tools, ['claude', 'opencode'], 'OpenCode reads ~/.claude/skills');
   assert.deepEqual(sc.planTargets(['codex', 'opencode'], 'global').map((x) => x.dir), [J('.agents/skills')], 'one shared folder');
   const proj = J('work', 'app');
   await fsp.mkdir(proj, { recursive: true });
   plan = sc.planTargets(all, 'project', proj);
-  assert.deepEqual(plan.map((x) => x.dir), [path.join(proj, '.claude/skills'), path.join(proj, '.agents/skills')]);
-  assert.deepEqual(plan[1].tools, ['codex', 'agy', 'opencode']);
+  assert.deepEqual(plan.map((x) => x.dir), [path.join(proj, '.agents/skills'), path.join(proj, '.claude/skills')]);
+  assert.deepEqual(plan[0].tools, ['codex', 'agy', 'opencode']);
   assert.throws(() => sc.planTargets([], 'global'));
   assert.throws(() => sc.checkRoot(home), 'home itself is not a project');
   assert.throws(() => sc.checkRoot(os.tmpdir()), 'outside home');
@@ -110,9 +110,9 @@ rm -rf /
   assert.equal(frontmatter(fs.readFileSync(J('.claude/skills/release-notes/SKILL.md'), 'utf8')).description, 'Edited.');
 
   // ---- copy to other CLIs, then delete
-  r = await sc.copySkill(mine.id, ['claude', 'agy', 'cursor']);
-  assert.deepEqual(r.results.map((x) => [u(x.dir), x.ok]), [['~/.gemini/config/skills/release-notes', true], ['~/.cursor/skills/release-notes', true]]);
-  assert(fs.existsSync(J('.cursor/skills/release-notes/references/notes.md')));
+  r = await sc.copySkill(mine.id, ['claude', 'agy']);
+  assert.deepEqual(r.results.map((x) => [u(x.dir), x.ok]), [['~/.gemini/config/skills/release-notes', true]]);
+  assert(fs.existsSync(J('.gemini/config/skills/release-notes/references/notes.md')));
   await assert.rejects(sc.copySkill(mine.id, ['claude']), 'already reads it');
   r = await sc.deleteSkill(mine.id);
   assert(!fs.existsSync(J('.claude/skills/release-notes')));

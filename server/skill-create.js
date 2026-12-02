@@ -34,8 +34,8 @@ export function checkRoot(p) {
 const dirsOf = (tool, scope, root) => (scope === 'project' ? PICK_DIRS[tool].project.map((r) => path.join(root, r)) : PICK_DIRS[tool].mine());
 
 /**
- * The fewest skill folders that every chosen CLI reads: e.g. a project's .claude/skills covers Claude Code,
- * OpenCode and Cursor; .agents/skills covers Codex, Antigravity and OpenCode. Writing one copy per folder
+ * The fewest skill folders that every chosen CLI reads: e.g. a project's .claude/skills covers Claude Code
+ * and OpenCode; .agents/skills covers Codex, Antigravity and OpenCode. Writing one copy per folder
  * (not per CLI) keeps a CLI that reads several folders from seeing the same skill twice.
  * -> [{ dir, tools }] where tools = the chosen CLIs that read `dir`.
  */
@@ -165,7 +165,7 @@ export function parseBundle(text) {
   };
 }
 
-const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode', cursor: 'Cursor' };
+const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode' };
 
 async function existingNames(scope, root) {
   const dirs = new Set();
@@ -199,7 +199,7 @@ const bundleText = (d) => [
 
 export function draftPrompt({ request, feedback, previous, fixedName, tools, scope, root, names, material, language }) {
   const toolList = tools.map((x) => TOOL_NAMES[x] || x).join(', ');
-  return `You write Agent Skills: folders holding a SKILL.md that coding agents (Claude Code, Codex, Antigravity, OpenCode, Cursor) load on demand.
+  return `You write Agent Skills: folders holding a SKILL.md that coding agents (Claude Code, Codex, Antigravity, OpenCode) load on demand.
 ${previous ? 'Revise the skill below as the user asks.' : 'Turn the user\'s request into one complete skill that works on the first try.'}
 
 How agents use a skill:

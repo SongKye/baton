@@ -14,7 +14,7 @@ app.addEventListener('error', (event) => {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const TOOL = {
   claude: { name: 'Claude', short: 'C' }, codex: { name: 'Codex', short: 'X' }, agy: { name: 'Antigravity', short: 'A' },
-  opencode: { name: 'OpenCode', short: 'O' }, cursor: { name: 'Cursor', short: 'U' },
+  opencode: { name: 'OpenCode', short: 'O' },
 };
 const TOOL_IDS = () => Object.keys(TOOL);
 /** Tools installed on this machine (falls back to all while state is loading). */
@@ -30,7 +30,6 @@ const PERM_AUTO_NOTE = {
   codex: t('샌드박스 안에서 실행돼요. 프로젝트·git·패키지 캐시 밖에는 쓸 수 없어요'),
   agy: t('git·npm·node·python 같은 개발 도구만 실행돼요. rm과 `> 파일` 리다이렉트는 막혀요'),
   opencode: t('프로젝트 폴더 밖의 파일은 막혀요'),
-  cursor: t('Cursor에서는 확인되지 않았어요. 명령 실행에는 전체 허용이 필요할 수 있어요'),
 };
 const permDesc = (tool, id) => (id === 'auto' && PERM_AUTO_NOTE[tool] ? `${PERM.auto.desc} · ${PERM_AUTO_NOTE[tool]}` : PERM[id]?.desc || '');
 const ICON = {
@@ -4617,7 +4616,7 @@ async function viewSettings() {
   const memoryModels = (G.state?.catalogs?.[s.memoryTool]?.models || []).map((m) => `<option value="${esc(m.id)}" ${m.id === s.memoryModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
   v.innerHTML = `
     <div class="section" data-settings="general"><div class="card">
-      <a class="setting" href="#/setup"><div class="l"><b>🚀 ${t('시작하기 · 도구 설치/연동')}</b><span>${t('Claude Code·Codex·Antigravity·OpenCode·Cursor 설치, 로그인, 폰 연결, 자동 시작')}</span></div><span class="muted">›</span></a>
+      <a class="setting" href="#/setup"><div class="l"><b>🚀 ${t('시작하기 · 도구 설치/연동')}</b><span>${t('Claude Code·Codex·Antigravity·OpenCode 설치, 로그인, 폰 연결, 자동 시작')}</span></div><span class="muted">›</span></a>
       <div class="setting"><div class="l"><b>Language · 언어</b></div><select data-k="lang" data-reload><option value="en" ${s.lang !== 'ko' ? 'selected' : ''}>English</option><option value="ko" ${s.lang === 'ko' ? 'selected' : ''}>한국어</option></select></div>
     </div></div>
     <div class="section" data-settings="appearance"><div class="section-h"><h2 id="appearance-title">${t('테마')}</h2></div>
@@ -7385,12 +7384,11 @@ async function viewSetup() {
   ];
   const stepH = (i, id, title, sub, optional) => `<div class="section-h step-h" id="step-${id}"><h2><span class="stepnum ${steps[i][2] ? 'done' : ''}">${steps[i][2] ? '✓' : i + 1}</span>${title}${optional ? ` <span class="opt">${t('선택')}</span>` : ''}</h2></div>${sub ? `<p class="small muted step-sub">${sub}</p>` : ''}`;
 
-  const LOGIN_LABEL = { claude: t('Claude 계정으로 로그인'), codex: t('ChatGPT 계정으로 로그인'), agy: t('Google 계정으로 로그인'), cursor: t('Cursor 계정으로 로그인') };
+  const LOGIN_LABEL = { claude: t('Claude 계정으로 로그인'), codex: t('ChatGPT 계정으로 로그인'), agy: t('Google 계정으로 로그인') };
   const LOGIN_HINT = {
     claude: t('Pro·Max 구독 계정으로 바로 연결돼요. 버튼을 누르고 「로그인 페이지 열기」에서 승인한 뒤, 화면에 나온 코드를 붙여넣으면 끝이에요. API 키는 필요 없어요.'),
     codex: t('ChatGPT Plus·Pro 계정으로 바로 연결돼요. 로그인 페이지를 열고 화면에 보이는 코드를 입력하면 끝이에요.'),
     agy: t('Google 계정으로 바로 연결돼요. 로그인 페이지를 열어 승인하면 끝이에요.'),
-    cursor: t('Cursor 계정으로 바로 연결돼요. 로그인 페이지를 열어 승인하면 끝이에요.'),
   };
   const toolCard = (x) => {
     const state = !x.installed ? 'missing' : x.loggedIn ? 'ready' : x.optionalLogin ? 'ready' : 'login';
@@ -7419,7 +7417,7 @@ async function viewSetup() {
   const toolStrip = () => `<div class="tool-strip">${st.tools.map((x) => `<span class="ts-item ${ready(x) ? 'on' : x.installed ? 'half' : ''}"><span class="tool-avatar ${x.id}">${esc(TOOL[x.id]?.short || '?')}</span>${esc(x.name)}<em>${ready(x) ? (x.provider ? esc(x.provider) : '✓') : x.installed ? t('로그인 필요') : t('없음')}</em></span>`).join('')}</div>`;
 
   const AI_MODES = [
-    ['sub', glyph('card'), t('구독 계정'), t('Claude Pro·Max, ChatGPT Plus, Google, Cursor')],
+    ['sub', glyph('card'), t('구독 계정'), t('Claude Pro·Max, ChatGPT Plus, Google')],
     ['key', glyph('key'), t('API 키'), t('키를 붙여넣으면 맞는 도구에 알아서 연결해요')],
     ['local', glyph('server'), t('내 컴퓨터·서버의 모델'), t('Ollama · LM Studio · vLLM 같은 자체 서빙')],
   ];

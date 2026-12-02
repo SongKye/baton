@@ -17,7 +17,7 @@ if (!process.argv.includes('--child')) {
     for (const d of ['server', 'scripts', 'public']) await fs.cp(path.join(root, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(root, 'package.json'), path.join(app, 'package.json'));
     await fs.symlink(path.join(root, 'node_modules'), path.join(app, 'node_modules'), 'junction');
-    env.PATH = unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'opencode', 'cursor-agent', 'agent']);
+    env.PATH = unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'opencode']);
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts/session-restore-check.mjs'), '--child'], { cwd: app, env, stdio: 'inherit', timeout: 60000 });
   } finally { await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 }); }
 } else {

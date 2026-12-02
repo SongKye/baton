@@ -250,11 +250,6 @@ export function groupOf(root) {
   return inf ? (projectRoot(inf.repo) || inf.repo) : root;
 }
 
-/** Folders of all work areas (Cursor names its session folders by a hash of the path and needs to know them). */
-export function workspacePaths() {
-  return rows().map((w) => w.path);
-}
-
 export function workspacesOf(repo) {
   return rows().filter((w) => sameDir(w.repo, repo));
 }

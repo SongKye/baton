@@ -208,7 +208,6 @@ try {
   assert.equal(memoryProject(path.join(A, 'web')), APP);
   assert.equal(wt.workspaceView(path.join(A, 'web')).branch, 'feat/fix-login-bug');
   assert.ok(wt.hasWorkspaces(APP));
-  assert.ok(wt.workspacePaths().includes(A), 'Cursor learns the work-area folders');
 
   const slug = A.replace(/[^a-zA-Z0-9]/g, '-');
   const ts = new Date().toISOString();

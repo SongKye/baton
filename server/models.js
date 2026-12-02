@@ -222,18 +222,18 @@ function agyCatalog() {
   };
 }
 
-// ---------------------------------------------------------------- opencode / cursor
-// Both list their models with a `models` subcommand; refreshed in the background every 6h (every minute
+// ---------------------------------------------------------------- opencode (fallback)
+// Lists models with `opencode models --standalone`; refreshed in the background every 6h (every minute
 // while the list is still empty). Nothing is cached while the CLI isn't installed, so the list loads as
 // soon as it shows up — no Baton restart needed after installing.
-const listCache = { opencode: { at: 0, models: [], bin: null }, cursor: { at: 0, models: [], bin: null } };
+const listCache = { opencode: { at: 0, models: [], bin: null } };
 function refreshList(tool) {
   const c = listCache[tool];
   const bin = binFor(tool);
   if (!bin) return;
   if (bin === c.bin && Date.now() - c.at < (c.models.length ? 6 * 3600 * 1000 : 60 * 1000)) return;
   c.at = Date.now(); c.bin = bin;
-  runCli(bin, tool === 'opencode' ? ['models', '--standalone'] : ['models'], { timeout: 30000 }).then(({ stdout }) => {
+  runCli(bin, ['models', '--standalone'], { timeout: 30000 }).then(({ stdout }) => {
     const models = [];
     for (const raw of stdout.split(/\r?\n/)) {
       const line = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
@@ -343,7 +343,6 @@ export function catalogs() {
   return {
     claude: claudeCatalog(), codex: codexCatalog(), agy: agyCatalog(),
     opencode: opencodeCatalog(),
-    cursor: simpleCatalog('cursor', tr('Cursor 계정의 기본 모델 (auto)')),
   };
 }
 

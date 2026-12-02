@@ -53,7 +53,6 @@ function sessionFiles(s) {
   add(s.file);
   if (s.tool === 'claude') add(s.file.replace(/\.jsonl$/, '')); // subagent transcripts live in <id>/
   if (s.tool === 'opencode') return out; // a row in opencode.db: archived in place (trashSession), no files to move
-  if (s.tool === 'cursor') { out.length = 0; add(path.dirname(s.file)); } // whole chat folder
   if (s.tool === 'agy') {
     add(`${s.file}-wal`); add(`${s.file}-shm`);
     const brainRoot = path.join(HOME, '.gemini', 'antigravity-cli', 'brain');

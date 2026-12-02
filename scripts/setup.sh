@@ -2,7 +2,7 @@
 # Baton setup for macOS / Linux / WSL.
 #   ./scripts/setup.sh            install dependencies and open the dashboard
 #   ./scripts/setup.sh --no-open  same, but don't open a browser
-# Everything else (Claude Code, Codex, Antigravity, OpenCode, Cursor, sign-in, auto-start)
+# Everything else (Claude Code, Codex, Antigravity, OpenCode, sign-in, auto-start)
 # is done from the dashboard's "Get started" screen.
 set -euo pipefail
 cd "$(dirname "$0")/.."

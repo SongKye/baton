@@ -257,7 +257,7 @@ export async function mcpUses() {
 export async function usageReport() {
   if (!lastScan) await refreshUsage();
   else if (Date.now() - lastScan > 60_000) refreshUsage(); // stale-while-revalidate
-  const merged = { claude: {}, codex: {}, agy: {}, opencode: {}, cursor: {} };
+  const merged = { claude: {}, codex: {}, agy: {}, opencode: {} };
   for (const f of Object.values(cache.files)) for (const [k, v] of Object.entries(f.b)) add(merged[f.t], k, v);
 
   noteClaudeModels(Object.keys(merged.claude).map((k) => k.split('|')[1]));

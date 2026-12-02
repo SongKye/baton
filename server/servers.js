@@ -102,7 +102,7 @@ export function looksLikeDevServer(p) {
   if (p.unit && /\.service$/.test(p.unit) && !/^baton(-srv-[\w-]+)?\.service$/.test(p.unit)) return false;
   if (/code-server|codex|gnome-|adb\b|language.?server|tsserver|esbuild --service|playwright|chrome|electron/i.test(p.cmd || '')) return false;
   // The AI CLIs themselves open short-lived local ports (auth callbacks, model lists…).
-  if (/^(claude|codex|agy|antigravity|gemini|opencode|cursor-agent)$/.test(String(p.name || '').split(' ')[0])) return false;
+  if (/^(claude|codex|agy|antigravity|gemini|opencode)$/.test(String(p.name || '').split(' ')[0])) return false;
   if (p.startedAt && Date.now() - p.startedAt < MIN_LIVE_MS) return false; // skip 1-2s test port flickers
   return true;
 }

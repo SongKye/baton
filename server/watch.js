@@ -14,7 +14,7 @@ import { clip } from './util.js';
 import { tr } from './i18n.js';
 
 const TICK = 4000;
-const QUIET_MS = { claude: 6000, codex: 15000, agy: 15000, opencode: 15000, cursor: 15000 };
+const QUIET_MS = { claude: 6000, codex: 15000, agy: 15000, opencode: 15000 };
 const RECENT_MS = 3 * 3600_000; // follow sessions touched in the last 3 hours (plus anything live)
 // Keyed by session key + file: the same session id can exist in several files (e.g. leftover fixtures
 // in different project folders), and sharing one entry made their mtimes look like fresh activity.
@@ -27,7 +27,7 @@ export async function mtimeOf(s) {
   if (isOpencodeDbRef(s.file)) return s.updated; // a db row, not a file: there is nothing to stat
   let m = 0;
   try { m = (await fsp.stat(s.file)).mtimeMs; } catch { /* gone */ }
-  if (s.tool === 'agy' || s.tool === 'cursor') {
+  if (s.tool === 'agy') {
     // Merely opening a WAL-mode SQLite db (the CLI starting up, Baton or a test reading it) touches the
     // empty -wal file. Only a WAL holding data means something was written.
     try {
@@ -60,7 +60,7 @@ export function watchStep(st, { now, mtime, updated = 0, busy = false, quietMs }
 
 /**
  * What the "did new messages arrive" check compares. Sources set `progress` from conversation records only
- * (Claude/Codex: newest user/assistant message time, Cursor: newest message rowid), so usage events, title
+ * (Claude/Codex: newest user/assistant message time), so usage events, title
  * changes and other bookkeeping don't count. Sources without it fall back to `updated`.
  */
 export function progressOf(s) {

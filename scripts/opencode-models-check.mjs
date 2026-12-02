@@ -25,7 +25,7 @@ try {
     await fs.symlink(path.join(repo, 'node_modules'), path.join(app, 'node_modules'), 'junction').catch(() => {});
     const env = createTestEnv(tmp, import.meta.url);
     const home = env.HOME;
-    const cliPath = unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'cursor-agent', 'agent']);
+    const cliPath = unavailableCliPath(tmp, ['claude', 'codex', 'agy']);
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'opencode-models-check.mjs'), '--child'], {
       stdio: 'inherit', cwd: app,
       env: { ...env, XDG_DATA_HOME: path.join(home, 'data'), XDG_CONFIG_HOME: path.join(home, 'config'), PATH: cliPath },

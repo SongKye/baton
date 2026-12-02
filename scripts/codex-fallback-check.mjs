@@ -24,7 +24,7 @@ try {
     const env = createTestEnv(tmp, import.meta.url);
     const home = env.HOME;
     await fs.mkdir(path.join(home, '.codex'), { recursive: true });
-    const cliPath = unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'opencode', 'cursor-agent', 'agent']);
+    const cliPath = unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'opencode']);
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'codex-fallback-check.mjs'), '--child'], {
       stdio: 'inherit', cwd: app,
       env: { ...env, CODEX_HOME: path.join(home, '.codex'), PATH: cliPath },

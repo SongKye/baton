@@ -126,8 +126,8 @@ function renderSideRuns(runs = []) {
 }
 
 // ---------- sidebar usage & remaining-token hover popover ----------
-const TOOL_ORDER = ['claude', 'codex', 'agy', 'opencode', 'cursor'];
-const TOOL_NAME = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode', cursor: 'Cursor' };
+const TOOL_ORDER = ['claude', 'codex', 'agy', 'opencode'];
+const TOOL_NAME = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode' };
 const USAGE_TTL = 60_000;
 const locale = window.LOCALE || (ko ? 'ko-KR' : 'en-US');
 
