@@ -31,7 +31,7 @@ import { toolsMeta, binFor, TOOL_IDS } from './tools.js';
 import { OS_NAME, openBrowser, isInside } from './platform.js';
 import { tr, lang } from './i18n.js';
 import { listBoxes, saveBox, deleteBox, boxMatcher } from './boxes.js';
-import { providersSummary, resetProviderCache } from './providers.js';
+import { providersSummary } from './providers.js';
 import { connect, testConnection, probeModels, findLocalLlms } from './connect.js';
 import { presets as mcpPresets, addMcp, copyMcp, removeMcp, planInstall, previewInstall, mcpSource, updateMcp } from './mcp-install.js';
 import { startMcpDraft, startInstall, mcpJob, cancelMcpJob, testExisting, probeDraft, parsePastedMcp } from './mcp-create.js';
@@ -126,41 +126,7 @@ route('GET', '/api/state', async () => ({
   os: OS_NAME,
 }));
 
-// ---------- CLI environment (company setups: Bedrock, gateways, proxies…) ----------
-const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH/i;
-const ENV_HINT = /^(CLAUDE_|ANTHROPIC_|AWS_|CLOUD_ML|GOOGLE_|VERTEX|AZURE_|OPENAI_|CODEX_|GEMINI_|OPENCODE|CURSOR_|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT|REQUESTS_CA)/i;
-route('GET', '/api/env', async () => {
-  const extra = store.getKV('extra_env', {}) || {};
-  return {
-    shell: envInfo.shell, shellError: envInfo.error,
-    imported: envInfo.imported.filter((k) => ENV_HINT.test(k)).sort(),
-    extraText: Object.entries(extra).map(([k, v]) => `${k}=${SECRET_KEY.test(k) ? '__KEEP__' : v}`).join('\n'),
-    providers: await providersSummary(),
-  };
-});
-route('POST', '/api/env', async (req) => {
-  const b = await body(req);
-  const prev = store.getKV('extra_env', {}) || {};
-  const next = {};
-  for (const raw of String(b.text || '').split(/\r?\n/)) {
-    const line = raw.trim().replace(/^export\s+/, '');
-    if (!line || line.startsWith('#')) continue;
-    const i = line.indexOf('=');
-    if (i <= 0) return [400, { error: tr('이 줄을 읽을 수 없어요: {line}', { line: clip(line, 60) }) }];
-    const k = line.slice(0, i).trim();
-    let v = line.slice(i + 1).trim().replace(/^(["'])(.*)\1$/, '$2');
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) return [400, { error: tr('변수 이름이 올바르지 않아요: {k}', { k }) }];
-    if (v === '__KEEP__') v = prev[k] ?? '';
-    next[k] = v;
-  }
-  for (const k of Object.keys(prev)) if (!(k in next)) delete process.env[k];
-  for (const [k, v] of Object.entries(next)) process.env[k] = v;
-  store.setKV('extra_env', next);
-  resetProviderCache();
-  return { ok: true, keys: Object.keys(next), providers: await providersSummary() };
-});
-
-// ---------- connect without a subscription (API keys, Bedrock, Vertex, gateways, own servers) ----------
+// ---------- connect without a subscription (API keys, own servers) ----------
 route('POST', '/api/setup/connect', async (req) => {
   const b = await body(req);
   try { return { ok: true, ...(await connect(String(b.tool), String(b.kind), b.fields || {})), providers: await providersSummary() }; }

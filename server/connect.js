@@ -1,8 +1,8 @@
-// "Connect without a subscription": guided setup for API keys, Amazon Bedrock, Google Vertex,
-// LLM gateways and self-hosted servers. It writes the CLIs' OWN config (so the terminal CLI works the
-// same way as Baton), backing the file up first, and can run a one-line connection test.
+// "Connect without a subscription": guided setup for API keys and self-hosted servers.
+// It writes the CLIs' OWN config (so the terminal CLI works the same way as Baton),
+// backing the file up first, and can run a one-line connection test.
 //
-//   Claude Code -> ~/.claude/settings.json  "env" block (official way to configure Bedrock/Vertex/gateways)
+//   Claude Code -> ~/.claude/settings.json  "env" block
 //   Codex       -> ~/.codex/config.toml      model_provider + [model_providers.baton] (Responses API)
 //                  or `codex login --with-api-key` for a plain OpenAI key
 //   OpenCode    -> ~/.config/opencode/opencode.json  provider via @ai-sdk/openai-compatible (chat API)
@@ -32,17 +32,7 @@ const CLAUDE_KEYS = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUD
 async function connectClaude(kind, f) {
   const env = {};
   if (kind === 'apikey') env.ANTHROPIC_API_KEY = need(f.apiKey, 'API key');
-  else if (kind === 'bedrock') {
-    env.CLAUDE_CODE_USE_BEDROCK = '1';
-    env.AWS_REGION = need(f.region, 'AWS region');
-    if (f.profile) env.AWS_PROFILE = f.profile.trim();
-    if (f.model) env.ANTHROPIC_MODEL = f.model.trim();
-  } else if (kind === 'vertex') {
-    env.CLAUDE_CODE_USE_VERTEX = '1';
-    env.CLOUD_ML_REGION = need(f.region, 'Region');
-    env.ANTHROPIC_VERTEX_PROJECT_ID = need(f.project, 'GCP project id');
-    if (f.model) env.ANTHROPIC_MODEL = f.model.trim();
-  } else if (kind === 'gateway') {
+  else if (kind === 'gateway') {
     env.ANTHROPIC_BASE_URL = need(f.baseUrl, 'Base URL').replace(/\/+$/, '').replace(/\/v1$/, '');
     if (f.apiKey) env.ANTHROPIC_AUTH_TOKEN = f.apiKey.trim();
     if (f.model) {
@@ -116,7 +106,7 @@ async function connectCodex(kind, f) {
   ].join('\n'));
   await backup(file);
   await fsp.writeFile(file, next);
-  // Codex reads the key from an env var; keep it in Baton's CLI environment (Settings → Company setup)
+  // Codex reads the key from an env var; keep it in Baton's saved extra_env so it persists across restarts
   const extra = getKV('extra_env', {}) || {};
   if (f.apiKey) { extra[envKey] = f.apiKey.trim(); process.env[envKey] = f.apiKey.trim(); } else delete extra[envKey];
   setKV('extra_env', extra);

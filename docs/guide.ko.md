@@ -5,7 +5,7 @@
 ## 목차
 
 - [설치와 다시 실행](#빠른-시작) · [Windows / WSL](#windows-wsl에-설치하기-단계별)
-- [지원 현황](#지원-현황) · [내 모델과 회사 계정](#내-모델-연결하기)
+- [지원 현황](#지원-현황) · [내 모델 연결하기](#내-모델-연결하기)
 - [MCP 서버](#mcp-서버) · [폰 연결](#폰에서-쓰기)
 - [AI의 질문에 답하기](#ai의-질문에-답하기) · [작업 폴더](#작업-폴더) · [화면 테마](#화면-테마)
 - [업데이트](#업데이트) · [동작 방식](#동작-방식) · [문제 해결](#문제-해결)
@@ -41,8 +41,8 @@ irm https://raw.githubusercontent.com/SongKye/baton/main/scripts/install.ps1 | i
 2. **AI 연결** — AI를 쓰는 방법을 고르세요
    - *구독 계정* — 각 회사 공식 설치 방법으로 원클릭 설치, 로그인도 화면 안에서 (로그인 링크·기기 코드·코드 붙여넣기)
    - *API 키* — 붙여넣으면 Anthropic·OpenAI·OpenRouter·Groq 키를 알아보고 맞는 CLI에 연결해요
-   - *회사 계정* — Bedrock, Vertex, Azure OpenAI, 사내 게이트웨이
    - *내 컴퓨터·서버의 모델* — Ollama·LM Studio·vLLM·LiteLLM·llama.cpp·Jan을 자동으로 찾아요
+   - Bedrock·Vertex·사내 게이트웨이·프록시 등 회사 환경은 터미널에서 각 CLI를 설정해 두면 Baton이 자동으로 인식해 그대로 써요
 3. **도구 붙이기 (MCP)** (선택) — 고르면 연결 테스트까지 해서 CLI마다 맞게 추가
 4. **폰 연결** (선택) — Tailscale을 단계별로 따라 하고 QR 코드를 찍으면 끝
 5. **자동 시작** (선택) — systemd / launchd / Windows 시작프로그램
@@ -96,17 +96,15 @@ Baton 코드를 직접 고치려면 `main`을 `git clone`해서 쓰세요. [CONT
 
 ## 내 모델 연결하기
 
-구독이 없어도 돼요. **시작하기 → AI 연결**에서 *API 키*, *회사 계정*, *내 컴퓨터·서버의 모델* 중에 고르세요:
+구독이 없어도 돼요. **시작하기 → AI 연결**에서 *API 키* 또는 *내 컴퓨터·서버의 모델*을 고르세요:
 
 | 가진 것 | 고를 곳 | Baton이 저장하는 것 |
 |---|---|---|
-| Anthropic API 키 | Claude Code → *Anthropic API 키* | `~/.claude/settings.json` (`env`) |
-| AWS Bedrock 권한 | Claude Code → *Amazon Bedrock* | `CLAUDE_CODE_USE_BEDROCK`, 리전, 프로필, 모델 |
-| GCP Vertex 권한 | Claude Code → *Google Vertex AI* | `CLAUDE_CODE_USE_VERTEX`, 프로젝트, 리전, 모델 |
-| **Anthropic Messages API**를 지원하는 게이트웨이·자체 서빙 (예: LiteLLM) | Claude Code → *LLM 게이트웨이 · 내 서버* | `ANTHROPIC_BASE_URL`, 토큰, 모델 |
-| OpenAI API 키 | Codex → *OpenAI API 키* | `codex login --with-api-key` |
-| **OpenAI Responses API**를 지원하는 Azure OpenAI·게이트웨이·서버 | Codex → *내 서버* | `~/.codex/config.toml` 공급자 |
-| Ollama·vLLM·LM Studio 등 (**chat completions**만 지원) | OpenCode → *OpenAI 호환 서버* | `opencode.json` 공급자 |
+| Anthropic API 키 | API 키 → Claude Code | `~/.claude/settings.json` (`env`) |
+| **Anthropic Messages API**를 지원하는 자체 서빙·게이트웨이 (예: LiteLLM) | 내 컴퓨터·서버의 모델 → Claude Code | `ANTHROPIC_BASE_URL`, 토큰, 모델 |
+| OpenAI API 키 | API 키 → Codex | `codex login --with-api-key` |
+| **OpenAI Responses API**를 지원하는 자체 서빙·호환 서버 | 내 컴퓨터·서버의 모델 → Codex | `~/.codex/config.toml` 공급자 |
+| Ollama·vLLM·LM Studio 등 (**chat completions**만 지원) | 내 컴퓨터·서버의 모델 → OpenCode | `opencode.json` 공급자 |
 
 저장할 때는 기존 파일을 먼저 백업하고, 터미널에서도 똑같이 동작해요. 서버 주소를 넣는 칸은 그 서버의 모델 목록(`/v1/models`)을 불러와서 이름을 직접 칠 필요가 없어요. 연결하면 한 줄짜리 요청을 보내 바로 테스트해요.
 
@@ -114,9 +112,9 @@ Baton 코드를 직접 고치려면 `main`을 `git clone`해서 쓰세요. [CONT
 
 ### 회사 PC에서
 
-- **터미널 환경을 그대로 써요.** 시작할 때 로그인 셸(`~/.bashrc`, `~/.zshrc`)을 읽어서 모든 CLI에 넘겨요. 백그라운드 서비스로 돌아도 `AWS_PROFILE`, `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS` 같은 설정이 적용돼요. 그 밖의 값은 **설정 → 회사 환경 · CLI 환경 변수**에 넣으면 돼요.
+- **터미널 환경을 그대로 써요.** Bedrock·Vertex·Azure OpenAI·사내 게이트웨이·프록시는 각 회사 가이드대로 터미널(CLI 설정 파일이나 `~/.bashrc`, `~/.zshrc`)에 설정해 두세요. Baton은 시작할 때 로그인 셸 환경을 읽어 모든 CLI에 그대로 넘기므로, 백그라운드 서비스로 돌아도 `AWS_PROFILE`, `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS` 같은 설정이 자동으로 적용돼요.
 - 설정 폴더를 옮겨둔 경우(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`)도 따라가요.
-- Bedrock·API·게이트웨이는 한도 화면에 "구독 한도 없음"으로 나오고, 모델 선택은 그 방식이 이해하는 이름만 보여주며, 어디서든 모델 ID를 직접 입력할 수 있어요.
+- Bedrock·Vertex·API·게이트웨이는 Baton이 자동으로 감지해 한도 화면에 "구독 한도 없음"으로 보여주고, 모델 선택도 그 방식에 맞춰 동작해요.
 
 ## MCP 서버
 
@@ -218,7 +216,7 @@ Baton은 빌드 과정이 없는 작은 Node.js 서버예요. CLI가 남긴 세�
 | 증상 | 해결 |
 |---|---|
 | 설치했는데 *설치 안 됨*으로 보여요 | 시작하기에서 ↻. Windows는 Baton을 다시 실행해야 새 PATH가 반영돼요. |
-| 터미널에선 되는데 Baton에서 실패해요 | **설정 → 회사 환경**을 확인하세요. 필요한 변수가 Baton이 읽지 않은 셸에만 있을 수 있어요. 거기에 추가하세요. |
+| 터미널에선 되는데 Baton에서 실패해요 | 필요한 환경 변수를 로그인 셸 설정(`~/.bashrc`, `~/.zshrc`)에 넣고 Baton을 다시 시작하세요. |
 | 포트가 이미 사용 중 | 비어 있는 포트를 자동으로 선택하고 기억해요. `BATON_PORT`를 직접 지정했다면 해제해서 자동 선택을 사용하세요. |
 | Windows에서 Codex·Antigravity가 이상해요 | WSL에서 가장 잘 동작해요. [Windows: WSL에 설치하기](#windows-wsl에-설치하기-단계별)를 보세요. |
 | 폰에서 개발 서버가 안 열려요 | Vite 같은 개발 서버는 외부 주소를 막아요. `server.allowedHosts`를 설정하세요. |

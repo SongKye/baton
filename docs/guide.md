@@ -41,8 +41,8 @@ The **Get started** screen walks you through:
 2. **Connect AI** — pick how you use AI:
    - *Subscription* — one-click install of each CLI with its vendor's official installer, then sign in (sign-in link, device code and code paste are handled in the page)
    - *API key* — paste it; Baton recognizes Anthropic, OpenAI, OpenRouter and Groq keys and connects the right CLI
-   - *Company account* — Bedrock, Vertex, Azure OpenAI or a company gateway
    - *Models on your computer* — Ollama, LM Studio, vLLM, LiteLLM, llama.cpp and Jan are found automatically
+   - Company setups (Bedrock, Vertex, corporate gateways, proxies): configure the CLI in your terminal as usual and Baton automatically picks it up
 3. **Add tools (MCP)** (optional) — pick one; Baton tests the connection and adds it to each CLI in its own format
 4. **Phone** (optional) — step by step with Tailscale, then scan a QR code
 5. **Start on login** (optional) — systemd / launchd / Windows Startup
@@ -96,17 +96,15 @@ To change Baton's own code, use a `git clone` of `main` instead. See [CONTRIBUTI
 
 ## Bring your own model
 
-Not everyone uses a subscription. In **Get started → Connect AI**, choose *API key*, *Company account* or *Models on your computer*:
+Not everyone uses a subscription. In **Get started → Connect AI**, choose *API key* or *Models on your computer*:
 
 | You have… | Use | Baton writes |
 |---|---|---|
-| An Anthropic API key | Claude Code → *Anthropic API key* | `~/.claude/settings.json` (`env`) |
-| AWS Bedrock access | Claude Code → *Amazon Bedrock* | `CLAUDE_CODE_USE_BEDROCK`, region, profile, model |
-| GCP Vertex access | Claude Code → *Google Vertex AI* | `CLAUDE_CODE_USE_VERTEX`, project, region, model |
-| A gateway / self-hosted model with the **Anthropic Messages API** (e.g. LiteLLM) | Claude Code → *LLM gateway · your own server* | `ANTHROPIC_BASE_URL`, token, model |
-| An OpenAI API key | Codex → *OpenAI API key* | `codex login --with-api-key` |
-| Azure OpenAI / gateway / server with the **OpenAI Responses API** | Codex → *Your own server* | `~/.codex/config.toml` provider |
-| Ollama, vLLM, LM Studio… (**chat completions** only) | OpenCode → *OpenAI-compatible server* | `opencode.json` provider |
+| An Anthropic API key | API key → Claude Code | `~/.claude/settings.json` (`env`) |
+| A self-hosted model / gateway with the **Anthropic Messages API** (e.g. LiteLLM) | Models on your computer → Claude Code | `ANTHROPIC_BASE_URL`, token, model |
+| An OpenAI API key | API key → Codex | `codex login --with-api-key` |
+| A self-hosted / compatible server with the **OpenAI Responses API** | Models on your computer → Codex | `~/.codex/config.toml` provider |
+| Ollama, vLLM, LM Studio… (**chat completions** only) | Models on your computer → OpenCode | `opencode.json` provider |
 
 Every write backs up the existing file first, and the CLI behaves the same in your terminal.
 Forms that take a server address load its model list (`/v1/models`) so you can pick a model instead of typing it. After connecting, Baton sends a one-line prompt through it to test.
@@ -115,9 +113,9 @@ Forms that take a server address load its model list (`/v1/models`) so you can p
 
 ### Company machines
 
-- **Your shell's environment is used.** Baton reads your login shell (`~/.bashrc`, `~/.zshrc`) at startup and passes it to every CLI, so `AWS_PROFILE`, `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`, etc. work even when Baton runs as a background service. Add anything else in **Settings → Company setup · CLI environment**.
+- **Your terminal setup is used as-is.** Configure Bedrock, Vertex, Azure OpenAI, company gateways or proxies in your CLI config or login shell (`~/.bashrc`, `~/.zshrc`). Baton reads your login shell at startup and passes it to every CLI, so `AWS_PROFILE`, `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`, etc. work automatically even when Baton runs as a background service.
 - Relocated configs (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) are followed.
-- Bedrock / API / gateway setups show "no subscription limits" instead of errors, the model picker offers what that backend understands, and every picker accepts a free-form model id.
+- Bedrock / Vertex / API / gateway setups are detected automatically: they show "no subscription limits" instead of errors, and the model picker offers what that backend understands.
 
 ## MCP servers
 
@@ -219,7 +217,7 @@ Baton is a small Node.js server with no build step. It reads the CLIs' own sessi
 | Problem | Fix |
 |---|---|
 | A CLI shows *Not installed* right after installing | Press ↻ on Get started. On Windows, restart Baton so it sees the new PATH. |
-| Works in my terminal, fails from Baton | Check **Settings → Company setup** — the variable it needs may only exist in a shell Baton didn't read. Add it there. |
+| Works in my terminal, fails from Baton | Export the needed variables in your login shell config (`~/.bashrc`, `~/.zshrc`) and restart Baton. |
 | Port is taken | Baton automatically selects and remembers a free port. If you explicitly set `BATON_PORT`, unset it to restore automatic selection. |
 | Windows: Codex / Antigravity misbehave | They work best inside WSL. See [Windows: install in WSL](#windows-install-in-wsl-step-by-step). |
 | A dev server won't open on the phone | Vite and friends block unknown hosts — set `server.allowedHosts`. |

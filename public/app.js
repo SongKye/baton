@@ -4516,7 +4516,6 @@ function organizeSettings(view) {
     ['workspace', t('작업 · 세션'), t('기본 폴더, 실행 권한과 세션 관리'), ICON.folder, ['workspace', 'sessions']],
     ['notifications', t('알림'), t('세션 응답 완료 푸시 알림'), ICON.bell, ['notifications']],
     ['memory', t('프로젝트 공유 메모리'), t('공유 메모리 사용 여부와 정리에 쓸 도구·모델'), ICON.send, ['memory']],
-    ['advanced', t('고급 · 회사 환경'), t('CLI 연결과 환경 변수'), ICON.more, ['advanced']],
     ['clis', t('AI 도구 지원 버전'), t('Baton이 검증한 CLI 버전과 설치된 버전'), ICON.check, ['clis']],
   ];
   const list = document.createElement('div');
@@ -4588,7 +4587,6 @@ async function viewSettings() {
     <div class="section" data-settings="workspace"><div class="section-h"><h2>${t('작업 폴더')}</h2></div><div class="card">
       <div class="setting"><div class="l"><b>${t('기본 작업 폴더')}</b><span>${esc(s.defaultCwd || G.state?.defaultCwd || '~')}</span><span>${t('Baton 실행 계정의 홈 폴더 기준이에요. workspace가 있으면 자동 선택하며, 폴더를 자동 생성하지 않아요.')}</span></div><button class="btn sm" id="default-folder">${t('변경')}</button></div>
     </div></div>
-    <div class="section" data-settings="advanced"><div class="section-h"><h2>${t('회사 환경 · CLI 환경 변수')}</h2></div><div class="card" id="envbox"><div class="skeleton" style="height:60px;margin:14px"></div></div></div>
     <div class="section" data-settings="notifications"><div class="section-h"><h2>${t('알림')}</h2></div><div class="card">
       ${!ps.supported || (isIOS && !standalone) ? `<div class="setting"><div class="l"><b>${t('홈 화면에 추가해야 알림을 받을 수 있어요')}</b><span>${t('Safari 공유 버튼 → 「홈 화면에 추가」 → 추가된 Baton 앱에서 이 화면을 다시 열어주세요')}</span></div></div>`
         : `<div class="setting"><div class="l"><b>${t('푸시 알림')}</b><span>${ps.sub ? t('이 기기에서 켜져 있어요') : t('세션 응답이 끝날 때 알림을 받아요')}</span></div>
@@ -4641,28 +4639,6 @@ async function viewSettings() {
   $('#poff') && ($('#poff').onclick = async () => { const sub = ps.sub; await api('/api/push/unsubscribe', { body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); toast(t('알림을 껐어요')); viewSettings(); });
   $('#ptest') && ($('#ptest').onclick = async () => { const r = await api('/api/push/test', { method: 'POST' }); toast(t('{n}개 기기로 보냈어요', { n: r.sent })); });
   $('#reindex').onclick = async () => { await api('/api/refresh', { method: 'POST' }); toast(t('새로 읽었어요')); };
-  envSection(v);
-}
-
-/** Company setups: which backend each CLI uses, env imported from the login shell, extra variables. */
-async function envSection(v) {
-  const box = $('#envbox', v);
-  if (!box) return;
-  const d = await api('/api/env');
-  const pc = d.providers.claude, px = d.providers.codex;
-  box.innerHTML = `
-    <div class="setting"><div class="l"><b>Claude Code</b><span>${esc(pc.label)}${pc.region ? ` · ${esc(pc.region)}` : ''}${pc.baseUrl ? ` · ${esc(pc.baseUrl)}` : ''}${pc.models?.main ? ` · ${esc(pc.models.main)}` : ''}</span></div></div>
-    <div class="setting"><div class="l"><b>Codex</b><span>${esc(px.label)}${px.baseUrl ? ` · ${esc(px.baseUrl)}` : ''}${px.envKey ? ` · ${esc(px.envKey)} ${px.envKeySet ? '✓' : t('(설정 안 됨)')}` : ''}</span></div></div>
-    <div class="setting col"><div class="l"><b>${t('터미널 설정 가져오기')}</b>
-      <span>${d.shellError ? t('로그인 셸을 읽지 못했어요: {e}', { e: esc(d.shellError) }) : d.shell ? t('{shell}의 환경 변수를 Baton이 실행하는 CLI에 그대로 넘겨요 (Bedrock·프록시 설정 등)', { shell: esc(d.shell) }) : t('Windows에서는 사용자 환경 변수를 그대로 써요')}</span></div>
-      ${d.imported.length ? `<div class="envkeys">${d.imported.map((k) => `<code>${esc(k)}</code>`).join(' ')}</div>` : ''}</div>
-    <div class="setting col"><div class="l"><b>${t('추가 환경 변수')}</b><span>${t('KEY=VALUE 한 줄에 하나. 셸에 없는 값만 넣으면 돼요. 비밀 값은 저장 후 __KEEP__로 가려져요.')}</span></div>
-      <textarea id="envtext" rows="5" spellcheck="false" placeholder="CLAUDE_CODE_USE_BEDROCK=1&#10;AWS_PROFILE=company&#10;AWS_REGION=us-east-1&#10;HTTPS_PROXY=http://proxy.company:8080">${esc(d.extraText)}</textarea>
-      <div class="pact"><button class="btn sm primary" id="envsave">${t('저장')}</button><span class="small muted">${t('CLAUDE_CONFIG_DIR·CODEX_HOME 같은 경로는 Baton을 다시 시작해야 적용돼요')}</span></div></div>`;
-  $('#envsave', box).onclick = async () => {
-    try { await api('/api/env', { body: { text: $('#envtext', box).value } }); toast(t('저장했어요')); await loadState(); envSection(v); }
-    catch (e) { toast(e.message, true); }
-  };
 }
 
 async function viewInbox() {
@@ -7380,10 +7356,10 @@ async function viewSetup() {
   const AI_MODES = [
     ['sub', glyph('card'), t('구독 계정'), t('Claude Pro·Max, ChatGPT Plus, Google, Cursor')],
     ['key', glyph('key'), t('API 키'), t('키를 붙여넣으면 맞는 도구에 알아서 연결해요')],
-    ['company', glyph('building'), t('회사 계정'), t('Amazon Bedrock · Google Vertex · 사내 게이트웨이')],
     ['local', glyph('server'), t('내 컴퓨터·서버의 모델'), t('Ollama · LM Studio · vLLM 같은 자체 서빙')],
   ];
   let aiMode = sessionStorage.getItem('setup.ai') || 'sub';
+  if (!AI_MODES.some(([id]) => id === aiMode)) aiMode = 'sub';
 
   const phoneSteps = () => {
     const isPhone = /iPhone|iPad|Android/.test(navigator.userAgent);
@@ -7428,7 +7404,8 @@ async function viewSetup() {
 
     <div class="section">${stepH(1, 'ai', t('AI 연결'), t('AI를 어떻게 쓰고 있나요? 하나만 있어도 충분해요.'))}
       <div class="choice-grid" id="aimodes">${AI_MODES.map(([id, icon, title, desc]) => `<button class="choice ${aiMode === id ? 'on' : ''}" data-mode="${id}"><span class="ci">${icon}</span><b>${title}</b><span>${desc}</span></button>`).join('')}</div>
-      <div id="aipanel"></div></div>
+      <div id="aipanel"></div>
+      <p class="small muted panel-help" style="margin-top:10px">${t('Bedrock·Vertex·사내 게이트웨이·프록시 등 회사 환경은 터미널에서 각 CLI를 설정해 두면 Baton이 자동으로 인식해 그대로 써요.')}</p></div>
 
     <div class="section">${stepH(2, 'mcp', t('AI에 도구 붙이기 (MCP)'), t('브라우저 조작, 최신 문서 검색, GitHub·노션 연동 같은 능력을 더해줘요. 고르면 실제로 연결되는지 테스트까지 하고 CLI마다 맞게 추가해요.'), true)}
       <div id="mcppresets"><div class="skeleton" style="height:140px"></div></div></div>
@@ -7453,13 +7430,6 @@ async function viewSetup() {
       box.innerHTML = `<div class="card pad"><label class="field"><span>${t('API 키 붙여넣기')}</span><input type="password" id="akey" placeholder="sk-ant-… · sk-… · sk-or-… · gsk_…" autocomplete="off" spellcheck="false"></label>
         <div id="akeyout" class="small muted">${t('Anthropic(Claude), OpenAI, OpenRouter, Groq 키를 알아봐요. 키는 이 PC의 CLI 설정 파일에만 저장돼요.')}</div></div>${toolStrip()}`;
       $('#akey', box).oninput = (e) => keyDetect(e.target.value.trim(), $('#akeyout', box));
-    } else if (aiMode === 'company') {
-      const c = (id, title, desc) => { const x = st.tools.find((y) => y.id === id); return `<div class="setting"><div class="l"><b>${title}</b><span>${desc}</span></div>${x?.installed ? `<button class="btn sm primary" data-connect="${id}">${t('연결')}</button>` : `<button class="btn sm" data-job="install" data-tool="${id}">${t('먼저 설치')}</button>`}</div>`; };
-      box.innerHTML = `<p class="small muted panel-help">${t('회사 IT에서 받은 정보(주소·키·리전)를 그대로 넣으면 돼요. CLI 자체 설정 파일에 저장해서 터미널에서도 똑같이 동작해요.')}</p>
-        <div class="card">${c('claude', 'Claude Code', t('Amazon Bedrock · Google Vertex · LLM 게이트웨이(LiteLLM 등) · Anthropic API 키'))}
-        ${c('codex', 'Codex', t('Azure OpenAI · 사내 게이트웨이 · OpenAI API 키'))}
-        <a class="setting" href="#/settings"><div class="l"><b>${t('프록시·인증서 같은 환경 변수')}</b><span>${t('회사 네트워크에서 HTTPS_PROXY, NODE_EXTRA_CA_CERTS 등이 필요하면 설정 → 회사 환경에서 넣어요')}</span></div><span class="muted">›</span></a>
-        <div class="jobbox" hidden></div></div>${toolStrip()}`;
     } else {
       box.innerHTML = `<div class="card pad" id="llmscan"><div class="row-h"><b>${t('이 PC에서 실행 중인 모델 서버')}</b><button class="btn sm ghost" id="llmre">${t('다시 찾기')}</button></div><div id="llmlist"><div class="skeleton" style="height:60px"></div></div></div>${toolStrip()}`;
       const scan = async () => {
@@ -7766,24 +7736,20 @@ function outcomeCard(session, o, lim) {
   return `<div class="done-card err oc">${close}<div class="oc-err">⚠️ ${esc(o.error || t('실패했어요'))}</div>${when}</div>`;
 }
 
-// ---------------------------------------------------------------- CONNECT (API keys, Bedrock, Vertex, gateways, own servers)
+// ---------------------------------------------------------------- CONNECT (API keys, own servers)
 const CONNECT = {
   claude: [
     { kind: 'apikey', label: () => t('Anthropic API 키'), desc: () => t('console.anthropic.com에서 만든 키로 사용량만큼 결제'),
       fields: [{ k: 'apiKey', label: 'API key', type: 'password', ph: 'sk-ant-…' }] },
-    { kind: 'bedrock', label: () => 'Amazon Bedrock', desc: () => t('회사 AWS 계정으로. 이 PC에 AWS 자격 증명(aws configure / SSO)이 있어야 해요'),
-      fields: [{ k: 'region', label: 'AWS region', ph: 'us-east-1', value: 'us-east-1' }, { k: 'profile', label: t('AWS 프로필 (선택)'), ph: 'default' }, { k: 'model', label: t('모델 ID 또는 추론 프로필 (선택)'), ph: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0' }] },
-    { kind: 'vertex', label: () => 'Google Vertex AI', desc: () => t('회사 GCP 계정으로. gcloud auth application-default login이 되어 있어야 해요'),
-      fields: [{ k: 'project', label: 'GCP project id', ph: 'my-project' }, { k: 'region', label: 'Region', ph: 'us-east5', value: 'us-east5' }, { k: 'model', label: t('모델 ID (선택)'), ph: 'claude-sonnet-4-5@20250929' }] },
-    { kind: 'gateway', label: () => t('LLM 게이트웨이 · 내 서버'), desc: () => t('Anthropic Messages API(/v1/messages)를 지원하는 주소. LiteLLM 등으로 사내 모델·자체 서빙 모델을 연결할 때'),
-      fields: [{ k: 'baseUrl', label: 'Base URL', ph: 'https://llm.company.com' }, { k: 'apiKey', label: t('토큰 (선택)'), type: 'password' }, { k: 'model', label: t('모델 이름'), ph: 'my-model' }] },
+    { kind: 'gateway', label: () => t('내 서버 · 호환 게이트웨이'), desc: () => t('Anthropic Messages API(/v1/messages)를 지원하는 주소. LiteLLM 등으로 자체 서빙 모델을 연결할 때'),
+      fields: [{ k: 'baseUrl', label: 'Base URL', ph: 'http://localhost:4000' }, { k: 'apiKey', label: t('토큰 (선택)'), type: 'password' }, { k: 'model', label: t('모델 이름'), ph: 'my-model' }] },
     { kind: 'subscription', label: () => t('Claude 구독으로 되돌리기'), desc: () => t('위 설정을 지우고 claude.ai 로그인으로 (필요하면 로그인 버튼을 눌러주세요)'), fields: [] },
   ],
   codex: [
     { kind: 'apikey', label: () => t('OpenAI API 키'), desc: () => t('platform.openai.com 키로 사용량만큼 결제 (codex login --with-api-key)'),
       fields: [{ k: 'apiKey', label: 'API key', type: 'password', ph: 'sk-…' }] },
-    { kind: 'server', label: () => t('내 서버 · 사내 게이트웨이 · Azure OpenAI'), desc: () => t('OpenAI Responses API(/v1/responses)를 지원해야 해요. chat 전용 서버는 LiteLLM 같은 프록시를 앞에 두세요'),
-      fields: [{ k: 'name', label: t('이름'), ph: 'Company LLM', value: 'Custom server' }, { k: 'baseUrl', label: 'Base URL', ph: 'https://llm.company.com/v1' }, { k: 'apiKey', label: t('API 키 (선택)'), type: 'password' }, { k: 'model', label: t('모델 이름'), ph: 'gpt-oss-120b' }] },
+    { kind: 'server', label: () => t('내 서버 · 호환 서버'), desc: () => t('OpenAI Responses API(/v1/responses)를 지원해야 해요. chat 전용 서버는 LiteLLM 같은 프록시를 앞에 두세요'),
+      fields: [{ k: 'name', label: t('이름'), ph: 'Local LLM', value: 'Custom server' }, { k: 'baseUrl', label: 'Base URL', ph: 'http://localhost:4000/v1' }, { k: 'apiKey', label: t('API 키 (선택)'), type: 'password' }, { k: 'model', label: t('모델 이름'), ph: 'gpt-oss-120b' }] },
     { kind: 'subscription', label: () => t('ChatGPT 계정으로 되돌리기'), desc: () => t('Baton이 추가한 사용자 지정 서버 설정을 끄고 기본(OpenAI)으로'), fields: [] },
   ],
   opencode: [

@@ -6,9 +6,9 @@
 //   - corporate proxies / CAs (HTTPS_PROXY, NODE_EXTRA_CA_CERTS, …)
 //   - relocated config dirs (CLAUDE_CONFIG_DIR, CODEX_HOME)
 // Those usually live in ~/.bashrc / ~/.zshrc, which a background service (systemd, launchd) never reads.
-// So on macOS/Linux we ask the user's login shell for its environment once at startup, then apply the
-// extra variables saved in Settings → CLI environment. On Windows, user env vars already come from the
-// registry, so only the Settings variables are applied.
+// So on macOS/Linux we ask the user's login shell for its environment once at startup, then apply any
+// extra variables saved in Baton's DB (e.g. custom Codex server key). On Windows, user env vars already
+// come from the registry, so only the saved variables are applied.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
