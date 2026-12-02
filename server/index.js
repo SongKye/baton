@@ -28,7 +28,7 @@ import { handoff, linksOf, buildHandoffNote } from './handoff.js';
 import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, TERMINAL_MOVE } from './move.js';
 import { isLocal, authorized } from './auth.js';
 import { toolsMeta, binFor, TOOL_IDS } from './tools.js';
-import { OS_NAME, openBrowser, isInside } from './platform.js';
+import { IS_WIN, OS_NAME, openBrowser, isInside } from './platform.js';
 import { tr, lang } from './i18n.js';
 import { listBoxes, saveBox, deleteBox, boxMatcher } from './boxes.js';
 import { providersSummary } from './providers.js';
@@ -754,7 +754,7 @@ route('GET', '/api/dirs', async (req, url) => {
   const HOME_SKIP = new Set(['applications', 'library', 'pictures', 'movies', 'music', 'public', 'appdata', 'snap', 'templates', 'videos']);
   const homeReal = await fsp.realpath(HOME).catch(() => path.resolve(HOME));
   const insideHome = (p) => { const rel = path.relative(homeReal, p); return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel); };
-  const normReal = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const normReal = (p) => (IS_WIN ? p.toLowerCase() : p);
   const containerReals = new Set(containers.map((c) => normReal(realDir(c))));
   const areaReals = areas.map((w) => realDir(w.path));
   const roots = [];
@@ -784,8 +784,8 @@ route('GET', '/api/dirs', async (req, url) => {
     for (const e of ents) {
       if (out.length >= MAX_OUT) break;
       if ((!e.isDirectory() && !e.isSymbolicLink()) || e.name.startsWith('.') || e.name === 'node_modules') continue;
-      // Avoid following Windows legacy home junctions (Application Data, My Documents, etc.) directly under ~.
-      if (isHome && depth === 0 && (e.isSymbolicLink() || HOME_SKIP.has(e.name.toLowerCase()))) continue;
+      // Avoid following Windows legacy home junctions (Application Data, Documents/My Music, etc.) during ~ scan.
+      if (isHome && ((IS_WIN && e.isSymbolicLink()) || (depth === 0 && HOME_SKIP.has(e.name.toLowerCase())))) continue;
       const full = path.join(dir, e.name);
       let realFull;
       if (e.isSymbolicLink()) {
@@ -799,7 +799,7 @@ route('GET', '/api/dirs', async (req, url) => {
       }
       if (containerReals.has(normReal(realFull)) || areaReals.some((a) => isInside(realFull, a))) continue;
       const short = shortHome(full);
-      if (!seen.has(realFull) && (!q || full.toLowerCase().includes(q) || short.toLowerCase().includes(q))) {
+      if (!seen.has(realFull) && (!q || short.toLowerCase().includes(q))) {
         seen.add(realFull);
         out.push({ path: short, name: e.name, known: false });
       }

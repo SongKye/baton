@@ -19,7 +19,7 @@ const sameDir = (a, b) => Boolean(a && b) && realDir(a) === realDir(b);
 const isInside = (p, base) => { const rel = path.relative(base, p); return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel)); };
 const routes = new Map();
 const ctx = vm.createContext({
-  fs, fsp: countedFsp, path, process, HOME: home, tr: (x) => x,
+  fs, fsp: countedFsp, path, IS_WIN: false, HOME: home, tr: (x) => x,
   shortHome: (p) => (p === home ? '~' : p.replace(home + path.sep, '~/')),
   store: { getSettings: () => settings, updateSettings: (p) => (settings = { ...settings, ...p }) },
   body: async (r) => r,
@@ -78,13 +78,26 @@ try {
   assert(!d1.items.some((x) => x.path === '~/outside'), 'symlink outside home must be excluded');
   assert(readdirCalls <= 300, `readdir cap exceeded: ${readdirCalls}`);
 
-  // Direct symlinks under ~ (e.g. Windows legacy junctions) are skipped, while symlinks inside workspace pointing inside home are allowed
+  // Home symlink policy: POSIX allows home-internal symlinks under ~; Windows skips home junctions at all depths (depth 0 & 1)
   await fsp.mkdir(path.join(home, 'Library', 'target-inside'), { recursive: true });
+  await fsp.mkdir(path.join(home, 'Documents'), { recursive: true });
   await fsp.symlink(path.join(home, 'Library', 'target-inside'), path.join(home, 'home-junction'));
+  await fsp.symlink(path.join(home, 'Library', 'target-inside'), path.join(home, 'Documents', 'My Music'));
   await fsp.symlink(path.join(home, 'Library', 'target-inside'), path.join(home, 'workspace', 'ws-link'));
   await fsp.symlink(os.tmpdir(), path.join(home, 'workspace', 'ws-outside'));
-  const dHomeLink = await dirs('home-junction');
-  assert(!dHomeLink.items.some((x) => x.path === '~/home-junction'), 'top-level symlink under ~ should be skipped');
+  ctx.IS_WIN = false;
+  const dPosixLink = await dirs('home-junction');
+  assert(dPosixLink.items.some((x) => x.path === '~/home-junction'), 'POSIX home-internal symlink under ~ should be discoverable');
+  ctx.IS_WIN = true;
+  const dWinDepth0 = await dirs('home-junction');
+  assert(!dWinDepth0.items.some((x) => x.path === '~/home-junction'), 'Windows depth-0 symlink under ~ should be skipped');
+  const dWinDepth1 = await dirs('my music');
+  assert(!dWinDepth1.items.some((x) => x.path === '~/Documents/My Music'), 'Windows depth-1 junction under ~/Documents should be skipped');
+  ctx.IS_WIN = false;
+
+  // Query matching only the absolute HOME path prefix (not ~/... relative path) must not match every folder
+  const dHomePrefix = await dirs(path.basename(home));
+  assert.equal(dHomePrefix.items.length, 0, 'search should match short ~/... path rather than absolute HOME prefix');
 
   // Search query across a large home tree must still respect the readdir cap and home depth limit (depth <= 1)
   readdirCalls = 0;
