@@ -1064,8 +1064,8 @@ async function hideMany(keys, hidden = true) {
 function toolDots(tools) { return `<span class="tooldots">${Object.keys(tools || {}).map((k) => `<i class="${k}"></i>`).join('')}</span>`; }
 function projectRow(p) {
   const line = p.lastSession?.title || '';
-  return `<a class="card prow" href="#/p/${encodeURIComponent(p.id)}">
-    <div class="top"><span class="name">${p.pinned ? '📌 ' : ''}${esc(p.name)}</span>${p.archived ? `<span class="status-chip archived">${t('보관')}</span>` : ''}${p.live ? '<i class="live-dot"></i>' : ''}<span class="idle ${idleClass(p.idleDays)}">${idleText(p.idleDays)}</span></div>
+  return `<a class="card prow${p.missing ? ' is-missing' : ''}" href="#/p/${encodeURIComponent(p.id)}">
+    <div class="top"><span class="name">${p.pinned ? '📌 ' : ''}${esc(p.name)}</span>${p.missing ? `<span class="status-chip missing">${t('폴더 없음')}</span>` : ''}${p.archived ? `<span class="status-chip archived">${t('보관')}</span>` : ''}${p.live ? '<i class="live-dot"></i>' : ''}<span class="idle ${idleClass(p.idleDays)}">${idleText(p.idleDays)}</span></div>
     ${line ? `<div class="line">${esc(line)}</div>` : ''}
     <div class="meta">${toolDots(p.tools)}<span>${t('세션 {n}', { n: p.sessions })}${p.autoSessions ? ` · ${t('자동 {n}', { n: p.autoSessions })}` : ''}</span><span class="path">${esc(p.path)}</span></div>
   </a>`;
@@ -1313,28 +1313,62 @@ async function viewProjects(_, params) {
   v.innerHTML = '<div class="skeleton" style="height:300px;margin-top:10px"></div>';
   const d = await api('/api/projects');
   let query = '';
-  const active = d.items.filter((p) => !p.archived);
+  const active = d.items.filter((p) => !p.archived && !p.missing);
+  const missing = d.items.filter((p) => !p.archived && p.missing);
   const archived = d.items.filter((p) => p.archived);
   let showArchived = params.get('f') === 'archived' && archived.length > 0;
+  let missingOpen = active.length === 0 && missing.length > 0;
   const draw = () => {
     if (showArchived && !archived.length) showArchived = false;
-    const items = showArchived ? archived : active;
     const filterHtml = archived.length ? `<div class="chips" style="margin-bottom:12px">
       <button class="chip ${!showArchived ? 'on' : ''}" data-f="active">${t('프로젝트')} <span class="n">${active.length}</span></button>
       <button class="chip ${showArchived ? 'on' : ''}" data-f="archived">${t('보관')} <span class="n">${archived.length}</span></button>
     </div>` : '';
-    const renderList = () => {
-      const rows = items.filter((p) => `${p.name} ${p.id}`.toLowerCase().includes(query.toLowerCase())).map(projectRow).join('');
-      if (rows) return rows;
-      if (!showArchived && !query && !items.length && !archived.length) {
-        return `<div class="empty"><b>${t('아직 프로젝트가 없어요')}</b>${t('폴더를 골라 대화를 시작하면 여기 자동으로 정리돼요')}<div class="pact center" style="margin-top:12px"><a class="btn primary sm" href="#/new">${t('첫 대화 시작하기')}</a></div></div>`;
+    const matches = (p) => {
+      const needle = query.trim().toLowerCase();
+      return !needle || `${p.name} ${p.id} ${p.path || ''}`.toLowerCase().includes(needle);
+    };
+    const renderBody = () => {
+      const listEl = $('[data-project-list]', v);
+      const missEl = $('[data-missing-projects]', v);
+      if (showArchived) {
+        listEl.innerHTML = archived.filter(matches).map(projectRow).join('') || `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
+        missEl.innerHTML = '';
+        return;
       }
-      return `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
+      const needle = query.trim();
+      const hitActive = active.filter(matches);
+      const hitMissing = missing.filter(matches);
+      if (!hitActive.length && !hitMissing.length) {
+        listEl.innerHTML = (!needle && !archived.length)
+          ? `<div class="empty"><b>${t('아직 프로젝트가 없어요')}</b>${t('폴더를 골라 대화를 시작하면 여기 자동으로 정리돼요')}<div class="pact center" style="margin-top:12px"><a class="btn primary sm" href="#/new">${t('첫 대화 시작하기')}</a></div></div>`
+          : `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
+        missEl.innerHTML = '';
+        return;
+      }
+      listEl.innerHTML = hitActive.map(projectRow).join('');
+      if (!hitMissing.length) {
+        missEl.innerHTML = '';
+        return;
+      }
+      const open = Boolean(needle) || missingOpen;
+      missEl.innerHTML = `<details class="missing-projects"${open ? ' open' : ''}>
+        <summary class="missing-projects-h">
+          <span class="missing-projects-t">${t('사라진 폴더')} <span class="n">${hitMissing.length}</span></span>
+          <span class="missing-projects-sub">${t('이전 세션 기록만 남아 있어요')}</span>
+          <span class="missing-projects-chev" aria-hidden="true">›</span>
+        </summary>
+        <div class="list missing-projects-list">${hitMissing.map(projectRow).join('')}</div>
+      </details>`;
+      const det = $('details.missing-projects', missEl);
+      if (det) det.ontoggle = () => { if (!query.trim()) missingOpen = det.open; };
     };
     v.innerHTML = `${filterHtml}
       <input class="project-search" type="search" placeholder="${t('프로젝트 이름·경로 검색')}" aria-label="${t('프로젝트 이름·경로 검색')}" value="${esc(query)}">
-      <div class="list" data-project-list>${renderList()}</div>`;
-    $('.project-search', v).oninput = (e) => { query = e.target.value; $('[data-project-list]', v).innerHTML = renderList(); };
+      <div class="list" data-project-list></div>
+      <div data-missing-projects></div>`;
+    renderBody();
+    $('.project-search', v).oninput = (e) => { query = e.target.value; renderBody(); };
     $$('[data-f]', v).forEach((b) => (b.onclick = () => { showArchived = b.dataset.f === 'archived'; draw(); }));
   };
   draw();
@@ -2250,12 +2284,13 @@ async function viewProject([id]) {
     const shownGit = gitSel.area && gitSel.git ? gitSel.git : git;
     const gitHtml = gitPanelHtml(shownGit, { attr: 'data-m="git" data-s="git"', repo, workAreas, activeArea: shownGit === git ? '' : gitSel.area, rootGit: git, repoSync: d.repoSync || null });
     v.innerHTML = `
-      ${p.archived ? `<div class="section" style="margin-top:8px"><div class="banner">${t('목록에서 숨겨둔 프로젝트예요')} <button class="btn sm" id="punarchive">${t('다시 보이기')}</button></div></div>` : ''}
-      ${p.muted ? `<div class="section"${p.archived ? '' : ' style="margin-top:8px"'}><div class="banner">${glyph('bellOff', 'inl')}${t('이 프로젝트는 알림이 꺼져 있어요')} <button class="btn sm" id="punmute">${t('다시 켜기')}</button></div></div>` : ''}
+      ${p.missing ? `<div class="section" style="margin-top:8px"><div class="banner">${t('이 폴더는 현재 디스크에 없어요. 이전 세션 기록만 볼 수 있어요')}</div></div>` : ''}
+      ${p.archived ? `<div class="section"${p.missing ? '' : ' style="margin-top:8px"'}><div class="banner">${t('목록에서 숨겨둔 프로젝트예요')} <button class="btn sm" id="punarchive">${t('다시 보이기')}</button></div></div>` : ''}
+      ${p.muted ? `<div class="section"${p.missing || p.archived ? '' : ' style="margin-top:8px"'}><div class="banner">${glyph('bellOff', 'inl')}${t('이 프로젝트는 알림이 꺼져 있어요')} <button class="btn sm" id="punmute">${t('다시 켜기')}</button></div></div>` : ''}
       <div class="phead">
         ${metaChips ? `<div class="pmeta">${metaChips}</div>` : ''}
         <div class="pacts">
-          <a class="btn sm primary" href="#/new?cwd=${encodeURIComponent(p.path)}">${ICON.plus}${t('새 세션')}</a>
+          ${p.missing ? '' : `<a class="btn sm primary" href="#/new?cwd=${encodeURIComponent(p.path)}">${ICON.plus}${t('새 세션')}</a>`}
           ${latest ? `<a class="btn sm" href="#/s/${latest.tool}/${encodeURIComponent(latest.id)}">${t('최근 세션 열기')}</a>` : ''}
           ${latest && WS?.canSplit?.() ? `<button type="button" class="btn sm ghost pacts-split" id="psplitopen">${WS_ICON.split}${t('분할 보기')}</button>` : ''}
         </div>
@@ -2465,7 +2500,7 @@ async function viewProject([id]) {
         { value: 'pin', icon: glyph('pin'), label: p.pinned ? t('고정 해제') : t('상단 고정') },
         { value: 'rename', icon: glyph('edit'), label: t('이름 바꾸기') },
         { value: 'note', icon: glyph('doc'), label: p.note ? t('메모 고치기') : t('메모 남기기'), desc: t('다음에 돌아왔을 때 볼 메모 (메모를 눌러도 고칠 수 있어요)') },
-        { value: 'server', icon: glyph('server'), label: t('개발 서버 띄우기'), desc: t('AI에게 실행 요청을 작성하거나 직접 등록해요') },
+        ...(p.missing ? [] : [{ value: 'server', icon: glyph('server'), label: t('개발 서버 띄우기'), desc: t('AI에게 실행 요청을 작성하거나 직접 등록해요') }]),
         { value: 'mute', icon: glyph(p.muted ? 'bell' : 'bellOff'), label: p.muted ? t('이 프로젝트 알림 다시 켜기') : t('이 프로젝트 알림 끄기'), desc: p.muted ? t('세션 응답이 끝날 때마다 다시 알려줘요') : t('이 프로젝트의 모든 세션은 끝나도 알리지 않아요 (알림함에는 남아요)') },
         { value: 'archive', icon: ICON.box, label: p.archived ? t('목록에 다시 보이기') : t('목록에서 숨기기 (보관)'), desc: p.archived ? t('프로젝트 목록과 홈에 다시 표시해요') : t('프로젝트 목록 「보관」에서 언제든 다시 꺼낼 수 있어요') },
       ]);
@@ -2529,8 +2564,8 @@ function mountProjectDrawer(root, projectId, opts = {}) {
         all ||= (await api('/api/projects')).items || [];
         const needle = q.toLowerCase();
         return all
-          .filter((x) => (needle ? `${x.name} ${x.path || ''}`.toLowerCase().includes(needle) : !x.archived || x.id === projectId))
-          .map((x) => ({ value: x.id, icon: glyph(x.pinned ? 'pin' : 'folder'), label: x.name, desc: `${x.path || ''}${x.lastActivity ? ` · ${ago(x.lastActivity)}` : ''}` }));
+          .filter((x) => (needle ? `${x.name} ${x.path || ''}`.toLowerCase().includes(needle) : (!x.archived && !x.missing) || x.id === projectId))
+          .map((x) => ({ value: x.id, icon: glyph(x.pinned ? 'pin' : 'folder'), label: x.name, desc: `${x.path || ''}${x.missing ? ` · ${t('폴더 없음')}` : ''}${x.lastActivity ? ` · ${ago(x.lastActivity)}` : ''}` }));
       },
     });
     if (pid && pid !== projectId && !destroyed) opts.onSwitchProject?.(pid);
@@ -2549,7 +2584,7 @@ function mountProjectDrawer(root, projectId, opts = {}) {
     const p = data.project;
     if (activeTab === 'sessions') {
       const list = data.sessions || [];
-      bodyEl.innerHTML = `<div style="display:flex;gap:6px"><button type="button" class="btn sm primary block" data-dnew>${ICON.plus}${t('이 프로젝트에 새 세션')}</button></div>
+      bodyEl.innerHTML = `${p.missing ? `<div class="banner" style="margin-bottom:8px">${t('이 폴더는 현재 디스크에 없어요. 이전 세션 기록만 볼 수 있어요')}</div>` : `<div style="display:flex;gap:6px"><button type="button" class="btn sm primary block" data-dnew>${ICON.plus}${t('이 프로젝트에 새 세션')}</button></div>`}
         <div class="card list" data-dsessions>${list.map((s) => {
           const isOpen = openKeys.has(`${s.tool}:${s.id}`);
           return `<div class="srow${isOpen ? ' is-open' : ''}" data-ds-tool="${esc(s.tool)}" data-ds-id="${esc(s.id)}" style="cursor:pointer">
@@ -2561,7 +2596,8 @@ function mountProjectDrawer(root, projectId, opts = {}) {
             <span class="srow-acts"><button type="button" class="srow-split" data-ds-split title="${t('옆 창에 분할 열기')}" aria-label="${t('옆 창에 분할 열기')}">${WS_ICON.split}</button></span>
           </div>`;
         }).join('') || `<div class="empty">${t('세션이 없어요')}</div>`}</div>`;
-      bodyEl.querySelector('[data-dnew]').onclick = () => opts.onNewSession?.(p.path);
+      const dnew = bodyEl.querySelector('[data-dnew]');
+      if (dnew) dnew.onclick = () => opts.onNewSession?.(p.path);
       bodyEl.querySelectorAll('[data-ds-id]').forEach((row) => {
         row.onclick = (e) => {
           const sp = e.target.closest?.('[data-ds-split]');
@@ -2857,16 +2893,18 @@ async function sessionMenuFromHref(href) {
 async function sessionMenu(s, after, { onTrashed } = {}) {
   const canSaveMem = Boolean(s.project && G.state?.settings?.sharedMemory !== false);
   const gone = Boolean(s.workspace?.gone);
+  const folderMissing = !gone && Boolean(s.folderMissing);
+  const readOnly = gone || folderMissing;
   const act = await pick(s.title, [
     ...(canSaveMem ? [{ value: 'saveMemory', icon: glyph('brain'), label: t('공유 메모리에 저장'), desc: t('지금까지의 대화를 AI가 정리해 프로젝트 공유 메모리에 반영해요') }] : []),
     { value: 'notify', icon: glyph(s.notify < 0 ? 'bell' : 'bellOff'), label: s.notify < 0 ? t('이 세션 알림 다시 켜기') : t('이 세션 알림 끄기'), desc: s.notify < 0 ? t('응답이 끝날 때마다 다시 알려줘요') : t('응답이 끝나도 폰·PC로 알리지 않아요 (알림함에는 남아요)') },
-    ...(!gone ? [{ value: 'schedule', icon: glyph('clock'), label: t('메시지 예약'), desc: t('한도가 풀리면 바로, 또는 정한 시각에 이 세션으로 보내요') }] : []),
-    { value: 'newhere', icon: glyph('plus'), label: t('이 프로젝트에서 새 세션'), desc: gone ? t('원래 프로젝트에서 원하는 CLI로 새 작업을 시작해요') : t('같은 폴더에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)') },
+    ...(!readOnly ? [{ value: 'schedule', icon: glyph('clock'), label: t('메시지 예약'), desc: t('한도가 풀리면 바로, 또는 정한 시각에 이 세션으로 보내요') }] : []),
+    ...(!folderMissing ? [{ value: 'newhere', icon: glyph('plus'), label: t('이 프로젝트에서 새 세션'), desc: gone ? t('원래 프로젝트에서 원하는 CLI로 새 작업을 시작해요') : t('같은 폴더에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)') }] : []),
     { value: 'mcp', icon: glyph('plug'), label: t('MCP 서버 보기'), desc: t('이 세션이 불러오는 MCP와 실제로 호출한 도구') },
     { value: 'move', icon: glyph('folder'), label: t('작업 폴더 옮기기'), desc: s.moved ? t('지금: {p}', { p: s.cwd }) : t('실제 작업하는 프로젝트 폴더로 이 세션을 옮겨요') },
-    ...(!gone && !s.workspace && s.cwd && s.inGit !== false ? [{ value: 'wsSplit', icon: glyph('branch'), label: t('새 작업 공간으로 분리'), desc: t('이 대화를 별도 폴더·브랜치로 옮겨서 다른 AI와 섞이지 않게 이어가요') }] : []),
-    ...(!gone && s.workspace ? [{ value: 'wsRemove', icon: glyph('trash'), label: t('작업 공간 정리'), desc: t('{branch} 폴더와 브랜치를 정리해요', { branch: s.workspace.current || s.workspace.branch }), danger: true }] : []),
-    ...(!gone ? [{ value: 'handoff', icon: glyph('shuffle'), label: t('다른 CLI로 이어가기'), desc: t('토큰이 부족할 때 다른 도구가 이 세션을 이어받아요') }] : []),
+    ...(!readOnly && !s.workspace && s.cwd && s.inGit !== false ? [{ value: 'wsSplit', icon: glyph('branch'), label: t('새 작업 공간으로 분리'), desc: t('이 대화를 별도 폴더·브랜치로 옮겨서 다른 AI와 섞이지 않게 이어가요') }] : []),
+    ...(!readOnly && s.workspace && !s.workspace.inferred ? [{ value: 'wsRemove', icon: glyph('trash'), label: t('작업 공간 정리'), desc: t('{branch} 폴더와 브랜치를 정리해요', { branch: s.workspace.current || s.workspace.branch }), danger: true }] : []),
+    ...(!readOnly ? [{ value: 'handoff', icon: glyph('shuffle'), label: t('다른 CLI로 이어가기'), desc: t('토큰이 부족할 때 다른 도구가 이 세션을 이어받아요') }] : []),
     { value: 'pin', icon: glyph('pin'), label: s.pinned ? t('고정 해제') : t('고정') },
     { value: 'rename', icon: glyph('edit'), label: t('이름 바꾸기') },
     { value: 'project', icon: glyph('folder'), label: t('프로젝트 보기'), desc: shortPath(s.project || s.cwd) },
@@ -3672,17 +3710,20 @@ function mountChatPane(root, opts = {}) {
     if (destroyed || !session || !alertsEl.isConnected) return;
     const stick = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
     const gone = Boolean(session.workspace?.gone);
+    const folderMissing = !gone && Boolean(session.folderMissing);
+    const readOnly = gone || folderMissing;
     const compEl = $('.composer', root);
-    if (compEl) compEl.hidden = gone;
+    if (compEl) compEl.hidden = readOnly;
     const parts = [];
     // Its work area (#137) was removed: readable, but Baton won't continue it in the original folder.
     if (gone) parts.push(`<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 대화의 작업 공간({branch})은 정리됐어요. 기록은 볼 수 있지만 이어서 보낼 수는 없어요.', { branch: esc(session.workspace.branch) })}</span><button type="button" class="btn sm" data-ws-gone-new>${t('새 세션')}</button></div>`);
-    if (!gone && session.workspace?.moved) parts.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간은 지금 {current} 브랜치예요 (처음 만든 브랜치: {branch}). 이어서 보내면 {current}에서 작업해요.', { current: esc(session.workspace.current), branch: esc(session.workspace.branch) })}</span></div>`);
-    if (!gone && session.terminal) parts.push(session.background
+    if (folderMissing) parts.push(`<div class="banner warn">${glyph('folder', 'inl')}<span class="bt">${t('이 대화의 폴더는 현재 디스크에 없어요. 이전 기록만 볼 수 있어요.')}</span></div>`);
+    if (!readOnly && session.workspace?.moved) parts.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간은 지금 {current} 브랜치예요 (처음 만든 브랜치: {branch}). 이어서 보내면 {current}에서 작업해요.', { current: esc(session.workspace.current), branch: esc(session.workspace.branch) })}</span></div>`);
+    if (!readOnly && session.terminal) parts.push(session.background
       ? `<div class="banner warn">${t('⏳ 다른 도구가 백그라운드에서 이 세션을 실행 중이에요. 진행 상황은 여기서 볼 수 있고, 끝난 뒤에 보내면 이어서 작업할 수 있어요.')}</div>`
       : `<div class="banner warn">${t('⚠️ 이 세션은 PC 터미널에서도 열려 있어요. 여기서 보내면 기록이 갈라질 수 있으니 PC 쪽이 쉬고 있을 때 보내세요.')}</div>`);
-    if (!gone && !busy && outcome) parts.push(outcomeCard(session, outcome, lim));
-    if (!gone && !busy && outcome?.kind !== 'limited') parts.push(limitWarn(session, lim));
+    if (!readOnly && !busy && outcome) parts.push(outcomeCard(session, outcome, lim));
+    if (!readOnly && !busy && outcome?.kind !== 'limited') parts.push(limitWarn(session, lim));
     alertsEl.innerHTML = parts.join('');
     $$('[data-handoff]', alertsEl).forEach((b) => (b.onclick = () => handoffSheet(session, links, outcome?.kind === 'limited' ? { reason: t('한도에 걸렸어요. 어디서 이어갈까요?') } : {})));
     $$('[data-newhere], [data-ws-gone-new]', alertsEl).forEach((b) => (b.onclick = () => newSessionHere(session)));
@@ -3727,8 +3768,8 @@ function mountChatPane(root, opts = {}) {
     if (!d.messages.length) msgsEl.insertAdjacentHTML('beforeend', `<div class="empty">${t('표시할 대화가 없어요')}</div>`);
     const lastMsg = d.messages[d.messages.length - 1];
     const lastAi = [...$$('.msg-ai', msgsEl)].pop();
-    const gone = Boolean(session.workspace?.gone);
-    const hasPendingAsk = !gone && !busy && !live && Boolean(d.pendingAsk?.questions?.length);
+    const readOnly = Boolean(session.workspace?.gone) || Boolean(session.folderMissing);
+    const hasPendingAsk = !readOnly && !busy && !live && Boolean(d.pendingAsk?.questions?.length);
     if (hasPendingAsk) {
       const card = pendingAskCard(
         d.pendingAsk,
@@ -3749,7 +3790,7 @@ function mountChatPane(root, opts = {}) {
       if (lastAi) lastAi.after(card);
       else $('[data-ref="schedbanners"]', msgsEl)?.before(card);
     }
-    const asked = !gone && !busy && !live && !hasPendingAsk && lastMsg?.role === 'assistant';
+    const asked = !readOnly && !busy && !live && !hasPendingAsk && lastMsg?.role === 'assistant';
     const strictTextAsk = Boolean(d.askMcpStrict);
     const mq = asked ? parseQuestions(lastMsg.text, { strict: strictTextAsk }) : null;
     const ch = asked && !mq ? parseChoices(lastMsg.text, { strict: strictTextAsk }) : null;
@@ -5303,7 +5344,7 @@ function openAddServerSheet(opts = '', onDone) {
         aiBtn.disabled = true;
         try {
           const res = await api('/api/projects');
-          const items = (res.items || []).filter((p) => !p.archived);
+          const items = (res.items || []).filter((p) => !p.archived && !p.missing);
           if (items.length) {
             projSel.innerHTML = `<option value="">${t('프로젝트를 선택하세요')}</option>`
               + items.map((p) => `<option value="${esc(p.path)}" data-pid="${esc(p.id)}">${esc(p.name)} (${esc(p.path)})</option>`).join('');
@@ -5786,7 +5827,7 @@ async function viewSkillNew(_, params) {
   if (!S.tools.length) S.tools = installed.slice();
   const keep = () => sessionStorage.setItem(SK_KEY, JSON.stringify(S));
   let projects = null;
-  const loadProjects = async () => { if (!projects) { try { projects = (await api('/api/projects')).items.filter((p) => p.id && shortPath(p.id) !== '~'); } catch { projects = []; } } return projects; };
+  const loadProjects = async () => { if (!projects) { try { projects = (await api('/api/projects')).items.filter((p) => p.id && !p.missing && shortPath(p.id) !== '~'); } catch { projects = []; } } return projects; };
   if (S.scope === 'project' && !S.project) { const ps = await loadProjects(); S.project = ps[0] ? shortPath(ps[0].id) : ''; }
 
   if (editId && !S.editId) {
@@ -6412,7 +6453,7 @@ async function viewMcpNew(_, params) {
   if (!S.tools.length) S.tools = installed.slice();
   const keep = () => sessionStorage.setItem(MCP_KEY, JSON.stringify(S));
   let projects = null;
-  const loadProjects = async () => { if (!projects) { try { projects = (await api('/api/projects')).items.filter((p) => p.id && shortPath(p.id) !== '~'); } catch { projects = []; } } return projects; };
+  const loadProjects = async () => { if (!projects) { try { projects = (await api('/api/projects')).items.filter((p) => p.id && !p.missing && shortPath(p.id) !== '~'); } catch { projects = []; } } return projects; };
   if (S.scope === 'project' && !S.project) { const ps = await loadProjects(); S.project = ps[0] ? shortPath(ps[0].id) : ''; }
   let presetList = null, existingRep = null;
   const loadPresets = async () => {

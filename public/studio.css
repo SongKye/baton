@@ -335,9 +335,9 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   .srow .srow-more { margin: 0; }
 
   /* ---------- project list responsive card grid ---------- */
-  [data-project-list] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  [data-project-list], .missing-projects-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   [data-project-list] .empty { grid-column: 1 / -1; }
-  [data-project-list] .prow { height: 100%; justify-content: space-between; }
+  [data-project-list] .prow, .missing-projects-list .prow { height: 100%; justify-content: space-between; }
 
   /* ---------- multi-pane workspace shell ---------- */
   .ws-shell {
@@ -521,7 +521,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 }
 
 @media (min-width: 1440px) {
-  [data-project-list] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  [data-project-list], .missing-projects-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 759px) {

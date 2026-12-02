@@ -1696,6 +1696,11 @@
  "Anthropic Messages API(/v1/messages)를 지원하는 주소. LiteLLM 등으로 자체 서빙 모델을 연결할 때": "An endpoint that speaks the Anthropic Messages API (/v1/messages) — for LiteLLM or self-hosted models",
  "내 서버 · 호환 서버": "Your own server · compatible server",
  "설정 파일({files})은 자동으로 복사돼요.": "Settings files ({files}) are copied automatically.",
+ "폴더 없음": "Missing folder",
+ "사라진 폴더": "Missing folders",
+ "이전 세션 기록만 남아 있어요": "Past session history only",
+ "이 폴더는 현재 디스크에 없어요. 이전 세션 기록만 볼 수 있어요": "This folder is no longer on disk. You can still view past sessions.",
+ "이 대화의 폴더는 현재 디스크에 없어요. 이전 기록만 볼 수 있어요.": "This chat's folder is no longer on disk. You can still read past messages.",
  "아직 프로젝트가 없어요": "No projects yet",
  "폴더를 골라 대화를 시작하면 여기 자동으로 정리돼요": "Pick a folder and start a chat — your projects appear here automatically",
  "첫 대화 시작하기": "Start your first chat"

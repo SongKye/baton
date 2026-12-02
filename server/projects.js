@@ -5,19 +5,76 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { HOME, DAY, shortHome } from './util.js';
+import { IS_WIN } from './platform.js';
 import { tr } from './i18n.js';
 
 const run = promisify(execFile);
 const MARKERS = ['.git', 'package.json', 'pubspec.yaml', 'pyproject.toml', 'requirements.txt', 'Cargo.toml', 'go.mod', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'project.godot', 'index.html'];
+// Hidden tool/agent/runtime folders inside a project whose sub-folders are ephemeral work dirs, never standalone projects.
+const HIDDEN_TOOL_DIRS = new Set(['.kiln', '.claude', '.codex', '.cursor', '.opencode', '.gemini', '.agents', '.git', '.worktrees']);
 const rootCache = new Map();
+export function clearProjectRootCache() { rootCache.clear(); }
+
+const normCmp = (p) => (IS_WIN ? p.toLowerCase() : p);
+const isUnderPrefix = (low, prefix) => Boolean(prefix) && (low === prefix || low.startsWith(prefix + path.sep) || low.startsWith(prefix + '/'));
+const TMP_LOW = os.tmpdir().toLowerCase();
+const HOME_RESOLVED = path.resolve(HOME);
+const HOME_CMP = normCmp(HOME_RESOLVED);
+const HOME_LOW = HOME_RESOLVED.toLowerCase();
+let HOME_REAL_LOW = HOME_LOW;
+try { HOME_REAL_LOW = fs.realpathSync.native(HOME_RESOLVED).toLowerCase(); } catch { /* ignore */ }
+const HOME_IN_TMP = HOME_RESOLVED.startsWith('/tmp') || HOME_RESOLVED.startsWith('/var/tmp') || isUnderPrefix(HOME_LOW, TMP_LOW) || isUnderPrefix(HOME_REAL_LOW, TMP_LOW);
+
+/** True for throwaway OS temp paths (`/tmp`, `/var/tmp`, `os.tmpdir()`) outside `HOME`. */
+export function isTempCwd(cwd) {
+  if (!cwd) return false;
+  const s = String(cwd);
+  const low = s.toLowerCase();
+  const inTmp = s.startsWith('/tmp') || s.startsWith('/var/tmp') || isUnderPrefix(low, TMP_LOW);
+  if (!inTmp) return false;
+  if (HOME_IN_TMP && (isUnderPrefix(low, HOME_LOW) || isUnderPrefix(low, HOME_REAL_LOW))) return false;
+  return true;
+}
+
+/**
+ * Fold known hidden tool/run sub-folders (e.g. `.../project/.kiln/runs/.../ws`, `.../project/.claude/worktrees/...`,
+ * `.../project/.codex/...`) back to the owning directory before the tool folder, while keeping user dot-projects
+ * (e.g. `~/.dotfiles`, `~/code/.dotfiles`, `~/src/.archive/oldproj`, `~/.config/nvim`) intact.
+ */
+function stripHiddenSubpath(cwd) {
+  const norm = path.resolve(cwd);
+  const parsed = path.parse(norm);
+  const parts = norm.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+  const rootCmp = normCmp(parsed.root);
+  let cur = parsed.root;
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    if (HIDDEN_TOOL_DIRS.has(seg.toLowerCase())) {
+      const prefix = i === 0 ? parsed.root : cur;
+      const pCmp = normCmp(prefix);
+      const isHomeOrAbove = pCmp === HOME_CMP || HOME_CMP.startsWith(pCmp + (pCmp.endsWith(path.sep) ? '' : path.sep));
+      if (pCmp !== rootCmp && !isHomeOrAbove) {
+        return prefix;
+      }
+    }
+    cur = i === 0 ? path.join(parsed.root, seg) : path.join(cur, seg);
+  }
+  return norm;
+}
+
+function existsDir(p) {
+  if (!p) return false;
+  try { return fs.statSync(p).isDirectory(); } catch { return false; }
+}
 
 /** Resolve the project root for a cwd: nearest ancestor with a .git, else nearest with a marker file. */
 export function projectRoot(cwd) {
   if (!cwd) return null;
-  if (cwd.startsWith('/tmp') || cwd.startsWith('/var/tmp') || cwd.toLowerCase().startsWith(os.tmpdir().toLowerCase())) return null;
+  if (isTempCwd(cwd)) return null;
   if (rootCache.has(cwd)) return rootCache.get(cwd);
+  const start = stripHiddenSubpath(cwd);
   let gitRoot = null, markerRoot = null;
-  let dir = cwd;
+  let dir = start;
   const stop = path.dirname(HOME);
   while (dir && path.dirname(dir) !== dir && dir !== stop && dir !== HOME) { // stops at "/" and "C:\\" 
     let names;
@@ -28,9 +85,9 @@ export function projectRoot(cwd) {
     }
     dir = path.dirname(dir);
   }
-  let root = gitRoot || markerRoot || cwd;
+  let root = gitRoot || markerRoot || start;
   // Don't collapse a deep folder into a generic container like ~/workspace.
-  if (root === path.join(HOME, 'workspace') && cwd !== root) root = markerRoot && markerRoot !== root ? markerRoot : cwd;
+  if (root === path.join(HOME, 'workspace') && start !== root) root = markerRoot && markerRoot !== root ? markerRoot : start;
   // Asset/gen sub-folders belong to their parent project.
   const sub = root.match(/^(.*?)[\\/](assets-src|assets|concept|scratchpad|node_modules|dist|build)([\\/]|$)/);
   if (sub) root = sub[1];
@@ -67,6 +124,7 @@ export function groupProjects(sessions, metaMap) {
         name: meta?.name || projectName(root),
         started: projectDatePrefix(root),
         archived,
+        missing: !existsDir(root),
         status: archived ? 'archived' : 'active',
         pinned: Boolean(meta?.pinned),
         note: meta?.note || null,
