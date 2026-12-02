@@ -5,19 +5,71 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { HOME, DAY, shortHome } from './util.js';
+import { IS_WIN } from './platform.js';
 import { tr } from './i18n.js';
 
 const run = promisify(execFile);
 const MARKERS = ['.git', 'package.json', 'pubspec.yaml', 'pyproject.toml', 'requirements.txt', 'Cargo.toml', 'go.mod', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'project.godot', 'index.html'];
 const rootCache = new Map();
+export function clearProjectRootCache() { rootCache.clear(); }
+
+const normCmp = (p) => (IS_WIN ? p.toLowerCase() : p);
+
+function isTempCwd(cwd) {
+  if (!cwd) return false;
+  const s = String(cwd);
+  const low = s.toLowerCase();
+  const tmpLow = os.tmpdir().toLowerCase();
+  const inTmp = s.startsWith('/tmp') || s.startsWith('/var/tmp') || low === tmpLow || low.startsWith(tmpLow + path.sep) || low.startsWith(tmpLow + '/');
+  if (!inTmp) return false;
+  // In isolated tests, HOME itself lives under os.tmpdir(); allow paths under HOME while still rejecting /tmp throwaways.
+  const homeLow = HOME.toLowerCase();
+  const homeInTmp = HOME.startsWith('/tmp') || HOME.startsWith('/var/tmp') || homeLow.startsWith(tmpLow);
+  if (homeInTmp && (low === homeLow || low.startsWith(homeLow + path.sep) || low.startsWith(homeLow + '/'))) return false;
+  return true;
+}
+
+/**
+ * Fold hidden tool/run sub-folders (e.g. `.../project/.kiln/runs/.../ws`, `.../project/.claude/worktrees/...`,
+ * `.../project/.codex/...`) back to the owning directory before the dot-folder, while keeping real dot-projects
+ * directly under HOME or `~/workspace` (e.g. `~/.dotfiles`, `~/.config/nvim`).
+ */
+function stripHiddenSubpath(cwd) {
+  const norm = path.resolve(cwd);
+  const parsed = path.parse(norm);
+  const parts = norm.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+  const homeNorm = normCmp(path.resolve(HOME));
+  const wsNorm = normCmp(path.join(path.resolve(HOME), 'workspace'));
+  const rootNorm = normCmp(parsed.root);
+  let cur = parsed.root;
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    if (seg.startsWith('.') && seg !== '.' && seg !== '..') {
+      const prefix = i === 0 ? parsed.root : cur;
+      const pNorm = normCmp(prefix);
+      const isHomeOrAbove = pNorm === homeNorm || homeNorm.startsWith(pNorm + (pNorm.endsWith(path.sep) ? '' : path.sep));
+      if (pNorm !== rootNorm && !isHomeOrAbove && pNorm !== wsNorm) {
+        return prefix;
+      }
+    }
+    cur = i === 0 ? path.join(parsed.root, seg) : path.join(cur, seg);
+  }
+  return norm;
+}
+
+function existsDir(p) {
+  if (!p) return false;
+  try { return fs.statSync(p).isDirectory(); } catch { return false; }
+}
 
 /** Resolve the project root for a cwd: nearest ancestor with a .git, else nearest with a marker file. */
 export function projectRoot(cwd) {
   if (!cwd) return null;
-  if (cwd.startsWith('/tmp') || cwd.startsWith('/var/tmp') || cwd.toLowerCase().startsWith(os.tmpdir().toLowerCase())) return null;
+  if (isTempCwd(cwd)) return null;
   if (rootCache.has(cwd)) return rootCache.get(cwd);
+  const start = stripHiddenSubpath(cwd);
   let gitRoot = null, markerRoot = null;
-  let dir = cwd;
+  let dir = start;
   const stop = path.dirname(HOME);
   while (dir && path.dirname(dir) !== dir && dir !== stop && dir !== HOME) { // stops at "/" and "C:\\" 
     let names;
@@ -28,9 +80,9 @@ export function projectRoot(cwd) {
     }
     dir = path.dirname(dir);
   }
-  let root = gitRoot || markerRoot || cwd;
+  let root = gitRoot || markerRoot || start;
   // Don't collapse a deep folder into a generic container like ~/workspace.
-  if (root === path.join(HOME, 'workspace') && cwd !== root) root = markerRoot && markerRoot !== root ? markerRoot : cwd;
+  if (root === path.join(HOME, 'workspace') && start !== root) root = markerRoot && markerRoot !== root ? markerRoot : start;
   // Asset/gen sub-folders belong to their parent project.
   const sub = root.match(/^(.*?)[\\/](assets-src|assets|concept|scratchpad|node_modules|dist|build)([\\/]|$)/);
   if (sub) root = sub[1];
@@ -67,6 +119,7 @@ export function groupProjects(sessions, metaMap) {
         name: meta?.name || projectName(root),
         started: projectDatePrefix(root),
         archived,
+        missing: !existsDir(root),
         status: archived ? 'archived' : 'active',
         pinned: Boolean(meta?.pinned),
         note: meta?.note || null,
