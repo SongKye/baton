@@ -6,12 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { markTestHome } from './lib-test-home.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'baton-check-'));
 let failed = false;
 try {
   const app = path.join(tmp, 'app'), home = path.join(tmp, 'home');
-  await fs.mkdir(app); await fs.mkdir(home);
+  await fs.mkdir(app); markTestHome(home); // scripts refuse to touch HOME unless it carries this marker (lib-test-home.mjs)
   for (const dir of ['server', 'scripts', 'public']) await fs.cp(path.join(root, dir), path.join(app, dir), { recursive: true });
   for (const f of ['package.json', 'package-lock.json']) await fs.copyFile(path.join(root, f), path.join(app, f));
   await fs.symlink(path.join(root, 'node_modules'), path.join(app, 'node_modules'), 'junction');
@@ -38,7 +39,7 @@ try {
   for (const dir of ['server', 'server/sources', 'public', 'scripts']) {
     for (const file of await fs.readdir(path.join(app, dir))) if (/\.(?:m?js|cjs)$/.test(file)) run(['--check', path.join(dir, file)]);
   }
-  const checks = ['i18n', 'choice-parser', 'ask-mcp', 'attention', 'update-alerts', 'windows-install', 'chat-images', 'opencode-storage', 'opencode-live', 'live-cache', 'opencode-models', 'codex-fallback', 'access', 'codex-index', 'skill-create', 'mcp-install', 'listener', 'compat-remote', 'compat-contracts', 'compat-weekly', 'session-restore', 'runner', 'memory', 'worktree', 'watch', 'project-git-servers', 'server-card'];
+  const checks = ['test-safety', 'i18n', 'choice-parser', 'ask-mcp', 'attention', 'update-alerts', 'windows-install', 'chat-images', 'opencode-storage', 'opencode-live', 'live-cache', 'opencode-models', 'codex-fallback', 'access', 'codex-index', 'skill-create', 'mcp-install', 'listener', 'compat-remote', 'compat-contracts', 'compat-weekly', 'session-restore', 'runner', 'memory', 'worktree', 'watch', 'project-git-servers', 'server-card'];
   if (process.platform !== 'win32') checks.push('mention', 'folder'); // creating symlinks requires Windows privileges
   for (const name of checks) run(['--no-warnings', `scripts/${name}-check.mjs`]);
   run(['--no-warnings', 'scripts/ci-boot.mjs']);

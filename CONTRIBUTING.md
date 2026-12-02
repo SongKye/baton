@@ -45,6 +45,15 @@ Don't name a local variable `t` in `public/app.js` — it shadows the translatio
 npm test                     # isolated regression suite, including translations and server endpoints
 ```
 
+### Checks must never touch your real HOME
+
+Offline checks that write under HOME (fixture projects, `~/.claude`) or open `data/baton.db` must go through
+`scripts/lib-test-home.mjs`: call `selfIsolate(import.meta.url)` and `assertIsolated(import.meta.url)` before importing
+any `server/` module, and remove HOME-level fixture folders only with `rmInTestHome()`. A HOME counts as a test HOME
+only when it is under the temp folder, is not your real home, and carries the `.baton-test-home` marker; where the code
+lives (for example a PR checked out under `/tmp`) or an env flag alone never counts. `scripts/test-safety-check.mjs`
+enforces this. It exists because a check run from a `/tmp` checkout once deleted a user's whole `~/workspace`.
+
 If you have Playwright and Chrome, `node scripts/smoke.cjs http://127.0.0.1:7420 <path-to-playwright-core>` opens every screen and reports page errors.
 For isolated reconnect/question regressions, run `npm run test:browser` with `BATON_PLAYWRIGHT` pointing to
 your installed Playwright package directory (`BATON_BROWSER` optionally specifies the Chromium executable).
