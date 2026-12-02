@@ -910,14 +910,11 @@ try {
   git(syncClone, 'reset', '--hard', 'HEAD~1');
   await wt.syncRepoFastForward(syncClone);
 
-  // 3. opt-in node_modules link (symlink on Unix, junction on Windows) + safe removal preserving original node_modules
-  assert.equal((await wt.inspectFolder(appDir)).hasNodeModules, true);
-  const depWs = await wt.createWorkspace({ cwd: appDir, name: 'linked-deps', copySettings: false, linkNodeModules: true });
-  assert.equal(depWs.linkedDeps, true);
-  assert.ok(fs.lstatSync(path.join(depWs.rawPath, 'node_modules')).isSymbolicLink(), 'node_modules is linked');
-  assert.equal(git(depWs.rawPath, 'status', '--porcelain'), '', 'linked node_modules symlink stays ignored even with trailing-slash node_modules/ in .gitignore');
-  assert.equal(fs.readFileSync(path.join(depWs.rawPath, 'node_modules', 'x', 'index.js'), 'utf8'), '1\n');
-  assert.match(wt.workspaceNote(depWs.rawPath, { linkedDeps: true }), /node_modules/);
+  // 3. legacy/manual node_modules symlink protection on removal (original node_modules stays untouched, restored on failed removal)
+  assert.equal((await wt.inspectFolder(appDir)).hasNodeModules, undefined);
+  const depWs = await wt.createWorkspace({ cwd: appDir, name: 'linked-deps', copySettings: false });
+  assert.equal(fs.existsSync(path.join(depWs.rawPath, 'node_modules')), false, 'node_modules is not auto-linked');
+  fs.symlinkSync(path.join(appDir, 'node_modules'), path.join(depWs.rawPath, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   // Locked worktree keeps its node_modules link intact when git worktree remove refuses
   git(appDir, 'worktree', 'lock', depWs.rawPath);
   await assert.rejects(wt.removeWorkspace(depWs.rawPath, { force: true }), { code: 'REMOVE_FAILED' });
@@ -926,20 +923,6 @@ try {
   const depRemoved = await wt.removeWorkspace(depWs.rawPath, { force: true });
   assert.equal(depRemoved.ok, true);
   assert.equal(fs.readFileSync(path.join(appDir, 'node_modules', 'x', 'index.js'), 'utf8'), '1\n', 'original node_modules is untouched');
-
-  // Non-ignored node_modules is refused and rolled back cleanly
-  const noIgRepo = path.join(ws, 'no-ignore-nm');
-  fs.mkdirSync(noIgRepo, { recursive: true });
-  git(noIgRepo, 'init', '-q', '-b', 'main');
-  git(noIgRepo, 'config', 'core.autocrlf', 'false');
-  write(path.join(noIgRepo, 'index.js'), '1\n');
-  git(noIgRepo, 'add', 'index.js');
-  git(noIgRepo, 'commit', '-qm', 'init');
-  write(path.join(noIgRepo, 'node_modules', 'a', 'index.js'), '2\n');
-  const noIgWs = await wt.createWorkspace({ cwd: noIgRepo, name: 'no-ig', copySettings: false, linkNodeModules: true });
-  assert.equal(noIgWs.linkedDeps, false, 'non-ignored node_modules is not kept linked');
-  assert.equal(fs.existsSync(path.join(noIgWs.rawPath, 'node_modules')), false);
-  assert.ok(noIgWs.warnings.some((w) => w.includes('node_modules')));
 
   // 4. prepareSplitWorkspace: move staged + unstaged + binary + delete + rename + untracked safely,
   // guard BUSY_ORIGINAL, GIT_IN_PROGRESS, concurrent edits during split, and beforeCleanup (moveSession) rollback

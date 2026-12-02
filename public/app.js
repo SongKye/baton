@@ -1727,9 +1727,6 @@ function removeWorkspaceSheet(area, onRemoved) {
   });
 }
 
-const wsLinkDepsPref = (project) => (project ? store.get(`ws_link_deps:${project}`, false) === true : false);
-const setWsLinkDepsPref = (project, val) => { if (project) store.set(`ws_link_deps:${project}`, Boolean(val)); };
-
 /** Phase 3 (#137): inspect and remove multiple merged work areas safely (only `check.safe === true` items are selectable). */
 function bulkRemoveWorkspacesSheet(areas, onDone, projectId = '') {
   sheet({
@@ -1857,7 +1854,7 @@ function splitWorkspaceSheet(s, onSplit) {
       const otherBusy = (info.busy || []).filter((b) => !(b.tool === s.tool && b.id === s.id));
       const dirty = info.dirty || 0;
       const canMoveChanges = dirty > 0 && otherBusy.length === 0;
-      let prefix = 'feat', name = '', moveChanges = canMoveChanges, copySettings = true, linkDeps = Boolean(info.hasNodeModules && wsLinkDepsPref(info.project));
+      let prefix = 'feat', name = '', moveChanges = canMoveChanges;
 
       box.innerHTML = `
         <div class="wsname-row">
@@ -1873,8 +1870,6 @@ function splitWorkspaceSheet(s, onSplit) {
         <div class="wshint" data-sp-note hidden>${t('비워두거나 한글이 들어가면 임시 브랜치로 시작하고, AI가 작업 내용에 맞게 영문 브랜치 이름으로 정리해줘요')}</div>
         ${dirty > 0 && otherBusy.length > 0 ? `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('원래 폴더에서 다른 AI가 작업 중이라 변경 파일은 옮기지 않고 깨끗한 작업 공간으로만 분리해요.')}</span></div>` : ''}
         ${canMoveChanges ? `<label class="ck"><input type="checkbox" data-sp-move checked><span>${t('커밋하지 않은 변경 {n}개도 새 작업 공간으로 옮기기', { n: dirty })}</span></label>` : ''}
-        ${info.settings?.length ? `<label class="ck"><input type="checkbox" data-sp-copy checked><span>${t('설정 파일도 복사')} <code>${esc(info.settings.slice(0, 3).join(', '))}${info.settings.length > 3 ? ' …' : ''}</code></span></label>` : ''}
-        ${info.hasNodeModules ? `<label class="ck"><input type="checkbox" data-sp-deps${linkDeps ? ' checked' : ''}><span>${t('의존성(node_modules) 연결')} <span class="muted small">${t('설치 없이 바로 실행·테스트')}</span></span></label>` : ''}
         <div class="wshint">${t('이 대화의 작업 폴더를 새 작업 공간으로 옮기고, 다음 메시지부터 새 폴더·브랜치에서 이어서 작업해요.')}</div>`;
 
       const preEl = $('[data-sp-pre]', box);
@@ -1889,8 +1884,6 @@ function splitWorkspaceSheet(s, onSplit) {
       preEl.onchange = () => { prefix = preEl.value; draw(); };
       nameEl.oninput = () => { name = nameEl.value; draw(); };
       if ($('[data-sp-move]', box)) $('[data-sp-move]', box).onchange = (e) => { moveChanges = e.target.checked; };
-      if ($('[data-sp-copy]', box)) $('[data-sp-copy]', box).onchange = (e) => { copySettings = e.target.checked; };
-      if ($('[data-sp-deps]', box)) $('[data-sp-deps]', box).onchange = (e) => { linkDeps = e.target.checked; setWsLinkDepsPref(info.project, linkDeps); };
       okBtn.disabled = false;
 
       okBtn.onclick = async () => {
@@ -1898,7 +1891,7 @@ function splitWorkspaceSheet(s, onSplit) {
         okBtn.textContent = t('분리하는 중…');
         try {
           const r = await api(`/api/sessions/${s.tool}/${encodeURIComponent(s.id)}/split-workspace`, {
-            body: { name: name.trim(), prefix, base: 'current', copySettings, linkNodeModules: linkDeps, moveChanges },
+            body: { name: name.trim(), prefix, base: 'current', moveChanges },
           });
           const moved = Number(r.movedFilesCount || 0);
           const kept = Number(r.keptInOriginalCount || 0);
@@ -4225,11 +4218,11 @@ function mountNewChatPane(root, opts = {}) {
   };
   // Separate work area (#137): offered only for a git project. "This folder" stays the default; when another AI
   // is already working in this folder, a new work area is recommended instead.
-  const area = { mode: 'here', name: '', prefix: 'feat', base: 'default', copy: true, linkDeps: false, linkDepsTouched: false, baseTouched: false, info: null, for: null, seq: 0, creating: false, sending: false, loading: null };
+  const area = { mode: 'here', name: '', prefix: 'feat', base: 'default', baseTouched: false, info: null, for: null, seq: 0, creating: false, sending: false, loading: null };
   // The choice is part of the draft: after a reload the message comes back, and so must "new work area" (#137 review).
   const areaKey = `${draftKey}:area`;
   const saveArea = () => {
-    try { sessionStorage.setItem(areaKey, JSON.stringify({ cwd, mode: area.mode, name: area.name, prefix: area.prefix, base: area.base, copy: area.copy, linkDeps: area.linkDeps, linkDepsTouched: area.linkDepsTouched, baseTouched: area.baseTouched })); } catch { /* storage full / private mode */ }
+    try { sessionStorage.setItem(areaKey, JSON.stringify({ cwd, mode: area.mode, name: area.name, prefix: area.prefix, base: area.base, baseTouched: area.baseTouched })); } catch { /* storage full / private mode */ }
   };
   const savedArea = () => { try { return JSON.parse(sessionStorage.getItem(areaKey) || 'null'); } catch { return null; } };
   const setCreating = (on) => {
@@ -4243,9 +4236,9 @@ function mountNewChatPane(root, opts = {}) {
   const loadArea = () => {
     if (area.for === cwd) { renderArea(); return area.loading; }
     const my = ++area.seq;
-    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'feat'; area.copy = true; area.linkDeps = false; area.linkDepsTouched = false; area.baseTouched = false;
+    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'feat'; area.baseTouched = false;
     const saved = savedArea();
-    if (saved && saved.cwd === cwd) Object.assign(area, { mode: saved.mode === 'new' ? 'new' : 'here', name: String(saved.name || ''), prefix: saved.prefix !== undefined ? String(saved.prefix) : 'feat', base: saved.base === 'current' ? 'current' : 'default', copy: saved.copy !== false, linkDeps: Boolean(saved.linkDeps), linkDepsTouched: Boolean(saved.linkDepsTouched), baseTouched: Boolean(saved.baseTouched) });
+    if (saved && saved.cwd === cwd) Object.assign(area, { mode: saved.mode === 'new' ? 'new' : 'here', name: String(saved.name || ''), prefix: saved.prefix !== undefined ? String(saved.prefix) : 'feat', base: saved.base === 'current' ? 'current' : 'default', baseTouched: Boolean(saved.baseTouched) });
     renderArea();
     area.loading = (async () => {
       let info = null;
@@ -4253,7 +4246,6 @@ function mountNewChatPane(root, opts = {}) {
       if (destroyed || my !== area.seq) return;
       area.info = info;
       if (!info?.git || !info.eligible) area.mode = 'here';
-      if (info?.git && info.eligible && info.hasNodeModules && !area.linkDepsTouched) area.linkDeps = wsLinkDepsPref(info.project);
       // the picked sub-folder only exists on the current branch: start there unless the user chose otherwise
       const sub = info?.subdir;
       if (sub && !sub.inBase && sub.inCurrent && !area.baseTouched) area.base = 'current';
@@ -4319,8 +4311,6 @@ function mountNewChatPane(root, opts = {}) {
         <div class="wsline"><span class="wsbr">${glyph('branch', 'inl')}<code data-ref="nwsslug"></code></span>${baseCtl}</div>
         ${subHint}
         <div class="wshint" data-ref="nwslugnote" hidden>${t('비워두거나 한글이 들어가면 임시 브랜치로 시작하고, AI가 작업 내용에 맞게 영문 브랜치 이름으로 정리해줘요')}</div>
-        ${info.settings?.length ? `<label class="ck"><input type="checkbox" data-ref="nwscopy"${area.copy ? ' checked' : ''}><span>${t('설정 파일도 복사')} <code>${esc(info.settings.slice(0, 3).join(', '))}${info.settings.length > 3 ? ' …' : ''}</code></span></label>` : ''}
-        ${info.hasNodeModules ? `<label class="ck"><input type="checkbox" data-ref="nwsdeps"${area.linkDeps ? ' checked' : ''}><span>${t('의존성(node_modules) 연결')} <span class="muted small">${t('설치 없이 바로 실행·테스트')}</span></span></label>` : ''}
         <div class="wshint">${area.base === 'current' ? t('커밋하지 않은 변경은 새 작업 공간으로 옮겨지지 않아요.') + ' ' : ''}${t('원래 폴더는 그대로 두고, 새 폴더와 새 브랜치에서 따로 작업해요. 다른 AI와 파일이 섞이지 않아요.')}</div>
       </div>` : ''}<div class="wsbusy" data-ref="nwsbusy" hidden><i class="spin"></i><span>${t('새 작업 공간을 만드는 중…')}</span></div>`;
     const drawSlug = () => {
@@ -4359,10 +4349,6 @@ function mountNewChatPane(root, opts = {}) {
     }
     const baseEl = $('[data-ref="nwsbase"]', box);
     if (baseEl) baseEl.onchange = () => { area.base = baseEl.value; area.baseTouched = true; saveArea(); renderArea(); };
-    const copyEl = $('[data-ref="nwscopy"]', box);
-    if (copyEl) copyEl.onchange = () => { area.copy = copyEl.checked; saveArea(); };
-    const depsEl = $('[data-ref="nwsdeps"]', box);
-    if (depsEl) depsEl.onchange = () => { area.linkDeps = depsEl.checked; area.linkDepsTouched = true; setWsLinkDepsPref(area.info?.project, area.linkDeps); saveArea(); };
     if (area.creating) setCreating(true);
   };
   const send = async (text, prefs, imgs) => {
@@ -4378,7 +4364,7 @@ function mountNewChatPane(root, opts = {}) {
     let body = { tool, cwd, prompt: text, model: prefs.model, effort: prefs.effort, perm: prefs.perm, images: imgPayload(imgs) };
     const making = area.mode === 'new' && area.info?.eligible && area.for === cwd;
     if (making) {
-      body.workspace = { name: area.name.trim(), prefix: area.prefix, base: area.base, copySettings: area.copy, linkNodeModules: Boolean(area.linkDeps) };
+      body.workspace = { name: area.name.trim(), prefix: area.prefix, base: area.base };
       setCreating(true);
     }
     let r;
