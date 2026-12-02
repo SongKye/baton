@@ -275,7 +275,7 @@ export function createDesktopWorkspace(deps) {
     if (chosen?.kind === 'pick-folder') {
       // Ask for the folder first; cancelling leaves the current screen as it was
       const projects = await api('/api/projects').then((d) => d.items || []).catch(() => []);
-      const suggestions = projects.filter((p) => !p.archived).map((p) => ({ value: p.path, label: p.name, desc: p.path }));
+      const suggestions = projects.filter((p) => !p.archived && !p.missing).map((p) => ({ value: p.path, label: p.name, desc: p.path }));
       const cwd = await folderPicker(G.state?.settings?.defaultCwd || G.state?.defaultCwd || '~', { suggestions, allowNew: false });
       chosen = cwd ? { kind: 'new', cwd } : null;
     }
@@ -645,14 +645,14 @@ export function createDesktopWorkspace(deps) {
         if (out.filter((x) => x.kind === 'session').length >= (needle ? 14 : 6)) break;
       }
       for (const p of cmdkCache.projects) {
-        if (!needle && p.archived) continue;
+        if (!needle && (p.archived || p.missing)) continue;
         if (!match(`${p.name} ${p.path || ''}`)) continue;
         out.push({
           group: t('프로젝트'),
           kind: 'project',
           icon: glyph('folder'),
           title: p.name,
-          sub: p.path || '',
+          sub: `${p.path || ''}${p.missing ? ` · ${t('폴더 없음')}` : ''}`,
           run: () => { location.hash = `#/p/${encodeURIComponent(p.id)}`; },
         });
         if (out.filter((x) => x.kind === 'project').length >= (needle ? 10 : 5)) break;

@@ -272,7 +272,18 @@ main.view { flex: 1; padding: 4px 16px calc(var(--tabbar-h) + var(--safe-b) + 84
 .prow .meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); flex-wrap: wrap; }
 .idle { font-weight: 700; font-size: 12px; }
 .idle.fresh { color: var(--ok); } .idle.warm { color: var(--warn); } .idle.cold { color: var(--danger); }
-.status-chip { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: var(--surface-2); color: var(--text-2); }
+.status-chip { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: var(--surface-2); color: var(--text-2); flex: none; }
+.status-chip.missing { color: var(--text-3); }
+.prow.is-missing { opacity: .76; }
+.missing-projects { margin-top: 16px; }
+.missing-projects-h { list-style: none; display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-radius: 12px; border: 1px dashed var(--border); background: var(--surface); color: var(--text-2); cursor: pointer; user-select: none; }
+.missing-projects-h::-webkit-details-marker { display: none; }
+.missing-projects-t { font-size: 13.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.missing-projects-t .n { font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--text-3); }
+.missing-projects-sub { font-size: 12px; color: var(--text-3); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.missing-projects-chev { font-size: 18px; line-height: 1; color: var(--text-3); transition: transform .15s ease; flex: none; }
+.missing-projects[open] .missing-projects-chev { transform: rotate(90deg); }
+.missing-projects-list { margin-top: 10px; }
 .tooldots { display: inline-flex; gap: 3px; }
 .tooldots i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
 .tooldots i.claude { background: var(--claude); } .tooldots i.codex { background: var(--codex); } .tooldots i.agy { background: var(--agy); }

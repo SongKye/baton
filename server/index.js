@@ -79,7 +79,12 @@ function sessionView(s) {
     pinned: s.pinned, hidden: s.hidden, terminal: s.terminal, running: s.running, live: s.live, unseen: s.unseen, agentName: s.agentName, notify: s.notify || 0,
     attention: s.attention || null,
     workspace: workspaceView(s.cwd), // separate work area (#137): its branch, and whether its folder is gone
+    folderMissing: folderMissing(s), // list rows need it too, so their menus don't offer schedule/handoff for a deleted folder
   };
+}
+/** Neither the session's folder nor its project folder exists any more: the chat is read-only. */
+function folderMissing(s) {
+  return Boolean((s.cwd || s.project) && !(s.cwd && fs.existsSync(s.cwd)) && !(s.project && fs.existsSync(s.project)));
 }
 function matches(s, q, projectNames) {
   if (!q) return true;
@@ -174,7 +179,7 @@ route('GET', '/api/home', async () => {
   const bg = sessions.filter((s) => !s.live && unattended(s));
   const dayStart = new Date().setHours(0, 0, 0, 0);
   const pinned = sessions.filter((s) => s.pinned).slice(0, 10);
-  const visibleProjects = projects.filter((p) => !p.archived);
+  const visibleProjects = projects.filter((p) => !p.archived && !p.missing);
   const activeProjects = [...visibleProjects].sort((a, b) => b.lastActivity - a.lastActivity).slice(0, 6);
   const week = sessions.filter((s) => !unattended(s) && Date.now() - s.updated < 7 * DAY);
   return {
@@ -344,6 +349,7 @@ route('POST', '/api/run', async (req) => {
     if (!s) return [404, { error: tr('세션을 찾을 수 없어요') }];
     // A session in a removed work area must not continue in the original project folder.
     try { cwd = sessionFolder(s, HOME); } catch (e) { return [409, { error: e.message, code: e.code }]; }
+    if (!cwd || !fs.existsSync(cwd)) return [400, { error: tr('폴더가 없어요: {p}', { p: shortHome(cwd || s.cwd || s.project || '') }), code: 'NO_DIR' }];
     title = store.sessionTitle(s.key, s.title);
   } else {
     cwd = resolveCwd(b.cwd || defaultCwd());
@@ -556,11 +562,11 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
     return out;
   };
   const [git, services, servers, workAreas, repoSync] = await Promise.all([
-    gitInfo(id, { fresh }),
-    projectServices(id).catch(() => []),
+    p.missing ? null : gitInfo(id, { fresh }),
+    p.missing ? [] : projectServices(id).catch(() => []),
     listServers({ project: id }).catch(() => []),
-    loadAreas(),
-    inspectRepoSync(id, { fetch: fresh }).catch(() => null),
+    p.missing ? [] : loadAreas(),
+    p.missing ? null : inspectRepoSync(id, { fetch: fresh }).catch(() => null),
   ]);
   return { project: p, sessions, git, services, servers, workspaces: activeAreas.length, workAreas, repoSync };
 });
@@ -738,6 +744,7 @@ route('GET', '/api/dirs', async (req, url) => {
   const containers = [...new Set(areas.map((w) => path.dirname(w.path)))];
   let projCount = 0;
   for (const p of projects.sort((a, b) => b.lastActivity - a.lastActivity)) {
+    if (p.missing) continue;
     const own = workspacesOf(p.id).filter((w) => !isGone(w));
     const hit = (w) => !q || w.path.toLowerCase().includes(q) || w.branch.toLowerCase().includes(q) || String(w.name || '').toLowerCase().includes(q);
     if (q && !p.id.toLowerCase().includes(q) && !p.name.toLowerCase().includes(q) && !own.some(hit)) continue;
@@ -762,6 +769,8 @@ route('GET', '/api/dirs', async (req, url) => {
         const full = path.join(dir, e.name);
         const realFull = realDir(full);
         if (containers.some((c) => sameDir(realFull, c)) || areas.some((w) => isInside(realFull, w.path))) continue;
+        // Skip orphaned `<repo>-worktrees` containers even when their DB rows are gone.
+        if (e.name.endsWith('-worktrees') && e.name.length > '-worktrees'.length && fs.existsSync(path.join(dir, e.name.slice(0, -'-worktrees'.length)))) continue;
         if (!seen.has(realFull) && (!q || full.toLowerCase().includes(q))) { seen.add(realFull); out.push({ path: shortHome(full), name: e.name, known: false }); }
         await walk(full, depth + 1);
       }
