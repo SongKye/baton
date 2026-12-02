@@ -1870,7 +1870,7 @@ function splitWorkspaceSheet(s, onSplit) {
         <div class="wshint" data-sp-note hidden>${t('비워두거나 한글이 들어가면 임시 브랜치로 시작하고, AI가 작업 내용에 맞게 영문 브랜치 이름으로 정리해줘요')}</div>
         ${dirty > 0 && otherBusy.length > 0 ? `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('원래 폴더에서 다른 AI가 작업 중이라 변경 파일은 옮기지 않고 깨끗한 작업 공간으로만 분리해요.')}</span></div>` : ''}
         ${canMoveChanges ? `<label class="ck"><input type="checkbox" data-sp-move checked><span>${t('커밋하지 않은 변경 {n}개도 새 작업 공간으로 옮기기', { n: dirty })}</span></label>` : ''}
-        <div class="wshint">${t('이 대화의 작업 폴더를 새 작업 공간으로 옮기고, 다음 메시지부터 새 폴더·브랜치에서 이어서 작업해요.')}</div>`;
+        <div class="wshint">${t('이 대화의 작업 폴더를 새 작업 공간으로 옮기고, 다음 메시지부터 새 폴더·브랜치에서 이어서 작업해요.')}${info.settings?.length ? ' ' + esc(t('설정 파일({files})은 자동으로 복사돼요.', { files: `${info.settings.slice(0, 3).join(', ')}${info.settings.length > 3 ? ' …' : ''}` })) : ''}</div>`;
 
       const preEl = $('[data-sp-pre]', box);
       const nameEl = $('[data-sp-name]', box);
@@ -4311,7 +4311,7 @@ function mountNewChatPane(root, opts = {}) {
         <div class="wsline"><span class="wsbr">${glyph('branch', 'inl')}<code data-ref="nwsslug"></code></span>${baseCtl}</div>
         ${subHint}
         <div class="wshint" data-ref="nwslugnote" hidden>${t('비워두거나 한글이 들어가면 임시 브랜치로 시작하고, AI가 작업 내용에 맞게 영문 브랜치 이름으로 정리해줘요')}</div>
-        <div class="wshint">${area.base === 'current' ? t('커밋하지 않은 변경은 새 작업 공간으로 옮겨지지 않아요.') + ' ' : ''}${t('원래 폴더는 그대로 두고, 새 폴더와 새 브랜치에서 따로 작업해요. 다른 AI와 파일이 섞이지 않아요.')}</div>
+        <div class="wshint">${area.base === 'current' ? t('커밋하지 않은 변경은 새 작업 공간으로 옮겨지지 않아요.') + ' ' : ''}${t('원래 폴더는 그대로 두고, 새 폴더와 새 브랜치에서 따로 작업해요. 다른 AI와 파일이 섞이지 않아요.')}${info.settings?.length ? ' ' + esc(t('설정 파일({files})은 자동으로 복사돼요.', { files: `${info.settings.slice(0, 3).join(', ')}${info.settings.length > 3 ? ' …' : ''}` })) : ''}</div>
       </div>` : ''}<div class="wsbusy" data-ref="nwsbusy" hidden><i class="spin"></i><span>${t('새 작업 공간을 만드는 중…')}</span></div>`;
     const drawSlug = () => {
       const el = $('[data-ref="nwsslug"]', box);

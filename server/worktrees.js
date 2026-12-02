@@ -1243,7 +1243,7 @@ export async function removeWorkspace(areaPath, {
       if (lastSha !== check.headSha || (lastHead?.branch || w.branch) !== check.branch || Boolean(lastHead?.detached) !== check.detached) {
         throw stateChanged(await inspectWorkspaceForRemoval(w.path, { liveSessions, activeRuns: latestRuns, runningServers: remainingServers }));
       }
-      // Unlink an opt-in `node_modules` symlink/junction before `git worktree remove` so Windows never refuses
+      // Unlink any existing or manually created `node_modules` symlink/junction before `git worktree remove` so Windows never refuses
       // or touches the original project's `node_modules`. Restore the link if Git refuses removal (e.g. locked).
       const nmPath = path.join(w.path, 'node_modules');
       let nmTarget = null;

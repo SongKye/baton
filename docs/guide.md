@@ -190,7 +190,7 @@ Browse subfolders when starting a session or moving its working folder, and sear
 
 - **Start point:** the repository's default branch, freshly fetched when it has a remote, or the current working branch. Uncommitted changes don't move over.
 - **Branch:** the new branch doesn't track the remote `main`. Choose a standard prefix (`feat/`, `fix/`, `chore/`, or none), or type one directly like `fix/login-bug`. If you leave the name blank or use non-ASCII text, it starts on a temporary branch and the AI renames it to match the task before pushing.
-- **Settings files:** git-ignored `.env` files aren't in the new folder. With **Copy settings files too** on, Baton copies them, except files git wouldn't ignore in the new folder (they could be committed). List other files in a `.worktreeinclude` file (one path per line). `node_modules` is never copied; the AI asks before installing.
+- **Settings files:** git-ignored `.env` files are copied automatically, except files git wouldn't ignore in the new folder (they could be committed). List other files in a `.worktreeinclude` file (one path per line). `node_modules` is never copied; the AI asks before installing.
 - **One place:** a work area's sessions, shared memory and dev servers appear under the original project, labelled with the branch. In the project's **Git tab**, switch between the original folder and each work area to inspect files, diffs and commits or ask the AI.
 - **Removing:** once a PR is merged, use the **Remove** button in the project's Git tab to clean up the folder and local branch safely (Baton checks PR merge state, uncommitted changes and unique `.env` files first). Past chats stay readable under the original project and are never continued in the original folder.
 
