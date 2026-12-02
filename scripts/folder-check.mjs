@@ -17,6 +17,7 @@ const countedFsp = {
 const realDir = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 const sameDir = (a, b) => Boolean(a && b) && realDir(a) === realDir(b);
 const isInside = (p, base) => { const rel = path.relative(base, p); return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel)); };
+let mockProjects = [];
 const routes = new Map();
 const ctx = vm.createContext({
   fs, fsp: countedFsp, path, IS_WIN: false, HOME: home, tr: (x) => x,
@@ -24,16 +25,18 @@ const ctx = vm.createContext({
   store: { getSettings: () => settings, updateSettings: (p) => (settings = { ...settings, ...p }) },
   body: async (r) => r,
   route: (m, p, f) => routes.set(m + ' ' + p, f),
-  projectsList: async () => [],
+  projectsList: async () => mockProjects,
   allWorkspaces: () => [],
   workspacesOf: () => [],
   isGone: () => false,
   realDir, sameDir, isInside,
 });
 vm.runInContext(source.slice(source.indexOf('function resolveCwd('), source.indexOf('const VERSION =')), ctx);
+vm.runInContext(source.slice(source.indexOf("route('GET', '/api/projects',"), source.indexOf("\n});", source.indexOf("route('GET', '/api/projects',")) + 4), ctx);
 vm.runInContext(source.slice(source.indexOf("route('GET', '/api/dirs/browse'"), source.indexOf("\n});", source.indexOf("route('GET', '/api/dirs/browse'")) + 4), ctx);
 vm.runInContext(source.slice(source.indexOf("route('GET', '/api/dirs',"), source.indexOf("\n});", source.indexOf("route('GET', '/api/dirs',")) + 4), ctx);
 vm.runInContext(source.slice(source.indexOf("route('POST', '/api/settings'"), source.indexOf("\n});", source.indexOf("route('POST', '/api/settings'")) + 4), ctx);
+const listProjects = () => routes.get('GET /api/projects')({}, new URL('http://test/api/projects'));
 const browse = (p) => routes.get('GET /api/dirs/browse')({}, new URL('http://test/?path=' + encodeURIComponent(p)));
 const dirs = (q = '') => routes.get('GET /api/dirs')({}, new URL('http://test/?q=' + encodeURIComponent(q)));
 try {
@@ -116,6 +119,32 @@ try {
   assert(dBoth.items.some((x) => x.path === '~/workspace/ws-link'), 'home-internal symlink inside workspace should be discoverable');
   assert(!dBoth.items.some((x) => x.path === '~/workspace/ws-outside'), 'outside symlink inside workspace must be excluded');
 
+  // /api/projects workspace scoping & /api/dirs project ranking (pinned > inWorkspace > outside, archived excluded)
+  await fsp.mkdir(path.join(home, 'Desktop', 'temp'), { recursive: true });
+  await fsp.mkdir(path.join(home, 'Desktop', 'pinned-app'), { recursive: true });
+  await fsp.mkdir(path.join(home, 'Desktop', 'hidden-junk'), { recursive: true });
+  await fsp.mkdir(path.join(home, 'workspace', 'baton'), { recursive: true });
+  mockProjects = [
+    { id: path.join(home, 'Desktop', 'temp'), name: 'temp', lastActivity: 500, pinned: false, archived: false, missing: false },
+    { id: path.join(home, 'workspace', 'baton'), name: 'baton', lastActivity: 300, pinned: false, archived: false, missing: false },
+    { id: path.join(home, 'Desktop', 'pinned-app'), name: 'pinned-app', lastActivity: 100, pinned: true, archived: false, missing: false },
+    { id: path.join(home, 'Desktop', 'hidden-junk'), name: 'hidden-junk', lastActivity: 900, pinned: false, archived: true, missing: false },
+  ];
+  settings = { defaultCwd: '~/workspace', workspaceRoots: ['~/workspace'] };
+  const prScoped = await listProjects();
+  assert.equal(prScoped.scopedToDefault, true);
+  assert.equal(prScoped.defaultCwd, '~/workspace');
+  assert.equal(prScoped.items.find((x) => x.name === 'baton').inWorkspace, true);
+  assert.equal(prScoped.items.find((x) => x.name === 'temp').inWorkspace, false);
+  const dRanked = await dirs();
+  const knownPaths = dRanked.items.filter((x) => x.known).map((x) => x.path);
+  assert.deepEqual([...knownPaths], ['~/Desktop/pinned-app', '~/workspace/baton', '~/Desktop/temp'], 'archived projects excluded; pinned > workspace > outside');
+  settings = { defaultCwd: '~', workspaceRoots: [] };
+  const prHome = await listProjects();
+  assert.equal(prHome.scopedToDefault, false);
+  assert(prHome.items.every((x) => x.inWorkspace === true), 'when defaultCwd is ~, all projects are in scope');
+  mockProjects = [];
+
   // Verify folderPicker renders direct browse items before /api/dirs finishes and reuses in-flight requests
   const appSrc = fs.readFileSync('public/app.js', 'utf8');
   const fpSrc = appSrc.slice(appSrc.indexOf('function folderPicker('), appSrc.indexOf('\nfunction promptSheet('));
@@ -159,9 +188,11 @@ try {
   fakeHidden.onchange();
   assert(renderedHtml.includes('.dot'), 'hidden toggle should immediately re-render direct children');
   assert.equal(dirsCalls, 1, 'in-flight /api/dirs request should not be duplicated on hidden toggle');
-  resolveSlowDirs({ items: [{ path: '~/workspace/extra', name: 'extra', known: false }] });
+  resolveSlowDirs({ items: [{ path: '~', name: '홈 (~)', known: true }, { path: '~/workspace/extra', name: 'extra', known: false, pinned: true }] });
   await new Promise((r) => setImmediate(r));
   assert(renderedHtml.includes('z-demo') && renderedHtml.includes('.dot') && renderedHtml.includes('extra'), 'folderPicker should append /api/dirs suggestions once resolved');
+  assert(renderedHtml.includes('folder-sec'), 'folderPicker should separate direct children from suggestions');
+  assert(!renderedHtml.includes('홈 (~)'), 'folderPicker should not duplicate current.path in suggestions');
 
   console.log('PASS: directory navigation, /api/dirs BFS/caps/symlinks, folderPicker immediate render, Unicode/spaces, hidden directories, file exclusion, missing paths, home boundary/symlink restrictions, automatic defaults, and settings validation');
 } finally { await fsp.rm(home,{recursive:true,force:true}); }

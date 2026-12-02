@@ -328,10 +328,12 @@ function searchPick(title, { placeholder = '', load, current } = {}) {
   });
 }
 function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
+  const defaultDir = G.state?.settings?.defaultCwd || G.state?.defaultCwd || '~';
+  const hasDedicatedDefault = Boolean(defaultDir && defaultDir !== '~');
   return sheet({
     title: t('작업 폴더 선택'),
     body: `<p class="small muted">${t('Baton이 실행 중인 컴퓨터의 폴더예요')}</p>
-      <div class="folder-tools"><button class="btn sm" data-home>${t('홈 폴더')}</button><button class="btn sm" data-up>${t('상위 폴더')}</button><button class="btn sm" data-path>${t('경로 입력')}</button></div>
+      <div class="folder-tools">${hasDedicatedDefault ? `<button class="btn sm" data-default>${t('기본 폴더')}</button>` : ''}<button class="btn sm" data-home>${t('홈 폴더')}</button><button class="btn sm" data-up>${t('상위 폴더')}</button><button class="btn sm" data-path>${t('경로 입력')}</button></div>
       <p class="folder-path" data-current></p>
       <input type="text" data-search placeholder="${t('폴더·프로젝트 이름 검색')}" aria-label="${t('폴더·프로젝트 이름 검색')}">
       <label class="small"><input type="checkbox" data-hidden> ${t('숨김 폴더 표시')}</label>
@@ -346,7 +348,7 @@ function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
         if (hit) return hit;
         const p = api('/api/dirs?q=' + encodeURIComponent(q))
           .then((r) => {
-            const items = (r.items || []).map((x) => ({ value: x.path, label: x.name, desc: x.path, workspace: x.workspace || null }));
+            const items = (r.items || []).map((x) => ({ value: x.path, label: x.name, desc: x.path, workspace: x.workspace || null, pinned: Boolean(x.pinned) }));
             remoteCache.set(q, { done: true, items });
             return items;
           })
@@ -366,9 +368,22 @@ function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
         for (const x of extra) {
           if (!known.some((k) => k.value === x.value)) known.push(x);
         }
-        const rows = [...folders.map((x) => ({ value: x.path, label: x.name, desc: x.path })), ...known.filter((x) => !folders.some((f) => f.path === x.value))];
-        list.innerHTML = rows.map((x, i) => `<button class="opt-row" data-folder="${i}"><span class="oi">${glyph(x.workspace ? 'branch' : 'folder')}</span><div class="l"><b>${esc(x.label)}</b><span>${esc(x.desc || x.value)}</span></div><span>›</span></button>`).join('')
-          || `<p class="small muted">${loading ? t('불러오는 중…') : t('일치하는 폴더가 없어요')}</p>`;
+        const pinnedPaths = new Set(known.filter((x) => x.pinned).map((x) => x.value));
+        const directRows = folders.map((x) => ({ value: x.path, label: x.name, desc: x.path, pinned: pinnedPaths.has(x.path) }));
+        const extraRows = known.filter((x) => x.value !== current.path && !folders.some((f) => f.path === x.value));
+        const rows = [...directRows, ...extraRows];
+        const rowHtml = (x, i) => `<button class="opt-row" data-folder="${i}"><span class="oi">${glyph(x.workspace ? 'branch' : 'folder')}</span><div class="l"><b>${x.pinned ? '📌 ' : ''}${esc(x.label)}</b><span>${esc(x.desc || x.value)}</span></div><span>›</span></button>`;
+        if (!rows.length) {
+          list.innerHTML = `<p class="small muted">${loading ? t('불러오는 중…') : t('일치하는 폴더가 없어요')}</p>`;
+        } else {
+          const parts = [];
+          if (directRows.length) parts.push(directRows.map((x, i) => rowHtml(x, i)).join(''));
+          if (extraRows.length) {
+            const secTitle = directRows.length ? t('다른 위치의 최근·추천 폴더') : t('최근·추천 폴더');
+            parts.push(`<div class="folder-sec">${secTitle}</div>` + extraRows.map((x, i) => rowHtml(x, directRows.length + i)).join(''));
+          }
+          list.innerHTML = parts.join('');
+        }
         $$('[data-folder]', el).forEach((b) => b.onclick = () => open(rows[+b.dataset.folder].value));
       };
       const draw = async () => {
@@ -408,6 +423,8 @@ function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
       };
       search.oninput = () => { ++serial; clearTimeout(timer); timer = setTimeout(draw, 180); };
       $('[data-hidden]', el).onchange = draw;
+      const defBtn = $('[data-default]', el);
+      if (defBtn) defBtn.onclick = () => open(defaultDir);
       $('[data-home]', el).onclick = () => open('~');
       $('[data-up]', el).onclick = () => current?.parent && open(current.parent);
       $('[data-cancel]', el).onclick = () => close();
@@ -1058,6 +1075,13 @@ function onRowMore(e) {
       return;
     }
   }
+  const pb = e.target.closest?.('.prow-more');
+  if (pb) {
+    if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault(); e.stopPropagation();
+    projectCardMenu(pb.dataset.pmore);
+    return;
+  }
   const b = e.target.closest?.('.srow-more'); if (!b) return;
   if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
   e.preventDefault(); e.stopPropagation();
@@ -1096,13 +1120,33 @@ async function hideMany(keys, hidden = true) {
   return true;
 }
 function toolDots(tools) { return `<span class="tooldots">${Object.keys(tools || {}).map((k) => `<i class="${k}"></i>`).join('')}</span>`; }
+const projectCardCache = new Map();
 function projectRow(p) {
+  projectCardCache.set(p.id, p);
   const line = p.lastSession?.title || '';
   return `<a class="card prow${p.missing ? ' is-missing' : ''}" href="#/p/${encodeURIComponent(p.id)}">
-    <div class="top"><span class="name">${p.pinned ? '📌 ' : ''}${esc(p.name)}</span>${p.missing ? `<span class="status-chip missing">${t('폴더 없음')}</span>` : ''}${p.archived ? `<span class="status-chip archived">${t('보관')}</span>` : ''}${p.live ? '<i class="live-dot"></i>' : ''}<span class="idle ${idleClass(p.idleDays)}">${idleText(p.idleDays)}</span></div>
+    <div class="top"><span class="name">${p.pinned ? '📌 ' : ''}${esc(p.name)}</span>${p.missing ? `<span class="status-chip missing">${t('폴더 없음')}</span>` : ''}${p.archived ? `<span class="status-chip archived">${t('보관')}</span>` : ''}${p.live ? '<i class="live-dot"></i>' : ''}<span class="idle ${idleClass(p.idleDays)}">${idleText(p.idleDays)}</span><span class="prow-more" role="button" tabindex="0" data-pmore="${esc(p.id)}" aria-label="${t('프로젝트 메뉴')}">${ICON.more}</span></div>
     ${line ? `<div class="line">${esc(line)}</div>` : ''}
     <div class="meta">${toolDots(p.tools)}<span>${t('세션 {n}', { n: p.sessions })}${p.autoSessions ? ` · ${t('자동 {n}', { n: p.autoSessions })}` : ''}</span><span class="path">${esc(p.path)}</span></div>
   </a>`;
+}
+async function projectCardMenu(id) {
+  const p = projectCardCache.get(id);
+  if (!p) return;
+  const act = await pick(p.name, [
+    { value: 'pin', icon: glyph('pin'), label: p.pinned ? t('고정 해제') : t('상단 고정') },
+    { value: 'rename', icon: glyph('edit'), label: t('이름 바꾸기') },
+    { value: 'mute', icon: glyph(p.muted ? 'bell' : 'bellOff'), label: p.muted ? t('이 프로젝트 알림 다시 켜기') : t('이 프로젝트 알림 끄기'), desc: p.muted ? t('세션 응답이 끝날 때마다 다시 알려줘요') : t('이 프로젝트의 모든 세션은 끝나도 알리지 않아요 (알림함에는 남아요)') },
+    { value: 'archive', icon: ICON.box, label: p.archived ? t('목록에 다시 보이기') : t('목록에서 숨기기 (보관)'), desc: p.archived ? t('프로젝트 목록과 홈에 다시 표시해요') : t('프로젝트 목록 「보관」에서 언제든 다시 꺼낼 수 있어요') },
+  ]);
+  try {
+    if (act === 'pin') { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { pinned: !p.pinned } }); toast(p.pinned ? t('고정을 해제했어요') : t('상단에 고정했어요')); }
+    else if (act === 'rename') { const n = await promptSheet(t('프로젝트 이름'), p.name); if (n === undefined) return; await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { name: n } }); }
+    else if (act === 'mute') { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { muted: !p.muted } }); toast(p.muted ? t('알림을 다시 켰어요') : t('이 프로젝트 알림을 껐어요')); }
+    else if (act === 'archive') { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { archived: !p.archived } }); toast(p.archived ? t('목록에 다시 보이게 했어요') : t('목록에서 숨겼어요 (프로젝트 목록 「보관」에서 다시 꺼낼 수 있어요)')); }
+    else return;
+    render();
+  } catch (e) { toast(e.message, true); }
 }
 
 // ---------------------------------------------------------------- HOME
@@ -1347,11 +1391,15 @@ async function viewProjects(_, params) {
   v.innerHTML = '<div class="skeleton" style="height:300px;margin-top:10px"></div>';
   const d = await api('/api/projects');
   let query = '';
+  const scoped = Boolean(d.scopedToDefault);
   const active = d.items.filter((p) => !p.archived && !p.missing);
+  const primary = scoped ? active.filter((p) => p.inWorkspace !== false || p.pinned || p.live) : active;
+  const other = scoped ? active.filter((p) => p.inWorkspace === false && !p.pinned && !p.live) : [];
   const missing = d.items.filter((p) => !p.archived && p.missing);
   const archived = d.items.filter((p) => p.archived);
   let showArchived = params.get('f') === 'archived' && archived.length > 0;
-  let missingOpen = active.length === 0 && missing.length > 0;
+  let otherOpen = primary.length === 0 && other.length > 0;
+  let missingOpen = primary.length === 0 && other.length === 0 && missing.length > 0;
   const draw = () => {
     if (showArchived && !archived.length) showArchived = false;
     const filterHtml = archived.length ? `<div class="chips" style="margin-bottom:12px">
@@ -1364,23 +1412,42 @@ async function viewProjects(_, params) {
     };
     const renderBody = () => {
       const listEl = $('[data-project-list]', v);
+      const otherEl = $('[data-other-projects]', v);
       const missEl = $('[data-missing-projects]', v);
       if (showArchived) {
         listEl.innerHTML = archived.filter(matches).map(projectRow).join('') || `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
+        otherEl.innerHTML = '';
         missEl.innerHTML = '';
         return;
       }
       const needle = query.trim();
-      const hitActive = active.filter(matches);
+      const hitPrimary = primary.filter(matches);
+      const hitOther = other.filter(matches);
       const hitMissing = missing.filter(matches);
-      if (!hitActive.length && !hitMissing.length) {
+      if (!hitPrimary.length && !hitOther.length && !hitMissing.length) {
         listEl.innerHTML = (!needle && !archived.length)
           ? `<div class="empty"><b>${t('아직 프로젝트가 없어요')}</b>${t('폴더를 골라 대화를 시작하면 여기 자동으로 정리돼요')}<div class="pact center" style="margin-top:12px"><a class="btn primary sm" href="#/new">${t('첫 대화 시작하기')}</a></div></div>`
           : `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
+        otherEl.innerHTML = '';
         missEl.innerHTML = '';
         return;
       }
-      listEl.innerHTML = hitActive.map(projectRow).join('');
+      listEl.innerHTML = hitPrimary.map(projectRow).join('');
+      if (hitOther.length) {
+        const open = Boolean(needle) || otherOpen || hitPrimary.length === 0;
+        otherEl.innerHTML = `<details class="missing-projects other-projects"${open ? ' open' : ''}>
+          <summary class="missing-projects-h">
+            <span class="missing-projects-t">${t('다른 폴더')} <span class="n">${hitOther.length}</span></span>
+            <span class="missing-projects-sub">${t('{dir} 밖의 폴더', { dir: esc(d.defaultCwd || '~/workspace') })}</span>
+            <span class="missing-projects-chev" aria-hidden="true">›</span>
+          </summary>
+          <div class="list missing-projects-list other-projects-list">${hitOther.map(projectRow).join('')}</div>
+        </details>`;
+        const det = $('details.other-projects', otherEl);
+        if (det) det.ontoggle = () => { if (!query.trim()) otherOpen = det.open; };
+      } else {
+        otherEl.innerHTML = '';
+      }
       if (!hitMissing.length) {
         missEl.innerHTML = '';
         return;
@@ -1400,10 +1467,15 @@ async function viewProjects(_, params) {
     v.innerHTML = `${filterHtml}
       <input class="project-search" type="search" placeholder="${t('프로젝트 이름·경로 검색')}" aria-label="${t('프로젝트 이름·경로 검색')}" value="${esc(query)}">
       <div class="list" data-project-list></div>
+      <div data-other-projects></div>
       <div data-missing-projects></div>`;
     renderBody();
     $('.project-search', v).oninput = (e) => { query = e.target.value; renderBody(); };
-    $$('[data-f]', v).forEach((b) => (b.onclick = () => { showArchived = b.dataset.f === 'archived'; draw(); }));
+    $$('[data-f]', v).forEach((b) => (b.onclick = () => {
+      showArchived = b.dataset.f === 'archived';
+      history.replaceState(null, '', showArchived ? '#/projects?f=archived' : '#/projects');
+      draw();
+    }));
   };
   draw();
 }

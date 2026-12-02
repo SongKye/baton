@@ -1702,5 +1702,12 @@
  "이 대화의 폴더는 현재 디스크에 없어요. 이전 기록만 볼 수 있어요.": "This chat's folder is no longer on disk. You can still read past messages.",
  "아직 프로젝트가 없어요": "No projects yet",
  "폴더를 골라 대화를 시작하면 여기 자동으로 정리돼요": "Pick a folder and start a chat — your projects appear here automatically",
- "첫 대화 시작하기": "Start your first chat"
+ "첫 대화 시작하기": "Start your first chat",
+ "기본 폴더": "Default folder",
+ "다른 위치의 최근·추천 폴더": "Recent & suggested folders elsewhere",
+ "최근·추천 폴더": "Recent & suggested folders",
+ "프로젝트 메뉴": "Project menu",
+ "상단에 고정했어요": "Pinned to top",
+ "다른 폴더": "Other folders",
+ "{dir} 밖의 폴더": "Folders outside {dir}"
 }

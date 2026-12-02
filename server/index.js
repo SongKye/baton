@@ -106,6 +106,20 @@ function resolveCwd(p) {
 function defaultCwd() {
   return store.getSettings().defaultCwd || (fs.statSync(path.join(HOME, 'workspace'), { throwIfNoEntry: false })?.isDirectory() ? '~/workspace' : '~');
 }
+function isUnderDir(child, parent) {
+  if (!child || !parent) return false;
+  const c = IS_WIN ? child.toLowerCase() : child;
+  const p = IS_WIN ? parent.toLowerCase() : parent;
+  const rel = path.relative(p, c);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+function defaultRootInfo() {
+  const raw = defaultCwd();
+  const homeReal = realDir(HOME);
+  let rootReal = homeReal;
+  try { rootReal = realDir(resolveCwd(raw)); } catch { /* fallback to home */ }
+  return { raw, rootReal, isHome: sameDir(rootReal, homeReal) };
+}
 
 const BOOT = Date.now();
 const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return '?'; } })();
@@ -180,7 +194,7 @@ route('GET', '/api/home', async () => {
   const dayStart = new Date().setHours(0, 0, 0, 0);
   const pinned = sessions.filter((s) => s.pinned).slice(0, 10);
   const visibleProjects = projects.filter((p) => !p.archived && !p.missing);
-  const activeProjects = [...visibleProjects].sort((a, b) => b.lastActivity - a.lastActivity).slice(0, 6);
+  const activeProjects = [...visibleProjects].sort((a, b) => (b.pinned - a.pinned) || (b.lastActivity - a.lastActivity)).slice(0, 6);
   const week = sessions.filter((s) => !unattended(s) && Date.now() - s.updated < 7 * DAY);
   return {
     attention: attention.map(sessionView), attentionSig: attentionSig(attention),
@@ -516,9 +530,13 @@ route('POST', '/api/runs/:id/stop', async (req, url, { id }) => ({ ok: stopRun(i
 route('POST', '/api/runs/:id/answer', async (req, url, { id }) => { const b = await body(req); return answerRun(id, String(b.requestId || ''), b.answers && typeof b.answers === 'object' ? b.answers : null) ? { ok: true } : [409, { error: tr('이미 답했거나 끝난 질문이에요') }]; });
 
 route('GET', '/api/projects', async () => {
-  const projects = await projectsList();
+  const root = defaultRootInfo();
+  const projects = (await projectsList()).map((p) => ({
+    ...p,
+    inWorkspace: root.isHome ? true : isUnderDir(realDir(p.id), root.rootReal),
+  }));
   projects.sort((a, b) => (b.pinned - a.pinned) || (b.lastActivity - a.lastActivity));
-  return { items: projects };
+  return { items: projects, defaultCwd: root.raw, scopedToDefault: !root.isHome };
 });
 
 /** Resolve a project's Git root: the original folder by default, or one of its live Baton work areas (#137 phase 2). */
@@ -742,17 +760,23 @@ route('GET', '/api/dirs', async (req, url) => {
   // holding them) are not scanned as unrelated folders.
   const areas = allWorkspaces();
   const containers = [...new Set(areas.map((w) => path.dirname(w.path)))];
+  const rootInfo = defaultRootInfo();
+  const inDefault = (p) => rootInfo.isHome || isUnderDir(realDir(p.id), rootInfo.rootReal);
+  const rankedProjects = projects
+    .filter((p) => !p.missing && !p.archived)
+    .map((p) => ({ p, inWs: inDefault(p) }))
+    .sort((a, b) => (Number(Boolean(b.p.pinned)) - Number(Boolean(a.p.pinned))) || (Number(b.inWs) - Number(a.inWs)) || ((b.p.lastActivity || 0) - (a.p.lastActivity || 0)));
   let projCount = 0;
-  for (const p of projects.sort((a, b) => b.lastActivity - a.lastActivity)) {
-    if (p.missing) continue;
+  for (const { p, inWs } of rankedProjects) {
+    const shortP = shortHome(p.id);
     const own = workspacesOf(p.id).filter((w) => !isGone(w));
-    const hit = (w) => !q || w.path.toLowerCase().includes(q) || w.branch.toLowerCase().includes(q) || String(w.name || '').toLowerCase().includes(q);
-    if (q && !p.id.toLowerCase().includes(q) && !p.name.toLowerCase().includes(q) && !own.some(hit)) continue;
+    const hit = (w) => !q || shortHome(w.path).toLowerCase().includes(q) || w.branch.toLowerCase().includes(q) || String(w.name || '').toLowerCase().includes(q);
+    if (q && !shortP.toLowerCase().includes(q) && !p.name.toLowerCase().includes(q) && !own.some(hit)) continue;
     seen.add(realDir(p.id));
-    out.push({ path: shortHome(p.id), name: p.name, known: true, lastActivity: p.lastActivity });
+    out.push({ path: shortP, name: p.name, known: true, pinned: Boolean(p.pinned), inWorkspace: inWs, lastActivity: p.lastActivity });
     for (const w of own.filter(hit).slice(0, 8)) {
       seen.add(realDir(w.path));
-      out.push({ path: shortHome(w.path), name: `${p.name} · ${w.branch}`, known: true, workspace: { branch: w.branch, name: w.name || w.branch } });
+      out.push({ path: shortHome(w.path), name: `${p.name} · ${w.branch}`, known: true, pinned: Boolean(p.pinned), inWorkspace: inWs, workspace: { branch: w.branch, name: w.name || w.branch } });
     }
     if (++projCount >= 30 || out.length >= 50) break;
   }
