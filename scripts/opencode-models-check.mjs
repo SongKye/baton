@@ -111,5 +111,5 @@ process.stdout.write((signedIn ? out.b : out.a).replace(/\\n/g, process.platform
     process.exit(0);
   }
 } finally {
-  if (tmp) await fs.rm(tmp, { recursive: true, force: true });
+  if (tmp) await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
 }

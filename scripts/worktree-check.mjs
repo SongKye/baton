@@ -1091,6 +1091,18 @@ try {
   assert.equal(cleanSplit.originalCleaned, true);
   assert.equal(git(syncClone, 'status', '--porcelain'), '');
 
+  // Guard: if HEAD changes in the original folder mid-split, skip `git reset --hard HEAD` even if diff text matches
+  write(path.join(syncClone, 'README.md'), '# head-move-guard\n');
+  const headMoveSplit = await wt.prepareSplitWorkspace({
+    cwd: syncClone, name: 'split-head-moved', moveChanges: true, copySettings: false,
+    beforeCleanup: async () => {
+      git(syncClone, 'commit', '--allow-empty', '-qm', 'concurrent commit mid-split');
+    },
+  });
+  assert.equal(headMoveSplit.originalCleaned, false, 'HEAD change mid-split skips git reset --hard HEAD');
+  assert.equal(fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8'), '# head-move-guard\n');
+  git(syncClone, 'reset', '--hard', 'HEAD~1');
+
   await assert.rejects(
     wt.prepareSplitWorkspace({ cwd: splitRes.workspace.rawPath, name: 'nested-split' }),
     { code: 'ALREADY_WORKSPACE' },

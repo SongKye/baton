@@ -1664,8 +1664,10 @@ export async function prepareSplitWorkspace({
 
   let patchBuf = Buffer.alloc(0);
   let patchHash = '';
+  let startHead = null;
   let untracked = [];
   if (willMove) {
+    startHead = await commitOf(info.top, 'HEAD');
     patchBuf = await gitDiffBinary(info.top);
     patchHash = sha256Buf(patchBuf);
     const utOut = await git(info.top, ['ls-files', '--others', '--exclude-standard', '-z'], { timeout: 6000 });
@@ -1738,8 +1740,9 @@ export async function prepareSplitWorkspace({
     let stillMatches = false;
     try {
       if (!hasGitOperationInProgress(info.top)) {
+        const curHead = await commitOf(info.top, 'HEAD');
         const curPatch = await gitDiffBinary(info.top);
-        stillMatches = sha256Buf(curPatch) === patchHash;
+        stillMatches = Boolean(startHead) && curHead === startHead && sha256Buf(curPatch) === patchHash;
       }
     } catch { stillMatches = false; }
     if (stillMatches) {

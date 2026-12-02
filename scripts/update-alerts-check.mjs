@@ -1,18 +1,13 @@
 // Exercise legacy settings and manual checks in an isolated install, without network access.
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { selfIsolate } from './lib-test-home.mjs';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'baton-update-alerts-'));
+selfIsolate(import.meta.url);
+
 const originalFetch = globalThis.fetch;
 let db;
 try {
-  await fs.cp(path.join(root, 'server'), path.join(tmp, 'server'), { recursive: true });
-  await fs.copyFile(path.join(root, 'package.json'), path.join(tmp, 'package.json'));
-  const store = await import(pathToFileURL(path.join(tmp, 'server/store.js')).href);
+  const store = await import('../server/store.js');
   db = store.db;
   assert.equal(store.getSettings().updateCheck, false);
   store.setKV('settings', { updateCheck: true });
@@ -26,7 +21,7 @@ try {
     requests++;
     return { ok: true, json: async () => ({ tag_name: 'v999.0.0', html_url: 'https://example.com/release', body: 'Release notes' }) };
   };
-  const update = await import(pathToFileURL(path.join(tmp, 'server/update.js')).href);
+  const update = await import('../server/update.js');
   assert.equal(requests, 0, 'loading the updater does not check automatically');
   const result = await update.checkUpdate({ force: true });
   assert.equal(requests, 1, 'manual checks still fetch releases');
@@ -40,5 +35,4 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
   db?.close();
-  await fs.rm(tmp, { recursive: true, force: true });
 }

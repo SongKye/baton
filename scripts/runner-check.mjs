@@ -30,7 +30,7 @@ if (!process.argv.includes('--child')) {
     }
     env.PATH = bin + path.delimiter + env.PATH;
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'runner-check.mjs'), '--child', ...process.argv.slice(2)], { cwd: app, env, stdio: 'inherit', timeout: 120000 });
-  } finally { await fs.rm(tmp, { recursive: true, force: true }); }
+  } finally { await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 }); }
 } else {
   assertIsolated(import.meta.url);
   const runner = await import('../server/runner.js');
