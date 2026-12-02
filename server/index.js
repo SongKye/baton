@@ -79,7 +79,12 @@ function sessionView(s) {
     pinned: s.pinned, hidden: s.hidden, terminal: s.terminal, running: s.running, live: s.live, unseen: s.unseen, agentName: s.agentName, notify: s.notify || 0,
     attention: s.attention || null,
     workspace: workspaceView(s.cwd), // separate work area (#137): its branch, and whether its folder is gone
+    folderMissing: folderMissing(s), // list rows need it too, so their menus don't offer schedule/handoff for a deleted folder
   };
+}
+/** Neither the session's folder nor its project folder exists any more: the chat is read-only. */
+function folderMissing(s) {
+  return Boolean((s.cwd || s.project) && !(s.cwd && fs.existsSync(s.cwd)) && !(s.project && fs.existsSync(s.project)));
 }
 function matches(s, q, projectNames) {
   if (!q) return true;
@@ -268,8 +273,7 @@ route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
   // Runs where Baton verified structured ask tooling (Claude AskUserQuestion or loaded MCP ask_user) use strict plain-text fallback
   // unless the session was later continued outside Baton (e.g. PC terminal).
   const askMcpStrict = Boolean(metaRow?.ask_mcp_at && !continuedOutside(s, metaRow.ask_mcp_at));
-  const folderMissing = Boolean((view.cwd || view.project) && !(view.cwd && fs.existsSync(view.cwd)) && !(view.project && fs.existsSync(view.project)));
-  return { session: { ...sessionView(view), inGit: hasGitDir(view.cwd), folderMissing }, ...page, messages: page.messages.map((message) => {
+  return { session: { ...sessionView(view), inGit: hasGitDir(view.cwd) }, ...page, messages: page.messages.map((message) => {
     const { imageRefs, ...m } = slimMessage(message);
     return { ...m, ...(imageRefs?.length ? { imageUrls: imageRefs.map((ref) => `/api/sessions/claude/${encodeURIComponent(s.id)}/images/${ref}`) } : {}) };
   }), run: run ? publicRun(run) : null, outcome, pendingAsk, askMcpStrict, links };

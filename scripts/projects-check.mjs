@@ -188,11 +188,20 @@ assert.ok(pGone, 'collapsed deleted kiln project present');
 assert.equal(pGone.missing, true, 'deleted directory flagged as missing');
 assert.equal(pGone.sessions, 2, 'both .kiln run sessions collapsed into one entry');
 
-// 8. Performance check: 2,000 sessions (1,000 existing + 1,000 deleted) must stay fast on repeated workspaceView lookups
+// 7b. A live worktree removed outside Baton is refused right away, even while its live lookup is still cached
+const staleWt = path.join(ws, 'baton-worktrees', 'stale-check');
+git(baton, 'worktree', 'add', '-q', '-b', 'stale-check', staleWt, 'main');
+assert.equal(wt.workspaceView(staleWt)?.gone, false, 'live before removal (now cached)');
+git(baton, 'worktree', 'remove', '--force', staleWt);
+assert.throws(() => wt.assertWorkspaceUsable(staleWt), (err) => err.code === 'WORKSPACE_GONE', 'cached live entry must not hide a removal');
+assert.throws(() => wt.sessionFolder({ cwd: staleWt, project: BATON_LOGICAL }), (err) => err.code === 'WORKSPACE_GONE');
+
+// 8. Performance check: 2,000 distinct session folders (1,000 existing + 1,000 deleted) — distinct paths so the cold
+// pass really walks the disk instead of hitting the cache after the first lookup.
 wt.reloadWorkspaces();
 const benchDirs = [];
-for (let i = 0; i < 1000; i++) benchDirs.push(baton);
-for (let i = 0; i < 1000; i++) benchDirs.push(path.join(ws, `gone-proj-${i % 200}`, 'sub'));
+for (let i = 0; i < 1000; i++) { const d = path.join(baton, 'bench', `pkg-${i}`); fs.mkdirSync(d, { recursive: true }); benchDirs.push(d); }
+for (let i = 0; i < 1000; i++) benchDirs.push(path.join(ws, `gone-proj-${i}`, 'sub'));
 const t0 = performance.now();
 for (const d of benchDirs) wt.workspaceView(d);
 const coldMs = performance.now() - t0;

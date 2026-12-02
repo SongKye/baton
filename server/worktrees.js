@@ -133,8 +133,8 @@ function linkedWorktreeAt(logicalDir) {
   let cur = logicalDir;
   while (cur && path.dirname(cur) !== cur && cur !== HOME_STOP && cur !== HOME_RESOLVED && cur !== HOME_REAL_STOP && cur !== HOME_REAL) {
     const dot = path.join(cur, '.git');
-    let st = null;
-    try { st = fs.statSync(dot); } catch { st = null; }
+    // throwIfNoEntry avoids building an ENOENT exception for every ancestor (the common case on cold lookups).
+    const st = fs.statSync(dot, { throwIfNoEntry: false });
     if (st) {
       if (st.isDirectory()) return null; // normal main repo, not a linked worktree
       if (st.isFile()) {
@@ -215,7 +215,9 @@ export function inferWorktree(dir) {
   const raw = String(dir);
   const now = Date.now();
   const cached = inferCache.get(raw);
-  if (cached && now - cached.at < 5_000) return cached.value;
+  // A cached live worktree may have been removed outside Baton since: re-check so a resume is refused as
+  // WORKSPACE_GONE right away instead of failing later with a missing-folder error.
+  if (cached && now - cached.at < 5_000 && !(cached.value && !cached.value.gone && !fs.existsSync(path.join(cached.value.path, '.git')))) return cached.value;
   if (isTempCwd(raw)) return null;
   const logical = path.resolve(raw);
   const value = linkedWorktreeAt(logical) || goneNamedWorktreeAt(logical) || null;
