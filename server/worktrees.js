@@ -3,9 +3,11 @@
 // the folder Baton gives it, so a work area is just a different folder for the session.
 //
 // Baton records each work area it creates (folder -> project, branch, start point) and groups its sessions, shared
-// memory and dev servers under the original project. Even when a worktree has no DB row (e.g. after DB reset or a
-// manually created linked git worktree), project grouping still folds it into its parent repository so the Projects
-// list is not cluttered with worktree folders.
+// memory and dev servers under the original project. Even when a worktree has no DB row (e.g. after DB reset, or a
+// linked git worktree made by hand or another CLI), fallback inference groups it under its parent repository and
+// blocks continuing removed worktree sessions in the original checkout. Inferred worktrees are marked `inferred: true`
+// in `workspaceView()` — they are display/grouping/read-only-guard only; management operations (cleanup, hold,
+// first-turn note) apply strictly to DB-tracked Baton work areas.
 //
 // What this module guards against:
 //  - `git worktree add -b x <dir> origin/main` makes origin/main the new branch's upstream; a later plain `git push`
@@ -19,14 +21,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { db } from './store.js';
 import { HOME, oneLine, shortHome } from './util.js';
 import { isInside, IS_WIN } from './platform.js';
-import { projectRoot } from './projects.js';
+import { projectRoot, isTempCwd } from './projects.js';
 import { tr } from './i18n.js';
 
 const execFileP = promisify(execFile);
@@ -97,25 +98,40 @@ export function isGone(w) {
   return Boolean(w) && !fs.existsSync(path.join(w.path, '.git'));
 }
 
-function isOutsideTemp(dir) {
-  if (!dir) return false;
-  const s = String(dir);
-  const low = s.toLowerCase();
-  const tmpLow = os.tmpdir().toLowerCase();
-  const inTmp = s.startsWith('/tmp') || s.startsWith('/var/tmp') || low === tmpLow || low.startsWith(tmpLow + path.sep) || low.startsWith(tmpLow + '/');
-  if (!inTmp) return true;
-  // Allow isolated test homes that live under os.tmpdir(), while still rejecting unrelated /tmp throwaways.
-  const homeReal = realDir(HOME);
-  const homeLow = homeReal.toLowerCase();
-  const homeInTmp = homeReal.startsWith('/tmp') || homeReal.startsWith('/var/tmp') || homeLow.startsWith(tmpLow);
-  return Boolean(homeInTmp && isInside(realDir(s), homeReal));
+const HOME_RESOLVED = path.resolve(HOME);
+const HOME_REAL = realDir(HOME_RESOLVED);
+const HOME_STOP = path.dirname(HOME_RESOLVED);
+const HOME_REAL_STOP = path.dirname(HOME_REAL);
+const MAX_INFER_CACHE = 4096;
+const CLAUDE_WT_RE = /^(.*?)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)(?:[\\/]|$)/;
+
+/**
+ * When a worktree lives under a symlinked parent (e.g. `~/lws -> ~/data/ws`), Git's `commondir` resolves to the
+ * real path (`~/data/ws/proj`) while main-checkout sessions use the logical path (`~/lws/proj`). Map `realRepo`
+ * back through `logicalCur`'s symlink prefix so both resolve to the same project card.
+ */
+function remapLogicalPrefix(logicalCur, realCur, realRepo) {
+  if (!logicalCur || !realCur || logicalCur === realCur) return realRepo;
+  const lParts = logicalCur.split(/[\\/]+/);
+  const rParts = realCur.split(/[\\/]+/);
+  let lEnd = lParts.length;
+  let rEnd = rParts.length;
+  while (lEnd > 0 && rEnd > 0 && lParts[lEnd - 1] === rParts[rEnd - 1]) {
+    lEnd--;
+    rEnd--;
+  }
+  if (lEnd === lParts.length) return realRepo;
+  const lPrefix = lParts.slice(0, lEnd).join(path.sep) || path.parse(logicalCur).root;
+  const rPrefix = rParts.slice(0, rEnd).join(path.sep) || path.parse(realCur).root;
+  const rel = path.relative(rPrefix, realRepo);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return realRepo;
+  const candidate = path.join(lPrefix, rel);
+  return sameDir(candidate, realRepo) ? candidate : realRepo;
 }
 
-function linkedWorktreeAt(dir) {
-  let cur = dir;
-  const homeReal = realDir(HOME);
-  const stop = path.dirname(homeReal);
-  while (cur && path.dirname(cur) !== cur && cur !== stop && cur !== homeReal) {
+function linkedWorktreeAt(logicalDir) {
+  let cur = logicalDir;
+  while (cur && path.dirname(cur) !== cur && cur !== HOME_STOP && cur !== HOME_RESOLVED && cur !== HOME_REAL_STOP && cur !== HOME_REAL) {
     const dot = path.join(cur, '.git');
     let st = null;
     try { st = fs.statSync(dot); } catch { st = null; }
@@ -127,11 +143,13 @@ function linkedWorktreeAt(dir) {
           if (path.basename(path.dirname(gd)) !== 'worktrees') return null; // submodule or non-worktree gitfile
           const common = path.resolve(gd, fs.readFileSync(path.join(gd, 'commondir'), 'utf8').trim());
           if (path.basename(common) !== '.git') return null; // bare repo worktree
-          const repo = realDir(path.dirname(common));
-          if (!repo || sameDir(repo, cur)) return null;
+          const realCur = realDir(cur);
+          const realRepo = realDir(path.dirname(common));
+          if (!realRepo || sameDir(realRepo, realCur)) return null;
+          const repo = remapLogicalPrefix(cur, realCur, realRepo);
           const hs = headState(cur);
           const slug = path.basename(cur);
-          return { path: realDir(cur), repo, name: slug, branch: hs?.branch || slug, current: hs?.branch || null, gone: false };
+          return { path: cur, repo, name: slug, branch: hs?.branch || slug, current: hs?.branch || null, gone: false, inferred: true };
         } catch {
           return null;
         }
@@ -142,45 +160,72 @@ function linkedWorktreeAt(dir) {
   return null;
 }
 
-function batonNamedWorktreeAt(dir) {
-  const real = realDir(dir);
-  const homeReal = realDir(HOME);
-  const parsed = path.parse(real);
-  const parts = real.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
-  for (let i = parts.length - 2; i >= 0; i--) {
-    const seg = parts[i];
-    if (!seg.endsWith('-worktrees') || seg.length <= '-worktrees'.length) continue;
-    const repoName = seg.slice(0, -'-worktrees'.length);
-    if (!repoName || repoName.startsWith('.')) continue;
-    const parent = i === 0 ? parsed.root : path.join(parsed.root, ...parts.slice(0, i));
-    const candidate = realDir(path.join(parent, repoName));
-    if (candidate === parsed.root || sameDir(candidate, homeReal)) continue;
-    const wtRoot = realDir(path.join(parent, seg, parts[i + 1]));
-    const wtDot = path.join(wtRoot, '.git');
-    let wtDotStat = null;
-    try { wtDotStat = fs.statSync(wtDot); } catch { wtDotStat = null; }
-    // An alive folder with its own `.git` directory and no sibling `<repo>` is an independent project, not a worktree.
-    if (wtDotStat?.isDirectory() && !fs.existsSync(candidate)) return null;
-    const gone = !wtDotStat;
-    const hs = gone ? null : headState(wtRoot);
-    const slug = parts[i + 1];
-    return { path: wtRoot, repo: candidate, name: slug, branch: hs?.branch || slug, current: hs?.branch || null, gone };
+/**
+ * Recognize removed worktree paths whose folder no longer exists on disk (Baton `<repo>-worktrees/<slug>` and
+ * Claude Code `<repo>/.claude/worktrees/<slug>`), ONLY when the worktree folder itself is absent AND its parent
+ * `<repo>` exists as a real git repository. Existing plain folders without `.git` always return `null`.
+ */
+function goneNamedWorktreeAt(logicalDir) {
+  const hasBaton = logicalDir.includes('-worktrees');
+  const hasClaude = logicalDir.includes('.claude');
+  if (!hasBaton && !hasClaude) return null;
+
+  if (hasClaude) {
+    const m = CLAUDE_WT_RE.exec(logicalDir);
+    if (m) {
+      const repo = m[1];
+      const slug = m[2];
+      if (repo && repo !== HOME_RESOLVED && repo !== HOME_REAL && fs.existsSync(path.join(repo, '.git'))) {
+        const wtRoot = path.join(repo, '.claude', 'worktrees', slug);
+        if (!fs.existsSync(wtRoot)) {
+          return { path: wtRoot, repo, name: slug, branch: slug, current: null, gone: true, inferred: true };
+        }
+      }
+    }
+  }
+
+  if (hasBaton) {
+    const parsed = path.parse(logicalDir);
+    const parts = logicalDir.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+    for (let i = parts.length - 2; i >= 0; i--) {
+      const seg = parts[i];
+      if (!seg.endsWith('-worktrees') || seg.length <= '-worktrees'.length) continue;
+      const repoName = seg.slice(0, -'-worktrees'.length);
+      if (!repoName || repoName.startsWith('.')) continue;
+      const parent = i === 0 ? parsed.root : path.join(parsed.root, ...parts.slice(0, i));
+      const candidate = path.join(parent, repoName);
+      if (candidate === parsed.root || candidate === HOME_RESOLVED || candidate === HOME_REAL) continue;
+      const wtRoot = path.join(parent, seg, parts[i + 1]);
+      if (fs.existsSync(wtRoot)) return null;
+      if (!fs.existsSync(path.join(candidate, '.git'))) return null;
+      const slug = parts[i + 1];
+      return { path: wtRoot, repo: candidate, name: slug, branch: slug, current: null, gone: true, inferred: true };
+    }
   }
   return null;
 }
 
 /**
  * Fallback worktree inference when SQLite has no row (e.g. DB recreated/migrated, or a linked worktree made outside
- * Baton). Detects live linked git worktrees via `.git` gitdir and Baton `<repo>-worktrees/<slug>` folders even after
- * the worktree folder has been removed.
+ * Baton). Detects live linked git worktrees via `.git` gitdir and removed Baton/Claude worktrees so they group under
+ * their parent repo and never fall back to editing the original checkout.
  */
 export function inferWorktree(dir) {
-  if (!dir || !isOutsideTemp(dir)) return null;
-  const key = realDir(dir);
-  const cached = inferCache.get(key);
-  if (cached && Date.now() - cached.at < 5_000) return cached.value;
-  const value = linkedWorktreeAt(key) || batonNamedWorktreeAt(key) || null;
-  inferCache.set(key, { at: Date.now(), value });
+  if (!dir) return null;
+  const raw = String(dir);
+  const now = Date.now();
+  const cached = inferCache.get(raw);
+  if (cached && now - cached.at < 5_000) return cached.value;
+  if (isTempCwd(raw)) return null;
+  const logical = path.resolve(raw);
+  const value = linkedWorktreeAt(logical) || goneNamedWorktreeAt(logical) || null;
+  if (inferCache.size >= MAX_INFER_CACHE) {
+    for (const [k, v] of inferCache) {
+      if (now - v.at >= 5_000) inferCache.delete(k);
+    }
+    if (inferCache.size >= MAX_INFER_CACHE) inferCache.clear();
+  }
+  inferCache.set(raw, { at: now, value });
   return value;
 }
 
@@ -367,6 +412,7 @@ export function workspaceView(cwd) {
       repo: inf.repo,
       base: null,
       gone: inf.gone,
+      inferred: true,
     };
   }
   const gone = isGone(w);

@@ -1699,5 +1699,6 @@
  "폴더 없음": "Missing folder",
  "사라진 폴더": "Missing folders",
  "이전 세션 기록만 남아 있어요": "Past session history only",
- "이 폴더는 현재 디스크에 없어요. 이전 세션 기록만 볼 수 있어요": "This folder is no longer on disk. You can still view past sessions."
+ "이 폴더는 현재 디스크에 없어요. 이전 세션 기록만 볼 수 있어요": "This folder is no longer on disk. You can still view past sessions.",
+ "이 대화의 폴더는 현재 디스크에 없어요. 이전 기록만 볼 수 있어요.": "This chat's folder is no longer on disk. You can still read past messages."
 }

@@ -268,7 +268,8 @@ route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
   // Runs where Baton verified structured ask tooling (Claude AskUserQuestion or loaded MCP ask_user) use strict plain-text fallback
   // unless the session was later continued outside Baton (e.g. PC terminal).
   const askMcpStrict = Boolean(metaRow?.ask_mcp_at && !continuedOutside(s, metaRow.ask_mcp_at));
-  return { session: { ...sessionView(view), inGit: hasGitDir(view.cwd) }, ...page, messages: page.messages.map((message) => {
+  const folderMissing = Boolean((view.cwd || view.project) && !(view.cwd && fs.existsSync(view.cwd)) && !(view.project && fs.existsSync(view.project)));
+  return { session: { ...sessionView(view), inGit: hasGitDir(view.cwd), folderMissing }, ...page, messages: page.messages.map((message) => {
     const { imageRefs, ...m } = slimMessage(message);
     return { ...m, ...(imageRefs?.length ? { imageUrls: imageRefs.map((ref) => `/api/sessions/claude/${encodeURIComponent(s.id)}/images/${ref}`) } : {}) };
   }), run: run ? publicRun(run) : null, outcome, pendingAsk, askMcpStrict, links };
@@ -344,6 +345,7 @@ route('POST', '/api/run', async (req) => {
     if (!s) return [404, { error: tr('세션을 찾을 수 없어요') }];
     // A session in a removed work area must not continue in the original project folder.
     try { cwd = sessionFolder(s, HOME); } catch (e) { return [409, { error: e.message, code: e.code }]; }
+    if (!cwd || !fs.existsSync(cwd)) return [400, { error: tr('폴더가 없어요: {p}', { p: shortHome(cwd || s.cwd || s.project || '') }), code: 'NO_DIR' }];
     title = store.sessionTitle(s.key, s.title);
   } else {
     cwd = resolveCwd(b.cwd || defaultCwd());

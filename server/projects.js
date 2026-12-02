@@ -10,45 +10,50 @@ import { tr } from './i18n.js';
 
 const run = promisify(execFile);
 const MARKERS = ['.git', 'package.json', 'pubspec.yaml', 'pyproject.toml', 'requirements.txt', 'Cargo.toml', 'go.mod', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'project.godot', 'index.html'];
+// Hidden tool/agent/runtime folders inside a project whose sub-folders are ephemeral work dirs, never standalone projects.
+const HIDDEN_TOOL_DIRS = new Set(['.kiln', '.claude', '.codex', '.cursor', '.opencode', '.gemini', '.agents', '.git', '.worktrees']);
 const rootCache = new Map();
 export function clearProjectRootCache() { rootCache.clear(); }
 
 const normCmp = (p) => (IS_WIN ? p.toLowerCase() : p);
+const isUnderPrefix = (low, prefix) => Boolean(prefix) && (low === prefix || low.startsWith(prefix + path.sep) || low.startsWith(prefix + '/'));
+const TMP_LOW = os.tmpdir().toLowerCase();
+const HOME_RESOLVED = path.resolve(HOME);
+const HOME_CMP = normCmp(HOME_RESOLVED);
+const HOME_LOW = HOME_RESOLVED.toLowerCase();
+let HOME_REAL_LOW = HOME_LOW;
+try { HOME_REAL_LOW = fs.realpathSync.native(HOME_RESOLVED).toLowerCase(); } catch { /* ignore */ }
+const HOME_IN_TMP = HOME_RESOLVED.startsWith('/tmp') || HOME_RESOLVED.startsWith('/var/tmp') || isUnderPrefix(HOME_LOW, TMP_LOW) || isUnderPrefix(HOME_REAL_LOW, TMP_LOW);
 
-function isTempCwd(cwd) {
+/** True for throwaway OS temp paths (`/tmp`, `/var/tmp`, `os.tmpdir()`) outside `HOME`. */
+export function isTempCwd(cwd) {
   if (!cwd) return false;
   const s = String(cwd);
   const low = s.toLowerCase();
-  const tmpLow = os.tmpdir().toLowerCase();
-  const inTmp = s.startsWith('/tmp') || s.startsWith('/var/tmp') || low === tmpLow || low.startsWith(tmpLow + path.sep) || low.startsWith(tmpLow + '/');
+  const inTmp = s.startsWith('/tmp') || s.startsWith('/var/tmp') || isUnderPrefix(low, TMP_LOW);
   if (!inTmp) return false;
-  // In isolated tests, HOME itself lives under os.tmpdir(); allow paths under HOME while still rejecting /tmp throwaways.
-  const homeLow = HOME.toLowerCase();
-  const homeInTmp = HOME.startsWith('/tmp') || HOME.startsWith('/var/tmp') || homeLow.startsWith(tmpLow);
-  if (homeInTmp && (low === homeLow || low.startsWith(homeLow + path.sep) || low.startsWith(homeLow + '/'))) return false;
+  if (HOME_IN_TMP && (isUnderPrefix(low, HOME_LOW) || isUnderPrefix(low, HOME_REAL_LOW))) return false;
   return true;
 }
 
 /**
- * Fold hidden tool/run sub-folders (e.g. `.../project/.kiln/runs/.../ws`, `.../project/.claude/worktrees/...`,
- * `.../project/.codex/...`) back to the owning directory before the dot-folder, while keeping real dot-projects
- * directly under HOME or `~/workspace` (e.g. `~/.dotfiles`, `~/.config/nvim`).
+ * Fold known hidden tool/run sub-folders (e.g. `.../project/.kiln/runs/.../ws`, `.../project/.claude/worktrees/...`,
+ * `.../project/.codex/...`) back to the owning directory before the tool folder, while keeping user dot-projects
+ * (e.g. `~/.dotfiles`, `~/code/.dotfiles`, `~/src/.archive/oldproj`, `~/.config/nvim`) intact.
  */
 function stripHiddenSubpath(cwd) {
   const norm = path.resolve(cwd);
   const parsed = path.parse(norm);
   const parts = norm.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
-  const homeNorm = normCmp(path.resolve(HOME));
-  const wsNorm = normCmp(path.join(path.resolve(HOME), 'workspace'));
-  const rootNorm = normCmp(parsed.root);
+  const rootCmp = normCmp(parsed.root);
   let cur = parsed.root;
   for (let i = 0; i < parts.length; i++) {
     const seg = parts[i];
-    if (seg.startsWith('.') && seg !== '.' && seg !== '..') {
+    if (HIDDEN_TOOL_DIRS.has(seg.toLowerCase())) {
       const prefix = i === 0 ? parsed.root : cur;
-      const pNorm = normCmp(prefix);
-      const isHomeOrAbove = pNorm === homeNorm || homeNorm.startsWith(pNorm + (pNorm.endsWith(path.sep) ? '' : path.sep));
-      if (pNorm !== rootNorm && !isHomeOrAbove && pNorm !== wsNorm) {
+      const pCmp = normCmp(prefix);
+      const isHomeOrAbove = pCmp === HOME_CMP || HOME_CMP.startsWith(pCmp + (pCmp.endsWith(path.sep) ? '' : path.sep));
+      if (pCmp !== rootCmp && !isHomeOrAbove) {
         return prefix;
       }
     }
