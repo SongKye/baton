@@ -5,12 +5,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { selfIsolate, assertIsolated } from './lib-test-home.mjs';
+import { selfIsolate, rmInTestHome } from './lib-test-home.mjs';
 
 // Run on its own (`node scripts/memory-check.mjs`), this would write fixture projects into the real
 // data/baton.db and fake transcripts into the real ~/.claude. Re-run inside a throwaway copy instead (lib-test-home.mjs).
 selfIsolate(import.meta.url);
-assertIsolated(import.meta.url);
 
 const { HOME, cleanPrompt } = await import('../server/util.js');
 const { db, patchProjectMeta, updateSettings } = await import('../server/store.js');
@@ -410,12 +409,6 @@ try {
 
   console.log('memory-check: OK');
 } finally {
-  fs.rmSync(tmpBase, { recursive: true, force: true });
-  // The manual-save step writes a fake Claude transcript under ~/.claude/projects. When this script is
-  // run on its own (not via check.mjs) that is the real HOME, and a live Baton would watch it.
-  const claudeProjects = path.join(HOME, '.claude', 'projects');
-  const fixtureSlug = tmpBase.replace(/[^a-zA-Z0-9]/g, '-');
-  for (const d of fs.existsSync(claudeProjects) ? fs.readdirSync(claudeProjects) : []) {
-    if (d.startsWith(fixtureSlug)) fs.rmSync(path.join(claudeProjects, d), { recursive: true, force: true });
-  }
+  rmInTestHome(tmpBase, import.meta.url);
+  // The launcher owns the temporary HOME, including synthetic Claude transcripts.
 }

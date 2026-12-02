@@ -1,5 +1,6 @@
 // Exercise actual spawning/parsing/control and the production SSE handler against local fake CLIs.
 import assert from 'node:assert/strict';
+import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,9 +12,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (!process.argv.includes('--child')) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'baton-runner-'));
   try {
-    const app = path.join(tmp, 'app'), home = path.join(tmp, 'home'), bin = path.join(tmp, 'bin');
+    const env = createTestEnv(tmp, import.meta.url);
+    const app = path.join(tmp, 'app'), bin = path.join(tmp, 'bin');
     await fs.mkdir(path.join(app, 'public'), { recursive: true });
-    await fs.mkdir(home); await fs.mkdir(bin);
+    await fs.mkdir(bin);
     for (const d of ['server', 'scripts', 'public/locales']) await fs.cp(path.join(root, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(root, 'public/app.js'), path.join(app, 'public/app.js'));
     await fs.copyFile(path.join(root, 'package.json'), path.join(app, 'package.json'));
@@ -26,11 +28,11 @@ if (!process.argv.includes('--child')) {
         ? `@echo off\r\n"${process.execPath}" "${fixture}" ${tool} %*\r\n`
         : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${tool} "$@"\n`, { mode: 0o755 });
     }
-    const env = { ...process.env, HOME: home, USERPROFILE: home, BATON_NO_SHELL_ENV: '1', PATH: bin + path.delimiter + process.env.PATH };
-    for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) delete env[key];
+    env.PATH = bin + path.delimiter + env.PATH;
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'runner-check.mjs'), '--child', ...process.argv.slice(2)], { cwd: app, env, stdio: 'inherit', timeout: 120000 });
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 } else {
+  assertIsolated(import.meta.url);
   const runner = await import('../server/runner.js');
   // limit wording drifts between CLI versions; a missed match hides the "send when the limit resets" card
   for (const msg of ["You've hit your 5-hour limit · resets 1:20pm (Asia/Seoul)", "You've hit your weekly limit · resets Dec 3", '5-hour limit reached ∙ resets 3pm',

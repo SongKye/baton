@@ -10,14 +10,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { selfIsolate, assertIsolated } from './lib-test-home.mjs';
+import { selfIsolate } from './lib-test-home.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Invoked directly (`node scripts/ask-mcp-check.mjs`) this would use the real data/baton.db: re-run inside a
 // throwaway copy with a marked test HOME, and refuse to go on otherwise (lib-test-home.mjs).
 selfIsolate(import.meta.url, { timeout: 60000 });
-assertIsolated(import.meta.url);
 
 const MCP_SCRIPT = path.join(ROOT, 'server', 'mcp-ask.js');
 const { ASK_USER_TOOL, normalizeAskQuestions } = await import('../server/mcp-ask.js');

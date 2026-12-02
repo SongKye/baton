@@ -3,6 +3,7 @@
 // transcript, usage report, trash, restore and permanent deletion must see each session exactly once.
 // Runs the real modules in a throwaway copy (Baton's data/ is ROOT/data) with a fake HOME.
 import assert from 'node:assert/strict';
+import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,13 +20,14 @@ try {
     for (const d of ['server', 'scripts', path.join('public', 'locales')]) await fs.cp(path.join(repo, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(repo, 'package.json'), path.join(app, 'package.json'));
     await fs.symlink(path.join(repo, 'node_modules'), path.join(app, 'node_modules'), 'junction').catch(() => {});
-    const home = path.join(tmp, 'home');
-    await fs.mkdir(home, { recursive: true });
+    const env = createTestEnv(tmp, import.meta.url);
+    const home = env.HOME;
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'opencode-storage-check.mjs'), '--child'], {
       stdio: 'inherit', cwd: app,
-      env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), XDG_DATA_HOME: path.join(home, 'data'), BATON_NO_SHELL_ENV: '1', PATH: path.dirname(process.execPath) },
+      env: { ...env, XDG_DATA_HOME: path.join(home, 'data'), PATH: path.dirname(process.execPath) },
     });
   } else {
+    assertIsolated(import.meta.url);
     const { DatabaseSync } = await import('node:sqlite');
     const { opencodeFixture, assistant } = await import('./lib-opencode-fixture.mjs');
     const base = path.join(process.env.XDG_DATA_HOME, 'opencode');

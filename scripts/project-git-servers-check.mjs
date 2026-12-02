@@ -6,11 +6,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { selfIsolate, assertIsolated } from './lib-test-home.mjs';
+import { selfIsolate } from './lib-test-home.mjs';
 
 // This check rewrites the saved server list in data/baton.db: never run it against the real one (lib-test-home.mjs).
 selfIsolate(import.meta.url);
-assertIsolated(import.meta.url);
 const { gitInfo, gitWorkingDiff, gitCommitDiff } = await import('../server/projects.js');
 const { isTempScriptCmd, looksLikeDevServer, observe, pruneBrokenAutoServers, removeServer } = await import('../server/servers.js');
 const { getKV, setKV } = await import('../server/store.js');

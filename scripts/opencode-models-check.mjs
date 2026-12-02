@@ -5,6 +5,7 @@
 //     without restarting Baton; listing never starts OpenCode's background service (--standalone).
 // Runs the real modules in a throwaway copy (Baton's data/ is ROOT/data) with a fake HOME and a fake CLI.
 import assert from 'node:assert/strict';
+import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,14 +23,15 @@ try {
     for (const d of ['server', 'scripts', path.join('public', 'locales')]) await fs.cp(path.join(repo, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(repo, 'package.json'), path.join(app, 'package.json'));
     await fs.symlink(path.join(repo, 'node_modules'), path.join(app, 'node_modules'), 'junction').catch(() => {});
-    const home = path.join(tmp, 'home');
-    await fs.mkdir(home, { recursive: true });
-    const cliPath = await unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'cursor-agent', 'agent']);
+    const env = createTestEnv(tmp, import.meta.url);
+    const home = env.HOME;
+    const cliPath = unavailableCliPath(tmp, ['claude', 'codex', 'agy', 'cursor-agent', 'agent']);
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'opencode-models-check.mjs'), '--child'], {
       stdio: 'inherit', cwd: app,
-      env: { ...process.env, HOME: home, USERPROFILE: home, XDG_DATA_HOME: path.join(home, 'data'), XDG_CONFIG_HOME: path.join(home, 'config'), APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), BATON_NO_SHELL_ENV: '1', PATH: cliPath },
+      env: { ...env, XDG_DATA_HOME: path.join(home, 'data'), XDG_CONFIG_HOME: path.join(home, 'config'), PATH: cliPath },
     });
   } else {
+    assertIsolated(import.meta.url);
     const home = os.homedir();
     const { DatabaseSync } = await import('node:sqlite');
     const { parseOpencodeModels, catalogs, invalidateModels } = await import(pathToFileURL(path.join(process.cwd(), 'server', 'models.js')));

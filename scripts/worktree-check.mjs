@@ -7,12 +7,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { selfIsolate, assertIsolated, rmInTestHome } from './lib-test-home.mjs';
+import { selfIsolate, rmInTestHome } from './lib-test-home.mjs';
 
-// Run on its own this would write into the real data/baton.db and ~/.claude, and its cleanup deletes HOME/workspace:
-// always re-run inside a throwaway copy with a marked test HOME, and refuse to go on otherwise (see lib-test-home.mjs).
+// The parent allocates a fresh HOME and checkout for this invocation.
 selfIsolate(import.meta.url);
-assertIsolated(import.meta.url);
 
 const { HOME, cleanPrompt, shortHome } = await import('../server/util.js');
 const { db, getSessionMeta, getKV } = await import('../server/store.js');
@@ -33,10 +31,14 @@ const ws = path.join(HOME, 'workspace');
 const remote = path.join(HOME, 'remote', 'app.git');
 const appDir = path.join(ws, 'app');
 const other = path.join(HOME, 'other-clone');
-fs.mkdirSync(path.dirname(remote), { recursive: true });
-fs.mkdirSync(ws, { recursive: true });
-
+const owned = [];
 try {
+  // git clone accepts a pre-created empty destination. Claim each directory exclusively
+  // so an EEXIST or a later setup failure cannot authorize cleanup of an existing tree.
+  for (const dir of [ws, path.dirname(remote), other]) {
+    fs.mkdirSync(dir);
+    owned.push(dir);
+  }
   // ---- fixture: a clone with origin/HEAD, a pushed history, a commit only on the remote and one only local
   execFileSync('git', ['init', '--bare', '-b', 'main', remote], { env: GIT_ENV, stdio: 'ignore' });
   execFileSync('git', ['clone', '-q', remote, appDir], { env: GIT_ENV, stdio: 'ignore' });
@@ -83,6 +85,7 @@ try {
   const wsLink = path.join(HOME, 'ws-link');
   if (process.platform !== 'win32') {
     fs.symlinkSync(ws, wsLink);
+    owned.push(wsLink);
     const busyLink = await wt.inspectFolder(path.join(appDir, 'web'), { liveSessions: [{ live: true, cwd: path.join(wsLink, 'app'), tool: 'codex', id: 'x2', title: 'busy' }] });
     assert.deepEqual(busyLink.busy.map((b) => b.tool), ['codex'], 'live sessions reported across symlinked paths');
   }
@@ -1095,8 +1098,5 @@ try {
 
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
 } finally {
-  try { fs.unlinkSync(path.join(HOME, 'ws-link')); } catch { /* absent or windows */ }
-  rmInTestHome(ws);
-  rmInTestHome(path.dirname(remote));
-  rmInTestHome(other);
+  for (const target of owned.reverse()) rmInTestHome(target, import.meta.url);
 }

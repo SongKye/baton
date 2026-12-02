@@ -7,8 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mentionFiles } from '../server/mention.js';
-import { pickableSkills } from '../server/skills.js';
+import { selfIsolate } from './lib-test-home.mjs';
+
+selfIsolate(import.meta.url);
+const { mentionFiles } = await import('../server/mention.js');
+const { pickableSkills } = await import('../server/skills.js');
 
 const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'baton-mention-'));
 const w = async (rel, text = 'x') => { await fsp.mkdir(path.dirname(path.join(tmp, rel)), { recursive: true }); await fsp.writeFile(path.join(tmp, rel), text); };

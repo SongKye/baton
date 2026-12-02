@@ -4,7 +4,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import {headJsonl,tailJsonl,eachJsonl,cleanPrompt,clip,oneLine} from '../server/util.js';
+import { selfIsolate } from './lib-test-home.mjs';
+
+selfIsolate(import.meta.url);
+const {headJsonl,tailJsonl,eachJsonl,cleanPrompt,clip,oneLine} = await import('../server/util.js');
 const source = await fs.readFile('server/sources/codex.js','utf8');
 const ctx = vm.createContext({headJsonl,tailJsonl,eachJsonl,cleanPrompt,clip,oneLine});
 vm.runInContext(source.slice(source.indexOf('function userText('),source.indexOf('export async function listCodex')),ctx);

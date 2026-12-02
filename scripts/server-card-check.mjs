@@ -8,7 +8,10 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { parseServerProposal, classifyServerCommand, extractPackageScriptName } from '../public/server-card-parser.js';
-import { resolveProposalCwd, isKnownProjectScript, launchProposal, serverStatus, stopServer, removeServer, probeHostBlocked } from '../server/servers.js';
+import { selfIsolate } from './lib-test-home.mjs';
+
+selfIsolate(import.meta.url);
+const { resolveProposalCwd, isKnownProjectScript, launchProposal, serverStatus, stopServer, removeServer, probeHostBlocked } = await import('../server/servers.js');
 
 // 1. Parser & safety classifier
 {
