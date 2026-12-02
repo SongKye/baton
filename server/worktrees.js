@@ -133,8 +133,9 @@ function linkedWorktreeAt(logicalDir) {
   let cur = logicalDir;
   while (cur && path.dirname(cur) !== cur && cur !== HOME_STOP && cur !== HOME_RESOLVED && cur !== HOME_REAL_STOP && cur !== HOME_REAL) {
     const dot = path.join(cur, '.git');
-    // throwIfNoEntry avoids building an ENOENT exception for every ancestor (the common case on cold lookups).
-    const st = fs.statSync(dot, { throwIfNoEntry: false });
+    // throwIfNoEntry avoids building an ENOENT exception for every ancestor; try/catch still guards EACCES/ELOOP.
+    let st = null;
+    try { st = fs.statSync(dot, { throwIfNoEntry: false }); } catch { st = null; }
     if (st) {
       if (st.isDirectory()) return null; // normal main repo, not a linked worktree
       if (st.isFile()) {
