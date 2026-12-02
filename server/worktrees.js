@@ -40,15 +40,17 @@ db.exec(`CREATE TABLE IF NOT EXISTS worktrees (
   base TEXT,               -- where it started (origin/main, main, the current branch…)
   base_sha TEXT,
   created INTEGER NOT NULL,
-  auto_named INTEGER NOT NULL DEFAULT 0, -- started on a temporary task-MMDD branch the AI is asked to rename
+  auto_named INTEGER NOT NULL DEFAULT 0, -- started on a temporary branch (or auto-prefix slug) the AI is asked to rename
   copied_paths TEXT,       -- JSON list of copied settings roots; NULL for older work areas
-  placeholder TEXT         -- that temporary branch, kept after the AI made its own one with checkout -b (removed on cleanup)
+  placeholder TEXT,        -- that temporary branch, kept after the AI made its own one with checkout -b (removed on cleanup)
+  prefix_mode TEXT         -- 'auto' | 'fixed' | 'none' (NULL for legacy rows)
 )`);
 {
   const cols = new Set(db.prepare('PRAGMA table_info(worktrees)').all().map((c) => c.name));
   if (!cols.has('auto_named')) db.exec('ALTER TABLE worktrees ADD COLUMN auto_named INTEGER NOT NULL DEFAULT 0');
   if (!cols.has('copied_paths')) db.exec('ALTER TABLE worktrees ADD COLUMN copied_paths TEXT');
   if (!cols.has('placeholder')) db.exec('ALTER TABLE worktrees ADD COLUMN placeholder TEXT');
+  if (!cols.has('prefix_mode')) db.exec('ALTER TABLE worktrees ADD COLUMN prefix_mode TEXT');
 }
 
 let cache = null;
@@ -608,23 +610,33 @@ function hasForeignLetters(text) {
 // projectRoot() folds folders with these names into their parent: a work area may not be called that
 const RESERVED = /^(assets-src|assets|concept|scratchpad|node_modules|dist|build)$/;
 const notReserved = (s) => (RESERVED.test(s) ? `${s}-work` : s);
-export const DEFAULT_BRANCH_PREFIX = 'feat';
-/** Clean branch prefix ('feat', 'fix', 'chore', custom ASCII, or '' for none). */
+export const CONVENTIONAL_PREFIXES = ['feat', 'fix', 'refactor', 'chore', 'docs', 'test', 'perf', 'style', 'ci', 'build', 'revert'];
+export const DEFAULT_BRANCH_PREFIX = 'auto';
+function isAutoPrefix(raw) {
+  return raw === undefined || raw === null || String(raw).trim().toLowerCase() === 'auto';
+}
+/** Clean an explicit branch prefix ('feat', 'fix', 'refactor', custom ASCII, or '' for none / auto). */
 export function sanitizePrefix(raw) {
-  if (raw === undefined || raw === null) return DEFAULT_BRANCH_PREFIX;
+  if (raw === undefined || raw === null) return '';
   const t = String(raw).trim().toLowerCase();
-  if (!t || t === 'none') return '';
+  if (!t || t === 'none' || t === 'auto') return '';
   return t.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20);
 }
 /**
- * Resolve branch prefix + folder slug + whether it's a temporary auto name.
+ * Resolve branch prefix + folder slug + whether the AI should rename it + prefixMode ('auto' | 'fixed' | 'none').
  * If the user writes "fix/login-bug", that explicit prefix wins over the selector.
  */
-export function resolveNaming({ name = '', prompt = '', prefix } = {}) {
+export function resolveNaming({ name = '', prompt = '', prefix = DEFAULT_BRANCH_PREFIX } = {}) {
   const rawName = String(name || '').trim();
-  const temporary = (pre) => {
+  const autoPre = isAutoPrefix(prefix);
+  const temporary = (pre, prefixMode) => {
     const d = new Date();
-    return { prefix: pre, slug: `task-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`, autoNamed: true };
+    return {
+      prefix: pre,
+      slug: `task-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`,
+      autoNamed: true,
+      prefixMode,
+    };
   };
   // "fix/login-bug" or "fix/로그인 버그": the prefix the user wrote wins over the selector, whatever follows it
   let rest = rawName;
@@ -634,18 +646,26 @@ export function resolveNaming({ name = '', prompt = '', prefix } = {}) {
     explicit = sanitizePrefix(rawName.slice(0, slash));
     if (explicit) rest = rawName.slice(slash + 1).trim();
   }
-  const effPrefix = explicit || sanitizePrefix(prefix);
+  const useAutoPrefix = !explicit && autoPre;
+  const effPrefix = explicit || (useAutoPrefix ? '' : sanitizePrefix(prefix));
+  const prefixMode = explicit ? 'fixed' : (useAutoPrefix ? 'auto' : (effPrefix ? 'fixed' : 'none'));
   // Any Korean (or other non-Latin) word in the name: slugging would keep only the Latin scraps ("로그인 fix" -> "fix"),
   // so start on a temporary branch and let the AI name it once it knows the task.
-  if (hasForeignLetters(rest)) return temporary(effPrefix);
+  if (hasForeignLetters(rest)) return temporary(effPrefix, prefixMode);
   const fromName = slugify(rest);
-  if (fromName.length >= 2) return { prefix: effPrefix, slug: notReserved(fromName), autoNamed: false };
-  const p = oneLine(String(prompt || '')).slice(0, 160);
-  if (!rawName && allLatin(p)) {
-    const fromPrompt = slugify(p.split(/\s+/).slice(0, 5).join(' '));
-    if (fromPrompt.length >= 3) return { prefix: effPrefix, slug: notReserved(fromPrompt), autoNamed: false };
+  if (fromName.length >= 2) {
+    // In auto-prefix mode, a bare English slug starts as `<slug>` and lets the AI add a fitting Conventional Commits prefix.
+    return { prefix: effPrefix, slug: notReserved(fromName), autoNamed: useAutoPrefix, prefixMode };
   }
-  return temporary(effPrefix);
+  // Empty name: in auto-prefix mode, let the AI pick both prefix and topic even when the first prompt is in English.
+  if (!useAutoPrefix) {
+    const p = oneLine(String(prompt || '')).slice(0, 160);
+    if (!rawName && allLatin(p)) {
+      const fromPrompt = slugify(p.split(/\s+/).slice(0, 5).join(' '));
+      if (fromPrompt.length >= 3) return { prefix: effPrefix, slug: notReserved(fromPrompt), autoNamed: false, prefixMode };
+    }
+  }
+  return temporary(effPrefix, prefixMode);
 }
 /** Name -> slug; with no name, an English first message; else task-MMDD (the display name keeps the user's words). */
 export function baseSlug(name, prompt) {
@@ -881,8 +901,8 @@ export async function createWorkspace({ cwd, name = '', prompt = '', base = 'def
     const real = realDir(pick.dir);
     // only a name the user typed; the first message is not a name (it made chips read like a sentence)
     const display = String(name || '').trim().slice(0, 60) || null;
-    db.prepare('INSERT OR REPLACE INTO worktrees (path, repo, branch, name, base, base_sha, created, auto_named) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(real, project, pick.branch, display, label, sha, Date.now(), naming.autoNamed ? 1 : 0);
+    db.prepare('INSERT OR REPLACE INTO worktrees (path, repo, branch, name, base, base_sha, created, auto_named, prefix_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(real, project, pick.branch, display, label, sha, Date.now(), naming.autoNamed ? 1 : 0, naming.prefixMode);
     cache = null;
 
     const settingsSrc = info.workspace && fs.existsSync(project) ? project : top;
@@ -1470,8 +1490,22 @@ export function workspaceNote(cwd, { copied = [], skipped = [] } = {}) {
     `You are in a separate work area Baton made for this task: folder ${code(w.path)}, branch ${code(w.branch)}${w.base ? ` (started from ${w.base})` : ''}. Other AI sessions may be changing this project in other folders at the same time, so keep your work here:`,
   ];
   if (w.auto_named) {
+    const prefixList = CONVENTIONAL_PREFIXES.map((p) => code(`${p}/`)).join(', ');
+    const mode = w.prefix_mode || 'auto';
+    const isTaskTemp = /^(?:[^/]+\/)?task-\d{4}(?:-\d+)?$/.test(w.branch);
+    const fixedPre = w.branch.includes('/') ? w.branch.slice(0, w.branch.indexOf('/')) : '';
+    let renameLine;
+    if (mode === 'fixed' && fixedPre) {
+      renameLine = `- This branch name (${code(w.branch)}) is a temporary placeholder. Once you know the task, keep the ${code(`${fixedPre}/`)} prefix and rename it once to a short, descriptive ASCII branch name (e.g. ${code(`git branch -m ${fixedPre}/short-topic`)}), and push that renamed branch with ${code('git push -u origin <branch>')}.`;
+    } else if (mode === 'none') {
+      renameLine = `- This branch name (${code(w.branch)}) is a temporary placeholder. Once you know the task, rename it once to a short, descriptive ASCII branch name without a prefix (e.g. ${code('git branch -m short-topic')}), and push that renamed branch with ${code('git push -u origin <branch>')}.`;
+    } else if (!isTaskTemp && !w.branch.includes('/')) {
+      renameLine = `- This branch (${code(w.branch)}) was created with an automatic prefix. Once you know the task, rename it once to add a fitting Conventional Commits prefix (${prefixList} — e.g. ${code(`git branch -m feat/${w.branch}`)} or ${code(`git branch -m fix/${w.branch}`)}), and push that renamed branch with ${code('git push -u origin <branch>')}.`;
+    } else {
+      renameLine = `- This branch name (${code(w.branch)}) is a temporary placeholder. Once you know the task, rename it once to a short, descriptive ASCII branch name with a fitting Conventional Commits prefix (${prefixList} — e.g. ${code('git branch -m feat/short-topic')} or ${code('git branch -m fix/short-topic')}), and push that renamed branch with ${code('git push -u origin <branch>')}.`;
+    }
     lines.push(
-      `- This branch name (${code(w.branch)}) is a temporary placeholder. Once you know the task, rename it once to a short, descriptive ASCII branch name with a standard prefix (e.g. ${code('git branch -m feat/short-topic')} or ${code('git branch -m fix/short-topic')}), and push that renamed branch with ${code('git push -u origin <branch>')}.`,
+      renameLine,
       `- Do not check out or switch to another branch, never push to the default branch, and do not edit files in the original project folder ${code(w.repo)}.`,
     );
   } else {

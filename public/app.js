@@ -969,15 +969,37 @@ function wsSlug(name) {
   if (s.length < 2) return '';
   return /^(assets-src|assets|concept|scratchpad|node_modules|dist|build)$/.test(s) ? `${s}-work` : s;
 }
-/** Same rule as server resolveNaming(): explicit "fix/login-bug", selector prefix, an all-Latin first prompt, and any
- *  Korean (non-Latin) word in the name -> a temporary branch the AI renames (keeping a prefix the user wrote). */
-function wsPreview(name, prefix = 'feat', prompt = '') {
+const WS_BRANCH_PREFIXES = ['feat', 'fix', 'refactor', 'chore', 'docs', 'test', 'perf', 'style', 'ci', 'build', 'revert'];
+function isValidWsPrefix(p) { return p === '' || p === 'auto' || WS_BRANCH_PREFIXES.includes(p); }
+function wsPrefixOptionsHtml(selected = 'auto') {
+  return [
+    `<option value="auto"${selected === 'auto' ? ' selected' : ''}>${t('자동')}</option>`,
+    ...WS_BRANCH_PREFIXES.map((p) => `<option value="${p}"${selected === p ? ' selected' : ''}>${p}/</option>`),
+    `<option value=""${selected === '' ? ' selected' : ''}>${t('접두사 없음')}</option>`,
+  ].join('');
+}
+function wsAutoHint(pv) {
+  if (!pv?.autoNamed) return '';
+  if (pv.prefixMode === 'auto') {
+    return pv.slugAuto
+      ? t('임시 브랜치로 시작하고, AI가 작업 내용에 맞게 접두사와 영문 브랜치 이름으로 정리해줘요')
+      : t('AI가 작업 내용에 맞게 접두사(예: feat/, fix/)를 붙여 브랜치 이름을 정리해줘요');
+  }
+  if (pv.prefixMode === 'fixed' && pv.prefix) {
+    return t('임시 브랜치로 시작하고, AI가 {prefix}/ 접두사를 유지해 영문 브랜치 이름으로 정리해줘요', { prefix: pv.prefix });
+  }
+  return t('임시 브랜치로 시작하고, AI가 접두사 없는 영문 브랜치 이름으로 정리해줘요');
+}
+/** Same rule as server resolveNaming(): explicit "fix/login-bug", auto/fixed/none selector prefix, an all-Latin first prompt
+ *  when prefix is fixed/none, and non-Latin or blank names -> a temporary branch the AI renames. */
+function wsPreview(name, prefix = 'auto', prompt = '') {
   const raw = String(name || '').trim();
   const letters = (text) => String(text || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/\p{L}/gu) || [];
   const foreign = (text) => letters(text).some((c) => !/[A-Za-z]/.test(c));
+  const autoPre = prefix === undefined || prefix === null || String(prefix).trim().toLowerCase() === 'auto';
   const cleanPre = (p) => {
     const v = String(p ?? '').trim().toLowerCase();
-    if (!v || v === 'none') return '';
+    if (!v || v === 'none' || v === 'auto') return '';
     return v.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20);
   };
   const d = new Date();
@@ -989,20 +1011,31 @@ function wsPreview(name, prefix = 'feat', prompt = '') {
     explicit = cleanPre(raw.slice(0, slash));
     if (explicit) rest = raw.slice(slash + 1).trim();
   }
-  const p = explicit || cleanPre(prefix);
-  const out = (slug, autoNamed) => ({ branch: p ? `${p}/${slug}` : slug, explicitPrefix: Boolean(explicit), autoNamed });
-  if (foreign(rest)) return out(auto, true);
+  const useAutoPrefix = !explicit && autoPre;
+  const p = explicit || (useAutoPrefix ? '' : cleanPre(prefix));
+  const prefixMode = explicit ? 'fixed' : (useAutoPrefix ? 'auto' : (p ? 'fixed' : 'none'));
+  const out = (slug, autoNamed, slugAuto) => ({
+    branch: p ? `${p}/${slug}` : slug,
+    prefix: p,
+    prefixMode,
+    explicitPrefix: Boolean(explicit),
+    autoNamed,
+    slugAuto,
+  });
+  if (foreign(rest)) return out(auto, true, true);
   const slug = wsSlug(rest);
-  if (slug) return out(slug, false);
-  const pr = String(prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160);
-  if (!raw && pr) {
-    const ls = letters(pr);
-    if (ls.length > 0 && ls.every((c) => /[A-Za-z]/.test(c))) {
-      const fromPrompt = wsSlug(pr.split(/\s+/).slice(0, 5).join(' '));
-      if (fromPrompt.length >= 3) return out(fromPrompt, false);
+  if (slug) return out(slug, useAutoPrefix, false);
+  if (!useAutoPrefix) {
+    const pr = String(prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (!raw && pr) {
+      const ls = letters(pr);
+      if (ls.length > 0 && ls.every((c) => /[A-Za-z]/.test(c))) {
+        const fromPrompt = wsSlug(pr.split(/\s+/).slice(0, 5).join(' '));
+        if (fromPrompt.length >= 3) return out(fromPrompt, false, false);
+      }
     }
   }
-  return out(auto, true);
+  return out(auto, true, true);
 }
 /** Session rows have a ⋯ button (and a desktop split-open icon): act directly from the list. */
 function onRowMore(e) {
@@ -1926,20 +1959,15 @@ function splitWorkspaceSheet(s, onSplit) {
       const otherBusy = (info.busy || []).filter((b) => !(b.tool === s.tool && b.id === s.id));
       const dirty = info.dirty || 0;
       const canMoveChanges = dirty > 0 && otherBusy.length === 0;
-      let prefix = 'feat', name = '', moveChanges = canMoveChanges;
+      let prefix = 'auto', name = '', moveChanges = canMoveChanges;
 
       box.innerHTML = `
         <div class="wsname-row">
-          <select data-sp-pre aria-label="${t('브랜치 접두사')}">
-            <option value="feat" selected>feat/</option>
-            <option value="fix">fix/</option>
-            <option value="chore">chore/</option>
-            <option value="">${t('접두사 없음')}</option>
-          </select>
-          <input type="text" data-sp-name maxlength="60" autocomplete="off" placeholder="${t('작업 이름 (예: 로그인 버그, login-bug)')}">
+          <select data-sp-pre aria-label="${t('브랜치 접두사')}">${wsPrefixOptionsHtml(prefix)}</select>
+          <input type="text" data-sp-name maxlength="60" autocomplete="off" placeholder="${t('작업 이름 (예: login-bug)')}">
         </div>
         <div class="wsline"><span class="wsbr">${glyph('branch', 'inl')}<code data-sp-slug></code></span><span>${esc(t('지금 작업 중인 브랜치 ({branch})에서 시작', { branch: info.current?.branch || 'HEAD' }))}</span></div>
-        <div class="wshint" data-sp-note hidden>${t('비워두거나 한글이 들어가면 임시 브랜치로 시작하고, AI가 작업 내용에 맞게 영문 브랜치 이름으로 정리해줘요')}</div>
+        <div class="wshint" data-sp-note hidden></div>
         ${dirty > 0 && otherBusy.length > 0 ? `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('원래 폴더에서 다른 AI가 작업 중이라 변경 파일은 옮기지 않고 깨끗한 작업 공간으로만 분리해요.')}</span></div>` : ''}
         ${canMoveChanges ? `<label class="ck"><input type="checkbox" data-sp-move checked><span>${t('커밋하지 않은 변경 {n}개도 새 작업 공간으로 옮기기', { n: dirty })}</span></label>` : ''}
         <div class="wshint">${t('이 대화의 작업 폴더를 새 작업 공간으로 옮기고, 다음 메시지부터 새 폴더·브랜치에서 이어서 작업해요.')}${info.settings?.length ? ' ' + esc(t('설정 파일({files})은 자동으로 복사돼요.', { files: `${info.settings.slice(0, 3).join(', ')}${info.settings.length > 3 ? ' …' : ''}` })) : ''}</div>`;
@@ -1950,7 +1978,10 @@ function splitWorkspaceSheet(s, onSplit) {
         const pv = wsPreview(name, prefix, '');
         $('[data-sp-slug]', box).textContent = pv.branch;
         preEl.disabled = pv.explicitPrefix;
-        $('[data-sp-note]', box).hidden = !pv.autoNamed;
+        const noteEl = $('[data-sp-note]', box);
+        const msg = wsAutoHint(pv);
+        noteEl.textContent = msg;
+        noteEl.hidden = !msg;
       };
       draw();
       preEl.onchange = () => { prefix = preEl.value; draw(); };
@@ -4297,7 +4328,7 @@ function mountNewChatPane(root, opts = {}) {
   };
   // Separate work area (#137): offered only for a git project. "This folder" stays the default; when another AI
   // is already working in this folder, a new work area is recommended instead.
-  const area = { mode: 'here', name: '', prefix: 'feat', base: 'default', baseTouched: false, info: null, for: null, seq: 0, creating: false, sending: false, loading: null };
+  const area = { mode: 'here', name: '', prefix: 'auto', base: 'default', baseTouched: false, info: null, for: null, seq: 0, creating: false, sending: false, loading: null };
   // The choice is part of the draft: after a reload the message comes back, and so must "new work area" (#137 review).
   const areaKey = `${draftKey}:area`;
   const saveArea = () => {
@@ -4315,9 +4346,9 @@ function mountNewChatPane(root, opts = {}) {
   const loadArea = () => {
     if (area.for === cwd) { renderArea(); return area.loading; }
     const my = ++area.seq;
-    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'feat'; area.baseTouched = false;
+    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'auto'; area.baseTouched = false;
     const saved = savedArea();
-    if (saved && saved.cwd === cwd) Object.assign(area, { mode: saved.mode === 'new' ? 'new' : 'here', name: String(saved.name || ''), prefix: saved.prefix !== undefined ? String(saved.prefix) : 'feat', base: saved.base === 'current' ? 'current' : 'default', baseTouched: Boolean(saved.baseTouched) });
+    if (saved && saved.cwd === cwd) Object.assign(area, { mode: saved.mode === 'new' ? 'new' : 'here', name: String(saved.name || ''), prefix: saved.prefix !== undefined && isValidWsPrefix(String(saved.prefix)) ? String(saved.prefix) : 'auto', base: saved.base === 'current' ? 'current' : 'default', baseTouched: Boolean(saved.baseTouched) });
     renderArea();
     area.loading = (async () => {
       let info = null;
@@ -4379,17 +4410,12 @@ function mountNewChatPane(root, opts = {}) {
         <button type="button" class="${isNew ? 'on' : ''}" data-m="new">${glyph('branch')}${t('새 작업 공간')}</button>
       </div>${hint}${isNew ? `<div class="wsnew">
         <div class="wsname-row">
-          <select data-ref="nwsprefix" aria-label="${t('브랜치 접두사')}">
-            <option value="feat"${area.prefix === 'feat' ? ' selected' : ''}>feat/</option>
-            <option value="fix"${area.prefix === 'fix' ? ' selected' : ''}>fix/</option>
-            <option value="chore"${area.prefix === 'chore' ? ' selected' : ''}>chore/</option>
-            <option value=""${area.prefix === '' ? ' selected' : ''}>${t('접두사 없음')}</option>
-          </select>
-          <input type="text" data-ref="nwsname" maxlength="60" autocomplete="off" placeholder="${t('작업 이름 (예: 로그인 버그, login-bug)')}" value="${esc(area.name)}">
+          <select data-ref="nwsprefix" aria-label="${t('브랜치 접두사')}">${wsPrefixOptionsHtml(area.prefix)}</select>
+          <input type="text" data-ref="nwsname" maxlength="60" autocomplete="off" placeholder="${t('작업 이름 (예: login-bug)')}" value="${esc(area.name)}">
         </div>
         <div class="wsline"><span class="wsbr">${glyph('branch', 'inl')}<code data-ref="nwsslug"></code></span>${baseCtl}</div>
         ${subHint}
-        <div class="wshint" data-ref="nwslugnote" hidden>${t('비워두거나 한글이 들어가면 임시 브랜치로 시작하고, AI가 작업 내용에 맞게 영문 브랜치 이름으로 정리해줘요')}</div>
+        <div class="wshint" data-ref="nwslugnote" hidden></div>
         <div class="wshint">${area.base === 'current' ? t('커밋하지 않은 변경은 새 작업 공간으로 옮겨지지 않아요.') + ' ' : ''}${t('원래 폴더는 그대로 두고, 새 폴더와 새 브랜치에서 따로 작업해요. 다른 AI와 파일이 섞이지 않아요.')}${info.settings?.length ? ' ' + esc(t('설정 파일({files})은 자동으로 복사돼요.', { files: `${info.settings.slice(0, 3).join(', ')}${info.settings.length > 3 ? ' …' : ''}` })) : ''}</div>
       </div>` : ''}<div class="wsbusy" data-ref="nwsbusy" hidden><i class="spin"></i><span>${t('새 작업 공간을 만드는 중…')}</span></div>`;
     const drawSlug = () => {
@@ -4400,7 +4426,11 @@ function mountNewChatPane(root, opts = {}) {
       const preEl = $('[data-ref="nwsprefix"]', box);
       if (preEl && !area.creating) preEl.disabled = pv.explicitPrefix;
       const noteEl = $('[data-ref="nwslugnote"]', box);
-      if (noteEl) noteEl.hidden = !pv.autoNamed;
+      if (noteEl) {
+        const msg = wsAutoHint(pv);
+        noteEl.textContent = msg;
+        noteEl.hidden = !msg;
+      }
     };
     drawSlug();
     area.drawSlug = drawSlug;
