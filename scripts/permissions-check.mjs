@@ -188,6 +188,35 @@ await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), [
   const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
   assert(args.includes('sandbox_workspace_write.network_access=true'), `trusted project override should apply: ${JSON.stringify(args)}`);
 }
+// Explicit child `untrusted` overrides parent `trusted` (longest prefix match)
+const childUntrusted = path.join(repo, 'untrusted-child');
+await fs.mkdir(path.join(childUntrusted, '.git'), { recursive: true });
+await fs.mkdir(path.join(childUntrusted, '.codex'), { recursive: true });
+await fs.writeFile(path.join(childUntrusted, '.codex', 'config.toml'), '[sandbox_workspace_write]\nnetwork_access = true\n');
+await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), [
+  '[sandbox_workspace_write]',
+  'network_access = false',
+  `[projects.${JSON.stringify(repo)}]`,
+  'trust_level = "trusted"',
+  `[projects.${JSON.stringify(childUntrusted)}]`,
+  'trust_level = "untrusted"',
+].join('\n'));
+{
+  const args = perms.codexPermArgs('auto', childUntrusted, { home: fakeHome, env: process.env });
+  assert(!args.some((a) => a.includes('network_access=true')), `explicit untrusted child under trusted parent must not relax network: ${JSON.stringify(args)}`);
+}
+// Explicit `default_permissions` profile is preserved untouched in Codex auto mode
+await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), [
+  'default_permissions = "team"',
+  '[permissions.team.network]',
+  'enabled = false',
+].join('\n'));
+{
+  assert.deepEqual(perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env }), []);
+  assert.equal(perms.codexNetworkBlocked('auto', repo, { home: fakeHome, env: process.env }), true);
+  const st = perms.permissionStatus('codex', { home: fakeHome, env: process.env });
+  assert(st.summary.includes('default_permissions=team'), st.summary);
+}
 
 // 4. Codex DNS false positive vs real sandbox block
 const fsBlockItem = { type: 'command_execution', command: "/bin/bash -lc 'git commit -m x'", exit_code: 128, aggregated_output: 'fatal: Read-only file system' };

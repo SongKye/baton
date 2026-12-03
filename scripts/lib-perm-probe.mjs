@@ -45,8 +45,8 @@ export async function probeCodexSandbox(bin) {
     const lockedEmptyRoots = cfg.hasWritableRoots && cfg.writableRoots.length === 0;
     const auto = await run('auto');
     const want = { project: 0 };
-    if (!cfg.unparsedSandbox && !lockedEmptyRoots) { want.git = 0; want.cache = 0; }
-    if (!cfg.unparsedSandbox && cfg.networkAccess !== false) want.net = 0;
+    if (!cfg.unparsedSandbox && !cfg.defaultPermissions && !lockedEmptyRoots) { want.git = 0; want.cache = 0; }
+    if (!cfg.unparsedSandbox && !cfg.defaultPermissions && cfg.networkAccess !== false) want.net = 0;
     const wrong = Object.entries(want).filter(([k, v]) => auto[k] !== v).map(([k]) => k);
     if (wrong.length) throw fail(`"auto" no longer allows ${wrong.join(', ')} under Codex's sandbox (${JSON.stringify(auto)}): check the sandbox_workspace_write options in server/permissions.js`);
     if (cfg.networkAccess === false && auto.net === 0) throw fail('"auto" enabled network even though config.toml sets network_access=false');

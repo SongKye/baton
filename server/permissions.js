@@ -296,16 +296,17 @@ function parseToml(raw) {
   return { ok, data: root };
 }
 
-/** Extract effective sandbox settings (including active `profile` overrides) and trusted project paths from Codex config.toml. */
-function extractCodexSandbox(raw) {
+/** Extract effective sandbox settings (including active `profile` overrides) and project trust entries from Codex config.toml. */
+function extractCodexSandbox(raw, home = os.homedir()) {
   const { ok, data } = parseToml(raw);
-  const hasSandboxMention = /(?:sandbox_mode|sandbox_workspace_write|network_access|writable_roots)/.test(
+  const hasSandboxMention = /(?:sandbox_mode|sandbox_workspace_write|network_access|writable_roots|default_permissions)/.test(
     String(raw || '').replace(/#[^\n]*/g, ''),
   );
-  const out = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [], unparsedSandbox: !ok && hasSandboxMention, trustedPaths: [] };
+  const out = { sandboxMode: null, defaultPermissions: null, networkAccess: null, hasWritableRoots: false, writableRoots: [], unparsedSandbox: !ok && hasSandboxMention, projectTrusts: [] };
   const applyLayer = (layer) => {
     if (!layer || typeof layer !== 'object') return;
     if (typeof layer.sandbox_mode === 'string') out.sandboxMode = layer.sandbox_mode;
+    if (typeof layer.default_permissions === 'string' && layer.default_permissions) out.defaultPermissions = layer.default_permissions;
     const sw = layer.sandbox_workspace_write;
     if (sw && typeof sw === 'object' && !Array.isArray(sw)) {
       if (typeof sw.network_access === 'boolean') out.networkAccess = sw.network_access;
@@ -322,7 +323,9 @@ function extractCodexSandbox(raw) {
   }
   if (data.projects && typeof data.projects === 'object') {
     for (const [p, entry] of Object.entries(data.projects)) {
-      if (entry && typeof entry === 'object' && entry.trust_level === 'trusted') out.trustedPaths.push(path.resolve(p));
+      if (entry && typeof entry === 'object' && (entry.trust_level === 'trusted' || entry.trust_level === 'untrusted')) {
+        out.projectTrusts.push({ path: path.resolve(expandHome(p, home)), trusted: entry.trust_level === 'trusted' });
+      }
     }
   }
   return out;
@@ -344,24 +347,32 @@ function projectCodexConfigPaths(cwd) {
   return found.reverse();
 }
 
-const isDirTrusted = (dir, trustedPaths) => {
+/** Longest-prefix match over trusted/untrusted project entries so an explicit child `untrusted` wins over a parent `trusted`. */
+const isDirTrusted = (dir, projectTrusts) => {
   const abs = path.resolve(dir);
-  return trustedPaths.some((tp) => abs === tp || abs.startsWith(tp + path.sep));
+  let best = null;
+  for (const entry of projectTrusts) {
+    if (abs === entry.path || abs.startsWith(entry.path + path.sep)) {
+      if (!best || entry.path.length > best.path.length) best = entry;
+    }
+  }
+  return Boolean(best?.trusted);
 };
 
 /** Read explicit Codex sandbox settings from user (~/.codex/config.toml) and layered project (.codex/config.toml) files. */
 export function readCodexSandboxConfig(cwd = null, { home = os.homedir(), env = process.env } = {}) {
   const userFile = path.join(codexHomeDir(home, env), 'config.toml');
   const files = [];
-  const merged = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [], unparsedSandbox: false };
-  let trustedPaths = [];
+  const merged = { sandboxMode: null, defaultPermissions: null, networkAccess: null, hasWritableRoots: false, writableRoots: [], unparsedSandbox: false };
+  let projectTrusts = [];
   try {
     const raw = fs.readFileSync(userFile, 'utf8');
     files.push(userFile);
-    const parsed = extractCodexSandbox(raw);
-    trustedPaths = parsed.trustedPaths;
+    const parsed = extractCodexSandbox(raw, home);
+    projectTrusts = parsed.projectTrusts;
     if (parsed.unparsedSandbox) merged.unparsedSandbox = true;
     if (parsed.sandboxMode !== null) merged.sandboxMode = parsed.sandboxMode;
+    if (parsed.defaultPermissions !== null) merged.defaultPermissions = parsed.defaultPermissions;
     if (parsed.networkAccess !== null) merged.networkAccess = parsed.networkAccess;
     if (parsed.hasWritableRoots) {
       merged.hasWritableRoots = true;
@@ -374,10 +385,11 @@ export function readCodexSandboxConfig(cwd = null, { home = os.homedir(), env = 
     let raw;
     try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
     files.push(file);
-    const parsed = extractCodexSandbox(raw);
+    const parsed = extractCodexSandbox(raw, home);
     const projectDir = path.dirname(path.dirname(file));
-    const trusted = isDirTrusted(projectDir, trustedPaths);
+    const trusted = isDirTrusted(projectDir, projectTrusts);
     if (parsed.unparsedSandbox) merged.unparsedSandbox = true;
+    if (parsed.defaultPermissions !== null && trusted) merged.defaultPermissions = parsed.defaultPermissions;
     if (parsed.sandboxMode !== null) {
       // Untrusted project configs cannot escalate sandbox_mode to danger-full-access.
       if (trusted || parsed.sandboxMode !== 'danger-full-access') merged.sandboxMode = parsed.sandboxMode;
@@ -408,7 +420,7 @@ export function codexNetworkBlocked(perm, cwd = null, opts = {}) {
   if (perm === 'full') return false;
   if (perm === 'plan' || perm === 'sandbox-offline') return true;
   const cfg = readCodexSandboxConfig(cwd, opts);
-  if (cfg.unparsedSandbox) return true;
+  if (cfg.unparsedSandbox || cfg.defaultPermissions) return cfg.networkAccess !== true;
   if (perm === 'native') return cfg.sandboxMode !== 'danger-full-access' && cfg.networkAccess !== true;
   return cfg.networkAccess === false;
 }
@@ -574,6 +586,7 @@ export function permissionStatus(tool, { home = os.homedir(), env = process.env,
     let ruleFiles = 0;
     try { ruleFiles = fs.readdirSync(rulesDir).filter((f) => f.endsWith('.rules')).length; } catch { /* none */ }
     const notes = [];
+    if (cfg.defaultPermissions) notes.push(`default_permissions=${cfg.defaultPermissions}`);
     if (cfg.sandboxMode) notes.push(`sandbox_mode=${cfg.sandboxMode}`);
     if (cfg.networkAccess === false) notes.push(t('네트워크 차단 명시됨 (자동에서도 유지)'));
     else if (cfg.networkAccess === true) notes.push(t('네트워크 허용 명시됨'));
@@ -636,6 +649,9 @@ export function codexPermArgs(perm, cwd, opts = {}) {
   if (mode === 'plan') return ['-c', 'sandbox_mode="read-only"'];
   if (mode === 'native') return [];
   const cfg = readCodexSandboxConfig(cwd, opts);
+  // If the user explicitly configured a Codex permission profile (`default_permissions`), don't replace it with
+  // legacy `-c sandbox_mode="workspace-write"` overrides in `auto` (which would drop the profile and re-enable network).
+  if (mode === 'auto' && cfg.defaultPermissions) return [];
   const args = ['-c', 'sandbox_mode="workspace-write"'];
   if (mode === 'sandbox-offline') {
     args.push('-c', 'sandbox_workspace_write.network_access=false');
