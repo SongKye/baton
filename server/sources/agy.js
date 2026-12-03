@@ -66,11 +66,12 @@ async function interactiveIds() {
   return ids;
 }
 
+// No busy_timeout on purpose: DatabaseSync is synchronous, so waiting on a lock agy holds would freeze the
+// whole server (HTTP, SSE, runners). Fail fast instead; callers fall back to cached rows and retry next rebuild.
 function openRO(file) {
-  const db = new DatabaseSync(file, { readOnly: true });
-  try { db.exec('PRAGMA busy_timeout = 1000'); } catch { /* ignore */ }
-  return db;
+  return new DatabaseSync(file, { readOnly: true });
 }
+const isLockError = (e) => /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked/i.test(String(e?.message || e));
 
 // Go's zero time.Time serializes as "0001-01-01 00:00:00+00:00" (-62135596800000 ms, truthy!),
 // which sinks affected sessions to the very bottom of every list ("2027 years ago"). Reject anything
@@ -81,7 +82,8 @@ export function parseAgyTime(s) {
   if (s == null || s === '') return null;
   if (typeof s === 'number') {
     if (!Number.isFinite(s) || s <= 0) return null;
-    const ms = s > 1e15 ? Math.floor(s / 1e6) : s > 1e12 ? Math.floor(s) : s > 1e9 ? Math.floor(s * 1000) : 0;
+    // ns (~1.8e18), µs (~1.8e15), ms (~1.8e12), s (~1.8e9)
+    const ms = s > 1e17 ? Math.floor(s / 1e6) : s > 1e14 ? Math.floor(s / 1e3) : s > 1e11 ? Math.floor(s) : s > 1e8 ? Math.floor(s * 1000) : 0;
     return ms >= MIN_VALID_TS ? ms : null;
   }
   const str = String(s).trim();
@@ -94,11 +96,11 @@ export function parseAgyTime(s) {
   return Number.isFinite(ms) && ms >= MIN_VALID_TS ? ms : null;
 }
 
+/** Local path for a file: URI or absolute path; anything else (ids, titles, model names) is not a cwd. */
 function uriToPath(u) {
-  if (!u) return null;
-  const s = String(u);
-  if (!s.startsWith('file:')) return s;
-  try { return fileURLToPath(s); } catch { return null; }
+  if (typeof u !== 'string' || !u) return null;
+  if (u.startsWith('file:')) { try { return fileURLToPath(u); } catch { return null; } }
+  return path.isAbsolute(u) ? u : null;
 }
 
 /**
@@ -109,30 +111,25 @@ function uriToPath(u) {
  */
 function readFtsSummaries(db) {
   const map = new Map();
+  const toMs = (col) => `CASE WHEN typeof(${col}) NOT IN ('integer', 'real') THEN 0
+      WHEN ${col} > 100000000000000000 THEN CAST(${col} / 1000000 AS INTEGER)
+      WHEN ${col} > 100000000000000 THEN CAST(${col} / 1000 AS INTEGER)
+      WHEN ${col} > 100000000000 THEN CAST(${col} AS INTEGER)
+      WHEN ${col} > 100000000 THEN CAST(${col} * 1000 AS INTEGER)
+      ELSE 0 END`;
   try {
-    const rows = db.prepare(`
-      SELECT conversation_id,
-             MAX(CASE WHEN typeof(last_modified_time) IN ('integer', 'real') AND last_modified_time > 1000000000000000 THEN CAST(last_modified_time / 1000000 AS INTEGER)
-                      WHEN typeof(last_modified_time) IN ('integer', 'real') AND last_modified_time > 1000000000000 THEN CAST(last_modified_time AS INTEGER)
-                      WHEN typeof(last_modified_time) IN ('integer', 'real') AND last_modified_time > 1000000000 THEN CAST(last_modified_time * 1000 AS INTEGER)
-                      ELSE 0 END) AS lmt_ms,
-             MAX(CASE WHEN typeof(last_step_created_at) IN ('integer', 'real') AND last_step_created_at > 1000000000000000 THEN CAST(last_step_created_at / 1000000 AS INTEGER)
-                      WHEN typeof(last_step_created_at) IN ('integer', 'real') AND last_step_created_at > 1000000000000 THEN CAST(last_step_created_at AS INTEGER)
-                      WHEN typeof(last_step_created_at) IN ('integer', 'real') AND last_step_created_at > 1000000000 THEN CAST(last_step_created_at * 1000 AS INTEGER)
-                      ELSE 0 END) AS lsc_ms,
-             MAX(step_count) AS steps,
-             MAX(CASE WHEN title != '' THEN title ELSE NULL END) AS title
-      FROM conversations_fts
-      GROUP BY conversation_id
-    `).all();
+    // One row per chunk (only the small columns). agy writes title/step_count/time on the first chunk and
+    // zero-fills the rest, so the title comes from the newest chunk that has one, not from MAX(title).
+    const rows = db.prepare(`SELECT conversation_id, ${toMs('last_modified_time')} AS lmt_ms,
+        ${toMs('last_step_created_at')} AS lsc_ms, step_count, title FROM conversations_fts`).all();
     for (const r of rows) {
       if (!r.conversation_id) continue;
-      const updated = Math.max(parseAgyTime(r.lmt_ms) || 0, parseAgyTime(r.lsc_ms) || 0) || null;
-      map.set(r.conversation_id, {
-        updated,
-        steps: Number(r.steps) || 0,
-        title: r.title ? cleanPrompt(r.title) : '',
-      });
+      const t = Math.max(parseAgyTime(r.lmt_ms) || 0, parseAgyTime(r.lsc_ms) || 0);
+      let e = map.get(r.conversation_id);
+      if (!e) map.set(r.conversation_id, e = { updated: null, steps: 0, title: '', titleTs: -1 });
+      if (t && t > (e.updated || 0)) e.updated = t;
+      e.steps = Math.max(e.steps, Number(r.step_count) || 0);
+      if (r.title && t > e.titleTs) { e.title = cleanPrompt(r.title); e.titleTs = t; }
     }
   } catch { /* FTS table absent or older agy schema */ }
   return map;
@@ -163,8 +160,10 @@ async function readSummaryRows() {
       try { ws = JSON.parse(r.workspace_uris || '[]'); } catch { /* ignore */ }
       const cwd = uriToPath(ws[0]);
       const fts = ftsById.get(r.conversation_id);
-      const updated = Math.max(parseAgyTime(r.last_modified_time) || 0, fts?.updated || 0) || null;
-      const created = parseAgyTime(r.last_user_input_time) || updated;
+      const ownUpdated = parseAgyTime(r.last_modified_time);
+      const updated = Math.max(ownUpdated || 0, fts?.updated || 0) || null;
+      // null when unknown, so listAgy can use the transcript's first step instead of the latest activity
+      const created = parseAgyTime(r.last_user_input_time);
       const steps = Math.max(Number(r.step_count) || 0, fts?.steps || 0);
       const preview = cleanPrompt(r.preview || '') || fts?.title || '';
       const isSub = (r.nesting_depth || 0) > 0 || Boolean(r.parent_conversation_id);
@@ -177,6 +176,8 @@ async function readSummaryRows() {
         updated,
         steps,
         busy: Boolean(r.not_fully_idle) || Boolean(r.status && !/IDLE/.test(r.status)),
+        // Row was reset to agy's initial zero-time stub by a concurrent run: its status/nesting may be stale too.
+        stub: !ownUpdated,
         isSub,
         agentName: r.agent_name || null,
         runStatus: r.status || null,
@@ -205,11 +206,15 @@ async function presentConversationFiles() {
     const fileMtime = hasWal ? Math.max(st.mtimeMs, wal.mtimeMs) : st.mtimeMs;
     const fileCreated = st.birthtimeMs >= MIN_VALID_TS ? st.birthtimeMs : fileMtime;
     const fileStamp = `${st.mtimeMs}:${st.size}:${hasWal ? `${wal.mtimeMs}:${wal.size}` : ''}`;
-    return { id: name.slice(0, -3), file, fileMtime, fileCreated, fileStamp };
+    return { id: name.slice(0, -3), file, fileMtime, fileCreated, fileStamp, walActive: hasWal };
   }));
   for (const item of stats) if (item) present.set(item.id, item);
   return present;
 }
+
+// agy startup touches every conversation .db (mtime jumps to now), so a bare mtime would float month-old
+// sessions to the top. Trust it only while the WAL holds unflushed writes; otherwise use the creation time.
+const fallbackTime = (info) => (info.walActive ? info.fileMtime : info.fileCreated) || info.fileMtime;
 
 export async function listAgy() {
   const [present, summaryRows, typed] = await Promise.all([
@@ -235,12 +240,20 @@ export async function listAgy() {
     // appears newer than the summary (cached by file+WAL stamp, so unchanged DBs cost zero opens).
     const needsInspect = !r.updated || !r.steps || (!r.title && !r.preview) || !r.cwd || info.fileMtime > r.updated + 5000;
     const meta = needsInspect ? inspectTranscript(info.file, info.fileStamp) : null;
-    const steps = Math.max(r.steps || 0, meta?.steps || 0);
-    const updated = Math.max(r.updated || 0, meta?.lastTs || 0) || info.fileMtime;
+    // agy's step_count and COUNT(*) of steps differ (e.g. 209 vs 216), so only switch to the transcript
+    // count when the summary is missing it or is clearly behind the transcript; otherwise the number
+    // would flip depending on whether this call happened to inspect the file.
+    const summaryBehind = !r.steps || Boolean(meta?.lastTs && meta.lastTs > (r.updated || 0) + 5000);
+    const steps = summaryBehind ? Math.max(r.steps || 0, meta?.steps || 0) : r.steps;
+    const updated = Math.max(r.updated || 0, meta?.lastTs || 0) || fallbackTime(info);
     const created = r.created || meta?.firstTs || updated;
     const cwd = r.cwd || meta?.cwd || null;
     const preview = r.preview || meta?.firstPrompt || '';
-    const isSub = r.isSub || Boolean(meta?.hasParent);
+    // Trust the summary's nesting_depth/parent_conversation_id; parent_references only decides for stubs
+    // (whose nesting columns were reset) — a resumed/forked top-level session must not turn into a sub.
+    const isSub = r.isSub || Boolean(r.stub && meta?.hasParent);
+    // A stub may keep RUNNING after the run ended; only believe it while the transcript WAL holds writes.
+    const busy = r.busy && (!r.stub || info.walActive);
     const automated = !batonIds.has(r.id) && (isSub || isTempCwd(cwd) || !typed.has(r.id));
     rows.push({
       tool: 'agy',
@@ -248,7 +261,7 @@ export async function listAgy() {
       title: r.title || clip(oneLine(preview), 80) || (r.agentName ? `${r.agentName} ${tr('서브에이전트')}` : tr('(제목 없음)')),
       cwd,
       created,
-      busy: r.busy,
+      busy,
       updated,
       firstPrompt: clip(oneLine(preview), 240),
       steps,
@@ -266,6 +279,8 @@ export async function listAgy() {
 
   // Also surface orphan conversation DBs missing from conversation_summaries (e.g. concurrent reconciliation
   // dropped a newly created row, or conversation_summaries.db was temporarily unavailable).
+  // Deleted conversations don't come back through here: agy removes the .db and leaves the summary row
+  // (checked on a real install, 2026-12-03: 378 summary rows, 50 .db files, 0 orphans).
   for (const [id, info] of present) {
     if (seenIds.has(id)) continue;
     const meta = inspectTranscript(info.file, info.fileStamp);
@@ -274,7 +289,7 @@ export async function listAgy() {
     if (meta && !meta.steps && !meta.firstPrompt && !meta.cwd && !isBaton) continue;
     const cwd = meta?.cwd || null;
     const preview = meta?.firstPrompt || '';
-    const updated = meta?.lastTs || info.fileMtime;
+    const updated = meta?.lastTs || fallbackTime(info);
     const created = meta?.firstTs || info.fileCreated || updated;
     const isSub = Boolean(meta?.hasParent);
     const automated = !isBaton && (isSub || isTempCwd(cwd) || !typed.has(id));
@@ -322,11 +337,13 @@ function inspectTranscript(file, stamp) {
   let db;
   try { db = openRO(file); } catch { return null; }
   const meta = { steps: 0, firstTs: null, lastTs: null, firstPrompt: '', cwd: null, hasParent: false };
+  let locked = false;
+  // Each query is independent (older schemas / minimal fixtures lack some tables). A lock error means agy is
+  // mid-write: return what we got but don't cache it, so the next rebuild retries instead of keeping zeros.
+  const guard = (fn) => { try { fn(); } catch (e) { if (isLockError(e)) locked = true; } };
   try {
-    try {
-      meta.steps = Number(db.prepare('SELECT COUNT(*) AS n FROM steps').get()?.n) || 0;
-    } catch { /* no steps table or unreadable file */ }
-    try {
+    guard(() => { meta.steps = Number(db.prepare('SELECT COUNT(*) AS n FROM steps').get()?.n) || 0; });
+    guard(() => {
       for (const r of db.prepare('SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC LIMIT 5').all()) {
         const ts = metadataTs(r.metadata);
         if (ts) { meta.firstTs = ts; break; }
@@ -335,8 +352,8 @@ function inspectTranscript(file, stamp) {
         const ts = metadataTs(r.metadata);
         if (ts) { meta.lastTs = ts; break; }
       }
-    } catch { /* metadata column absent */ }
-    try {
+    });
+    guard(() => {
       const r = db.prepare('SELECT step_payload FROM steps WHERE step_type = 14 AND step_payload IS NOT NULL ORDER BY idx ASC LIMIT 1').get();
       if (r?.step_payload) {
         const lv = leaves(Buffer.from(r.step_payload));
@@ -344,21 +361,19 @@ function inspectTranscript(file, stamp) {
         const m = t.match(/\n*\[Baton 첨부 이미지 \d+장[^\]]*\][\s\S]*$/); // attachment footer Baton adds (see readAgy)
         meta.firstPrompt = cleanPrompt(m ? t.slice(0, m.index) : t);
       }
-    } catch { /* ignore */ }
-    try {
+    });
+    guard(() => {
       const r = db.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get();
       if (r?.data) {
         const lv = leaves(Buffer.from(r.data));
-        meta.cwd = uriToPath(first(lv, '1.1') || first(lv, '1.2') || first(lv, '7'));
+        meta.cwd = uriToPath(first(lv, '1.1')) || uriToPath(first(lv, '1.2')) || uriToPath(first(lv, '7'));
       }
-    } catch { /* table absent */ }
-    try {
-      meta.hasParent = Boolean(db.prepare('SELECT 1 FROM parent_references LIMIT 1').get());
-    } catch { /* table absent */ }
+    });
+    guard(() => { meta.hasParent = Boolean(db.prepare('SELECT 1 FROM parent_references LIMIT 1').get()); });
   } finally {
     try { db.close(); } catch { /* ignore */ }
   }
-  transcriptCache.set(file, { stamp, meta });
+  if (!locked) transcriptCache.set(file, { stamp, meta });
   return meta;
 }
 

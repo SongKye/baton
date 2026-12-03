@@ -44,6 +44,7 @@ assert.equal(parseAgyTime('2026-12-03 04:37:13.539593358+00:00'), Date.parse('20
 assert.equal(parseAgyTime(1796271659749585100), 1796271659749);
 assert.equal(parseAgyTime(1796271659749), 1796271659749);
 assert.equal(parseAgyTime(1796271659), 1796271659000);
+assert.equal(parseAgyTime(1796271659749585), 1796271659749, 'microseconds are not mistaken for nanoseconds');
 
 const agyRoot = path.join(os.homedir(), '.gemini', 'antigravity-cli');
 const convDir = path.join(agyRoot, 'conversations');
@@ -51,7 +52,7 @@ await fs.mkdir(convDir, { recursive: true });
 const projDir = path.join(os.homedir(), 'workspace', 'demo-proj');
 await fs.mkdir(projDir, { recursive: true });
 
-function makeConvDb(id, { steps = [], cwd = null, hasParent = false } = {}) {
+function makeConvDb(id, { steps = [], cwd = null, hasParent = false, trajBlob = null } = {}) {
   const file = path.join(convDir, `${id}.db`);
   const db = new DatabaseSync(file);
   db.exec(`
@@ -61,7 +62,8 @@ function makeConvDb(id, { steps = [], cwd = null, hasParent = false } = {}) {
   `);
   const ins = db.prepare('INSERT INTO steps (idx, step_type, step_payload, metadata) VALUES (?, ?, ?, ?)');
   steps.forEach((s, idx) => ins.run(idx, s.type, s.payload || null, s.sec ? metaWithSec(s.sec) : null));
-  if (cwd) db.prepare("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(trajMetaWithCwd(cwd));
+  const blob = trajBlob || (cwd ? trajMetaWithCwd(cwd) : null);
+  if (blob) db.prepare("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(blob);
   if (hasParent) db.prepare('INSERT INTO parent_references (parent_id) VALUES (?)').run('parent-conv');
   db.close();
   return file;
@@ -177,6 +179,44 @@ makeConvDb('orphan-session', {
 // Case G: Empty non-Baton orphan stub should be ignored.
 makeConvDb('empty-orphan', { steps: [] });
 
+// Case K: Top-level session (summary nesting_depth 0) whose transcript has parent_references (resumed/forked)
+// and whose file mtime was touched. It must stay top-level, and keep agy's own step_count (2) instead of
+// flipping to COUNT(*) (3) just because this call inspected the file.
+const T_MID = Math.floor(Date.parse('2026-11-20T01:00:00Z') / 1000);
+const forkFile = makeConvDb('top-with-parent', {
+  cwd: projDir,
+  hasParent: true,
+  steps: [
+    { type: 14, payload: userStepPayload('이어서 작업'), sec: T_MID },
+    { type: 15, sec: T_MID + 5 },
+    { type: 15, sec: T_MID + 10 },
+  ],
+});
+insSum.run('top-with-parent', '', '이어서 작업', 2, '2026-11-20 01:00:10+00:00', wsJson, 'CASCADE_RUN_STATUS_IDLE', '2026-11-20 01:00:00+00:00');
+await fs.utimes(forkFile, futureTouch, futureTouch);
+
+// Case L: trajectory_metadata_blob field 1.1 holds a non-URI string; it must not become the cwd.
+makeConvDb('junk-cwd', {
+  trajBlob: ldField(1, Buffer.concat([ldField(1, '8f1c2d3e-not-a-path'), ldField(2, pathToFileURL(projDir).href)])),
+  steps: [{ type: 14, payload: userStepPayload('폴더 칸에 잡음'), sec: T_MID + 20 }],
+});
+insSum.run('junk-cwd', '', '폴더 칸에 잡음', 1, '2026-11-20 01:00:20+00:00', '[]', 'CASCADE_RUN_STATUS_IDLE', '2026-11-20 01:00:20+00:00');
+makeConvDb('junk-cwd-only', {
+  trajBlob: ldField(1, ldField(1, 'gemini-model-name')),
+  steps: [{ type: 14, payload: userStepPayload('폴더 없음'), sec: T_MID + 30 }],
+});
+insSum.run('junk-cwd-only', '', '폴더 없음', 1, '2026-11-20 01:00:30+00:00', '[]', 'CASCADE_RUN_STATUS_IDLE', '2026-11-20 01:00:30+00:00');
+
+// Case M: Stub recovered from FTS with several titled chunks: the newest chunk's title wins, not MAX(title).
+makeConvDb('multi-title', { cwd: projDir, steps: [{ type: 15, sec: T_MID + 40 }] });
+insSum.run('multi-title', '', '', 0, ZERO_TIME, wsJson, 'CASCADE_RUN_STATUS_IDLE', ZERO_TIME);
+insFts.run('multi-title', BigInt(T_MID + 40) * 1000000000n, 5, BigInt(T_MID + 40) * 1000000000n, 'Add tests');
+insFts.run('multi-title', BigInt(T_MID) * 1000000000n, 3, BigInt(T_MID) * 1000000000n, '이전 제목');
+
+// Case N: A real (non-stub) RUNNING row stays busy; the stale RUNNING stub (Case B) does not.
+makeConvDb('running-real', { cwd: projDir, steps: [{ type: 14, payload: userStepPayload('실행 중'), sec: T_MID + 50 }] });
+insSum.run('running-real', '', '실행 중', 1, '2026-11-20 01:00:50+00:00', wsJson, 'CASCADE_RUN_STATUS_RUNNING', '2026-11-20 01:00:50+00:00');
+
 sumDb.close();
 
 let rows = await listAgy();
@@ -191,6 +231,7 @@ assert.equal(a.title, '이슈 185 검토 요청');
 assert.equal(a.cwd, projDir);
 assert.equal(a.automated, true);
 assert.equal(a.background, true);
+assert.equal(a.created, (Math.floor(T_FTS_MS / 1000) - 90) * 1000, 'created comes from the first transcript step, not the FTS update time');
 
 // Verify Case B (transcript DB fallback when FTS has no row yet)
 const b = byId.get('zero-no-fts');
@@ -199,6 +240,7 @@ assert.equal(b.updated, T_LIVE_LAST * 1000);
 assert.equal(b.created, T_LIVE_FIRST * 1000);
 assert.equal(b.steps, 2);
 assert.equal(b.title, '세션이 왜 안 보이지?');
+assert.equal(b.busy, false, 'a zero-time stub with no WAL activity is not trusted as running');
 
 // Verify Case C (stale summary upgraded from newer transcript DB)
 const c = byId.get('stale-summary');
@@ -224,6 +266,15 @@ assert.equal(f.title, '요약 DB에서 누락된 세션');
 assert.equal(f.steps, 2);
 assert.equal(f.updated, (T_TURN2 + 90) * 1000);
 assert.equal(byId.has('empty-orphan'), false, 'empty non-Baton orphan must be excluded');
+
+// Verify Case K-N
+const k = byId.get('top-with-parent');
+assert.equal(k.sub, false, 'summary says top-level; parent_references must not override it');
+assert.equal(k.steps, 2, "agy's step_count is kept when the summary is not behind the transcript");
+assert.equal(byId.get('junk-cwd').cwd, projDir, 'non-URI field 1.1 is skipped, field 1.2 file URI is used');
+assert.equal(byId.get('junk-cwd-only').cwd, null, 'a non-path string never becomes the cwd');
+assert.equal(byId.get('multi-title').title, 'Add tests');
+assert.equal(byId.get('running-real').busy, true);
 
 // Verify sorting order puts recent recovered sessions above touched-old.
 rows.sort((x, y) => (y.updated || 0) - (x.updated || 0));
