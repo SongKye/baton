@@ -3563,30 +3563,113 @@ const userBubble = (text, imgs = []) => `<div class="msg-user msg-new">${imgs.le
 const imgPayload = (imgs) => (imgs?.length ? imgs.map((a) => ({ mime: a.mime, data: a.data })) : undefined);
 
 // ---------------------------------------------------------------- @ picker
-// Type @ to search this chat's files, folders and skills; picking one just writes text into the prompt.
+// Type @ to search this chat's files, folders, skills and MCP servers; picking one writes text at the cursor.
 const MENTION_CACHE = new Map();
-const mentionScore = (text, q) => {
+const MENTION_ALL_CAPS = { skill: 5, mcp: 4, file: 8 };
+const MENTION_FILE_CAP = 80;
+const MENTION_SEARCH_ALL_CAP = 30;
+const MENTION_SEARCH_FILE_CAP = 60;
+const mentionScore = (text, q, desc = '') => {
   if (!q) return 0;
-  const s = text.toLowerCase();
+  const s = String(text || '').toLowerCase();
   const base = s.replace(/\/$/, '').split('/').pop();
   if (base.startsWith(q)) return 0;
   if (base.includes(q)) return 1;
   if (s.includes(q)) return 2;
   let i = 0;
   for (const c of s) if (c === q[i]) i++;
-  return i === q.length ? 3 : -1;
+  if (i === q.length) return 3;
+  if (desc && String(desc).toLowerCase().includes(q)) return 4;
+  return -1;
 };
-// Each CLI's own way to ask for a skill; the ones without one get a plain sentence.
-const skillText = (tool, name) => (tool === 'claude' ? `/${name}` : tool === 'codex' ? `$${name}` : t('「{name}」 스킬을 써서', { name }));
-// another CLI's skill: this CLI can't load it by name, so point the agent at the file
-const borrowText = (p) => t('`{path}` 스킬 파일을 읽고 그대로 따라서', { path: p });
-const mcpText = (name) => t('「{name}」 MCP를 써서', { name });
 const mentionPath = (p) => (/\s/.test(p) ? `@"${p}"` : `@${p}`);
+// Inline text inserted at the cursor: Claude Code slash commands only trigger at index 0, Codex $skill works anywhere.
+const mentionText = (tool, r, atStart) => {
+  if (r.kind === 'dir' || r.kind === 'file') return mentionPath(r.x);
+  if (r.kind === 'skill') {
+    if (tool === 'claude' && atStart) return `/${r.x.name}`;
+    if (tool === 'codex') return `$${r.x.name}`;
+    return t('「{name}」 스킬', { name: r.x.name });
+  }
+  if (r.kind === 'other') return t('`{path}` 스킬', { path: r.x.path });
+  return t('「{name}」 MCP', { name: r.x.name });
+};
+const applyMentionInsert = (value, tok, tool, r) => {
+  const head = value.slice(0, tok.start), tail = value.slice(tok.end);
+  const ins = mentionText(tool, r, head.length === 0) + ' ';
+  return { value: head + ins + tail.replace(/^ /, ''), caret: head.length + ins.length };
+};
+
+function buildMentionView(d, qRaw, tab) {
+  const q = String(qRaw || '').toLowerCase();
+  const rank = (arr, kind, text, desc) => arr
+    .map((x) => ({ x, kind, s: mentionScore(text(x), q, desc ? desc(x) : '') }))
+    .filter((r) => r.s >= 0)
+    .sort((a, b) => a.s - b.s);
+
+  const skills = q ? rank(d.skills, 'skill', (x) => x.name, (x) => x.description) : d.skills.map((x) => ({ x, kind: 'skill', s: 0 }));
+  const others = q ? rank(d.others, 'other', (x) => x.name, (x) => x.description) : d.others.map((x) => ({ x, kind: 'other', s: 0 }));
+  const mcp = q ? rank(d.mcp, 'mcp', (x) => x.name) : d.mcp.map((x) => ({ x, kind: 'mcp', s: 0 }));
+  const files = q
+    ? [...rank(d.dirs, 'dir', (x) => x), ...rank(d.files, 'file', (x) => x)]
+      .sort((a, b) => a.s - b.s || (a.kind === b.kind ? a.x.length - b.x.length : a.kind === 'dir' ? -1 : 1))
+    : [...d.dirs.filter((x) => !x.slice(0, -1).includes('/')).map((x) => ({ x, kind: 'dir', s: 0 })),
+       ...d.files.filter((x) => !x.includes('/')).map((x) => ({ x, kind: 'file', s: 0 }))];
+
+  const allSkillTotal = d.skills.length + d.others.length;
+  const allFileTotal = d.dirs.length + d.files.length;
+  const tabs = [{ id: 'all', label: t('전체'), count: null }];
+  if (allSkillTotal > 0) tabs.push({ id: 'skill', label: t('스킬'), count: skills.length + others.length });
+  if (d.mcp.length > 0) tabs.push({ id: 'mcp', label: 'MCP', count: mcp.length });
+  if (allFileTotal > 0 || d.truncated) tabs.push({ id: 'file', label: t('파일'), count: d.truncated && !allFileTotal ? null : files.length });
+
+  const singleCat = tabs.length === 2 ? tabs[1].id : null;
+  const activeTab = singleCat || (tabs.some((x) => x.id === tab) ? tab : 'all');
+  const rows = [];
+
+  if (activeTab === 'skill') {
+    if (skills.length && others.length) rows.push({ sec: t('이 도구 스킬') });
+    for (const r of skills) rows.push(r);
+    if (others.length) {
+      rows.push({ sec: t('다른 도구 스킬') });
+      for (const r of others) rows.push(r);
+    }
+  } else if (activeTab === 'mcp') {
+    for (const r of mcp) rows.push(r);
+  } else if (activeTab === 'file') {
+    const cap = q ? MENTION_SEARCH_FILE_CAP : MENTION_FILE_CAP;
+    for (const r of files.slice(0, cap)) rows.push(r);
+  } else if (!q) {
+    const allSk = [...skills, ...others];
+    if (allSk.length) {
+      rows.push({ sec: t('스킬') });
+      for (const r of allSk.slice(0, MENTION_ALL_CAPS.skill)) rows.push(r);
+      if (allSk.length > MENTION_ALL_CAPS.skill) rows.push({ kind: 'more', label: t('스킬 {n}개 모두 보기', { n: allSk.length }), action: { tab: 'skill' } });
+    }
+    if (mcp.length) {
+      rows.push({ sec: 'MCP' });
+      for (const r of mcp.slice(0, MENTION_ALL_CAPS.mcp)) rows.push(r);
+      if (mcp.length > MENTION_ALL_CAPS.mcp) rows.push({ kind: 'more', label: t('MCP {n}개 모두 보기', { n: mcp.length }), action: { tab: 'mcp' } });
+    }
+    if (files.length) {
+      rows.push({ sec: t('폴더 · 파일') });
+      for (const r of files.slice(0, MENTION_ALL_CAPS.file)) rows.push(r);
+      if (files.length > MENTION_ALL_CAPS.file) rows.push({ kind: 'more', label: t('폴더·파일 {n}개 모두 보기', { n: files.length }), action: { tab: 'file' } });
+    }
+  } else {
+    const order = { skill: 0, other: 1, mcp: 2, dir: 3, file: 4 };
+    const merged = [...skills, ...others, ...mcp, ...files]
+      .sort((a, b) => a.s - b.s || order[a.kind] - order[b.kind] || (typeof a.x !== 'string' ? 0 : a.x.length - b.x.length));
+    for (const r of merged.slice(0, MENTION_SEARCH_ALL_CAP)) rows.push(r);
+  }
+
+  return { tabs: tabs.length > 2 ? tabs : [], activeTab, rows };
+}
 
 function wireMention(root, tool, ta, ctx, onChange) {
   const box = $('[data-ref="mention"]', root);
   if (!box || !ctx) return { key: () => false };
-  let items = [], sel = 0, tok = null, seq = 0;
+  let items = [], sel = 0, tok = null, seq = 0, tab = 'all', lastData = null;
   const cacheKey = () => `${tool}|${JSON.stringify(ctx())}`;
   const load = async () => {
     const k = cacheKey();
@@ -3599,7 +3682,7 @@ function wireMention(root, tool, ta, ctx, onChange) {
     MENTION_CACHE.set(k, { at: Date.now(), data });
     return data;
   };
-  const close = () => { box.hidden = true; items = []; tok = null; seq++; };
+  const close = () => { box.hidden = true; items = []; tok = null; tab = 'all'; lastData = null; seq++; };
   const token = () => {
     if (ta.selectionStart !== ta.selectionEnd) return null;
     const before = ta.value.slice(0, ta.selectionStart);
@@ -3607,32 +3690,40 @@ function wireMention(root, tool, ta, ctx, onChange) {
     return m ? { start: before.length - m[2].length - 1, end: ta.selectionStart, q: m[2] } : null;
   };
   const draw = (d) => {
-    const q = tok.q.toLowerCase();
-    let list;
-    if (!q) {
-      list = [...d.skills.slice(0, 4).map((x) => ({ x, kind: 'skill' })), ...d.others.slice(0, 2).map((x) => ({ x, kind: 'other' })), ...d.mcp.slice(0, 2).map((x) => ({ x, kind: 'mcp' })),
-        ...d.dirs.filter((x) => !x.slice(0, -1).includes('/')).map((x) => ({ x, kind: 'dir' })),
-        ...d.files.filter((x) => !x.includes('/')).map((x) => ({ x, kind: 'file' }))];
-    } else {
-      const rank = (arr, kind, text) => arr.map((x) => ({ x, kind, s: mentionScore(text(x), q) })).filter((r) => r.s >= 0);
-      const order = { skill: 0, other: 1, mcp: 2, dir: 3, file: 4 };
-      list = [...rank(d.skills, 'skill', (x) => x.name), ...rank(d.others, 'other', (x) => x.name), ...rank(d.mcp, 'mcp', (x) => x.name), ...rank(d.dirs, 'dir', (x) => x), ...rank(d.files, 'file', (x) => x)]
-        .sort((a, b) => a.s - b.s || order[a.kind] - order[b.kind] || (typeof a.x !== 'string' ? 0 : a.x.length - b.x.length));
-    }
-    items = list.slice(0, 10);
+    lastData = d;
+    const view = buildMentionView(d, tok.q, tab);
+    tab = view.activeTab;
+    items = view.rows.filter((r) => !r.sec);
     sel = Math.min(sel, Math.max(0, items.length - 1));
-    const empty = d.truncated && !d.files.length ? t('이 폴더는 너무 커서 파일 목록을 보여주지 않아요') : t('찾는 파일·폴더·스킬·MCP가 없어요');
-    box.innerHTML = !items.length ? `<div class="mention-empty">${empty}</div>` : items.map((r, i) => {
+    const empty = (view.activeTab === 'file' || view.activeTab === 'all') && d.truncated && !d.files.length
+      ? t('이 폴더는 너무 커서 파일 목록을 보여주지 않아요')
+      : view.activeTab === 'skill' ? t('찾는 스킬이 없어요')
+        : view.activeTab === 'mcp' ? t('찾는 MCP가 없어요')
+          : view.activeTab === 'file' ? t('찾는 파일·폴더가 없어요')
+            : t('찾는 파일·폴더·스킬·MCP가 없어요');
+    const tabsHtml = view.tabs.length
+      ? `<div class="mention-tabs" role="tablist">${view.tabs.map((tb) => `<button type="button" class="mention-tab${tb.id === view.activeTab ? ' on' : ''}" role="tab" aria-selected="${tb.id === view.activeTab}" data-tab="${tb.id}">${esc(tb.label)}${tb.count != null ? `<span>${tb.count}</span>` : ''}</button>`).join('')}</div>`
+      : '';
+    let idx = 0;
+    const listHtml = !items.length ? `<div class="mention-empty">${empty}</div>` : view.rows.map((r) => {
+      if (r.sec) return `<div class="mention-sec">${esc(r.sec)}</div>`;
+      const i = idx++;
+      if (r.kind === 'more') {
+        return `<div class="mention-item mention-more${i === sel ? ' on' : ''}" role="option" data-i="${i}"><span class="mi">${ICON.chev}</span><b>${esc(r.label)}</b></div>`;
+      }
       const sk = r.kind === 'skill' || r.kind === 'other' || r.kind === 'mcp';
       const icon = glyph(r.kind === 'mcp' ? 'plug' : sk ? 'spark' : r.kind === 'dir' ? 'folder' : 'file');
       const path0 = sk ? '' : r.x.replace(/\/$/, '');
       const name = sk ? r.x.name : path0.split('/').pop() + (r.kind === 'dir' ? '/' : '');
-      const sub = r.kind === 'mcp' ? t('MCP 서버') : r.kind === 'other' ? `${t('{name} 스킬', { name: TOOL[r.x.from]?.name || r.x.from })}${r.x.description ? ` · ${r.x.description}` : ''}`
-        : sk ? (r.x.description || t('스킬')) : path0.includes('/') ? path0.slice(0, path0.lastIndexOf('/') + 1) : '';
+      const sub = r.kind === 'mcp' ? t('MCP 서버')
+        : r.kind === 'other' ? `${t('{name} 스킬', { name: TOOL[r.x.from]?.name || r.x.from })}${r.x.description ? ` · ${r.x.description}` : ''}`
+          : r.kind === 'skill' ? (r.x.scope === 'project' ? `${t('프로젝트 스킬')}${r.x.description ? ` · ${r.x.description}` : ''}` : (r.x.description || t('스킬')))
+            : path0.includes('/') ? path0.slice(0, path0.lastIndexOf('/') + 1) : '';
       return `<div class="mention-item${i === sel ? ' on' : ''}" role="option" data-i="${i}"><span class="mi">${icon}</span><b>${esc(name)}</b><span class="ms">${esc(sub)}</span></div>`;
     }).join('');
+    box.innerHTML = `${tabsHtml}<div class="mention-list">${listHtml}</div>`;
     box.hidden = false;
-    box.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+    box.querySelector('.mention-item.on')?.scrollIntoView({ block: 'nearest' });
   };
   const update = async () => {
     const next = token();
@@ -3640,7 +3731,7 @@ function wireMention(root, tool, ta, ctx, onChange) {
     if (next.q !== tok?.q) sel = 0;
     tok = next;
     const my = ++seq;
-    if (!MENTION_CACHE.get(cacheKey())?.data) { box.innerHTML = `<div class="mention-empty">${t('찾는 중…')}</div>`; box.hidden = false; }
+    if (!MENTION_CACHE.get(cacheKey())?.data) { box.innerHTML = `<div class="mention-list"><div class="mention-empty">${t('찾는 중…')}</div></div>`; box.hidden = false; }
     const d = await load();
     if (my !== seq) return; // typed on or closed meanwhile
     draw(d);
@@ -3648,29 +3739,36 @@ function wireMention(root, tool, ta, ctx, onChange) {
   const choose = (i) => {
     const r = items[i];
     if (!r || !tok) return;
-    const v = ta.value;
-    const head = v.slice(0, tok.start), tail = v.slice(tok.end);
-    let caret;
-    if (r.kind !== 'dir' && r.kind !== 'file') {
-      // skills / MCP go to the front of the prompt, where Claude Code (/name) and Codex ($name) look for skills
-      const ins = r.kind === 'skill' ? skillText(tool, r.x.name) : r.kind === 'other' ? borrowText(r.x.path) : mcpText(r.x.name);
-      const tl = /\s$/.test(head) || !head ? tail.replace(/^[ \t]+/, '') : tail;
-      const rest = head + tl;
-      const already = rest === ins || rest.startsWith(ins + ' ');
-      ta.value = already ? rest : `${ins} ${rest}`;
-      caret = (already ? 0 : ins.length + 1) + head.length;
-    } else {
-      const ins = mentionPath(r.x) + ' ';
-      ta.value = head + ins + tail.replace(/^ /, '');
-      caret = head.length + ins.length;
+    if (r.action?.tab && lastData) {
+      tab = r.action.tab;
+      sel = 0;
+      draw(lastData);
+      const listEl = box.querySelector('.mention-list');
+      if (listEl) listEl.scrollTop = 0;
+      ta.focus();
+      return;
     }
+    const { value, caret } = applyMentionInsert(ta.value, tok, tool, r);
+    ta.value = value;
     close();
     ta.focus();
     ta.setSelectionRange(caret, caret);
     onChange(); // resize + save the draft (setting .value doesn't fire input)
   };
   box.addEventListener('pointerdown', (e) => e.preventDefault()); // keep the textarea (and phone keyboard) focused
-  box.addEventListener('click', (e) => { const el = e.target.closest('[data-i]'); if (el) choose(+el.dataset.i); });
+  box.addEventListener('click', (e) => {
+    const tabBtn = e.target.closest('[data-tab]');
+    if (tabBtn && lastData) {
+      tab = tabBtn.dataset.tab;
+      sel = 0;
+      draw(lastData);
+      const listEl = box.querySelector('.mention-list');
+      if (listEl) listEl.scrollTop = 0;
+      return;
+    }
+    const el = e.target.closest('[data-i]');
+    if (el) choose(+el.dataset.i);
+  });
   ta.addEventListener('input', update);
   ta.addEventListener('click', update);
   ta.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ta) close(); }, 150));
@@ -3683,7 +3781,7 @@ function wireMention(root, tool, ta, ctx, onChange) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         sel = (sel + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
         $$('.mention-item', box).forEach((el, i) => el.classList.toggle('on', i === sel));
-        box.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+        box.querySelector('.mention-item.on')?.scrollIntoView({ block: 'nearest' });
         e.preventDefault(); return true;
       }
       if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') { e.preventDefault(); choose(sel); return true; }
