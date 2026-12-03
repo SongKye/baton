@@ -115,11 +115,14 @@ if (!process.argv.includes('--child')) {
     const oc403 = await finished(start('opencode', 'opencode_403', {}, { perm: 'auto' }));
     assert.deepEqual(oc403.denied, []);
     assert(oc403.error?.includes('403 Forbidden'), oc403.error);
-    // Session last_perm is recorded on the server for read-only handoff preservation
+    // Session last_perm is recorded only after the CLI actually runs a turn; an aborted/incomplete resume keeps the prior value
     const storeMod = await import('../server/store.js');
-    const planRun = start('claude', 'ok', {}, { perm: 'plan', sessionId: 'perm-track-1' });
+    const planRun = start('claude', 'ok', {}, { perm: 'plan', sessionId: 'claude-1' });
     await finished(planRun);
-    assert.equal(storeMod.getSessionMeta('claude:perm-track-1')?.last_perm, 'plan');
+    assert.equal(storeMod.getSessionMeta(`claude:${planRun.sessionId}`)?.last_perm, 'plan');
+    const failedResume = start('claude', 'incomplete', {}, { perm: 'auto', sessionId: planRun.sessionId });
+    await finished(failedResume);
+    assert.equal(storeMod.getSessionMeta(`claude:${planRun.sessionId}`)?.last_perm, 'plan');
     // Unknown permission modes are rejected before spawn
     assert.throws(() => start('codex', 'tools', {}, { perm: 'no-such-perm' }), /Unsupported permission mode/);
     // a git repository's folder becomes writable for Codex in auto, found from a subfolder too

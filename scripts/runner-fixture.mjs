@@ -78,6 +78,7 @@ function run(input) {
   if (scenario.name === 'opencode_denied' && tool === 'opencode') {
     emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'rm -rf /tmp/x' }, error: 'Permission denied: external_directory' } } });
     emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'git push' }, error: 'remote: 403 Forbidden' } } });
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'read', state: { status: 'error', input: { filePath: '/etc/shadow' }, error: 'EACCES: permission denied, open \'/etc/shadow\'' } } });
     emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'read', state: { status: 'error', input: { filePath: 'missing.txt' }, error: 'ENOENT: no such file' } } });
   }
   if (scenario.name === 'opencode_403' && tool === 'opencode') {

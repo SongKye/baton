@@ -364,7 +364,7 @@ function opencodeParser(run) {
         run.emit({ t: 'tool_done', error: st.status === 'error' });
         if (st.status === 'error' && run.perm !== 'full') {
           const errText = String(st.error || st.output || '');
-          if (OPENCODE_DENIED.test(errText)) denied.push(p.tool || 'tool');
+          if (OPENCODE_DENIED.test(errText) && !/\b(?:EACCES|EPERM)\b/.test(errText)) denied.push(p.tool || 'tool');
         }
       }
     } else if (e.type === 'step_finish' && p.tokens) {
@@ -440,12 +440,8 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
     run.sessionId = id;
     activeByKey.set(`${tool}:${id}`, run.id);
     if (isNew) rememberBatonSession(tool, id);
-    try { patchSessionMeta(`${tool}:${id}`, { last_perm: validPerm }); } catch { /* ignore */ }
     run.emit({ t: 'session', id });
   };
-  if (run.sessionId) {
-    try { patchSessionMeta(`${tool}:${run.sessionId}`, { last_perm: validPerm }); } catch { /* ignore */ }
-  }
 
   const parse = PARSERS[tool](run);
   const child = spawnCli(binFor(tool) || cmd.bin, cmd.args, {
@@ -511,6 +507,9 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
     run.error = error;
     // ran into the CLI's usage/rate limit? the UI offers to hand the session to another CLI
     run.limited = !ok && isLimitError(`${error || ''} ${run.stderr.slice(-2000)}`);
+    if (!spawnErr && run.sessionId && run.result !== null) {
+      try { patchSessionMeta(`${tool}:${run.sessionId}`, { last_perm: validPerm }); } catch { /* ignore */ }
+    }
     const denied = [...new Set(res.denied || [])];
     run.denied = denied;
     run.emit({ t: 'done', ok, error, denied, limited: run.limited, hasMcpAsk: Boolean(run.deferredAsk), result: res.result ? clip(res.result, 4000) : null, cost: res.cost ?? null, usage: res.usage ?? null, durationMs: run.endedAt - run.startedAt });

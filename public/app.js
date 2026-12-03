@@ -3090,7 +3090,7 @@ function releaseLegacyPermIfNarrower(tool, targetPerm) {
   if (!raw.perm || raw.permPinned) return false;
   const curRank = PERM_RANK[raw.perm];
   const nextRank = PERM_RANK[targetPerm];
-  if (typeof curRank === 'number' && typeof nextRank === 'number' && nextRank <= curRank) {
+  if (typeof curRank === 'number' && typeof nextRank === 'number' && nextRank < curRank) {
     delete raw.perm;
     store.set(`prefs:${tool}`, raw);
     return true;
