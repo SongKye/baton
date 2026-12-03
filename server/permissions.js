@@ -1,37 +1,35 @@
-// What Baton's three permission levels mean, and how each CLI is told.
+// What Baton's permission modes mean, and how each CLI is told.
 //
-//   plan  Read only. Nothing in the project changes.
-//   auto  Everyday development inside the project folder without prompts: edit files, run the project's
-//         tools, commit with git, install packages, use the network. Work outside the project and
-//         destructive or unrecognised actions still need "full".
-//   full  Everything, no sandbox.
+// Each CLI has its own permission engine, so Baton exposes a per-CLI declarative catalog:
+//   - Simple UI ("vibe coder"): 3 core modes per CLI — plan (read-only), auto (everyday work), full (unrestricted).
+//   - Developer UI: exposes each CLI's verified headless modes (e.g. Codex offline sandbox, "native" CLI config)
+//     along with the actual boundary type (OS sandbox / AI classifier / allow list / rules / CLI config) and flags.
 //
-// Each CLI has its own permission model, so "auto" needs different settings per CLI to mean the same thing.
-// Measured on Linux (2026-11, claude 2.1.318, codex 0.169.0, agy 1.5.8, opencode 1.19.5 and 2.3.2) with the same six
-// tasks (write a file, git commit, curl, write ~/.cache, write /tmp, npm view):
-//   claude  --permission-mode auto: a classifier approves safe actions. All six pass.
-//   codex   sandbox_mode=workspace-write alone blocks the network and keeps .git read-only, so commits,
-//           pushes and installs fail. Network access plus the repository's git folder and package caches as
-//           writable roots make all six pass while everything else outside the project stays read-only.
-//   agy     --mode accept-edits only edits files: any shell command is denied, and in print mode the first
-//           denial ends the turn with no reply. `--mode auto` exists but isn't offered on every account.
-//           The documented `permissions.allow` rules (`command(<program>)`) let the common development
-//           programs run; each part of `a && b | c` must be allowed, and redirection into a file (`> f`)
-//           is still denied (the agent writes files with its edit tool instead).
-//   opencode the `build` agent already runs commands and blocks only folders outside the project. `--auto`
-//           approves everything not explicitly denied, which is what "full" means.
-// npm run compat:smoke checks these meanings against the live CLIs ("everyday work" step), and the --help
-// checks in server/compat.js fail when a flag used here disappears.
+// Core safety invariants:
+//   - Unknown permission IDs are rejected explicitly instead of silently falling back to "auto".
+//   - Explicit user restrictions in ~/.codex/config.toml (network_access = false, writable_roots) are respected
+//     in "auto" rather than overwritten or widened.
+//   - Only modes verified to work end-to-end in Baton's current headless runner are exposed.
+//
+// Measured on Linux (2026-11..12, claude 2.1.334, codex 0.171.0, agy 1.5.22, opencode 2.3.2):
+//   claude   --permission-mode auto: classifier approves safe actions; user settings.json deny rules stay active.
+//   codex    OS sandbox (workspace-write). When the user hasn't set explicit limits in config.toml, Baton enables
+//            network access and adds .git + package caches as writable roots. Explicit user limits are preserved.
+//   agy      --mode accept-edits + convenience command allow list merged with user ~/.gemini/antigravity-cli/settings.json.
+//            NOTE: This allow list is a convenience preset, NOT a security sandbox (interpreters like node/python/env
+//            can run arbitrary commands). UI labels and notes state this honestly.
+//   opencode --agent build works inside the project and follows opencode.json rules; --auto approves non-denied prompts.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 export const PERMS = ['plan', 'auto', 'full'];
+export const PERM_UI_MODES = ['simple', 'developer'];
 
 /**
- * Programs Antigravity may run in "auto". Read, build, test, package and git tools; no rm, sudo, shells
- * or interpreters of arbitrary downloaded scripts beyond the project's own runtimes. Deleting a file goes
- * through Antigravity's own file tools (accept-edits).
+ * Convenience allow list for Antigravity "auto" mode: read, build, test, package and git tools.
+ * IMPORTANT: This is NOT a security boundary — tools such as env, xargs, find, node, python, sed and awk
+ * can invoke other operations. It exists so common everyday commands run without tripping print-mode aborts.
  */
 export const AGY_AUTO_COMMANDS = [
   // version control and hosting
@@ -51,8 +49,13 @@ export const AGY_AUTO_COMMANDS = [
   'curl', 'wget',
 ];
 
+const expandHome = (p, home) => String(p).replace(/^~(?=$|[\\/])/, home);
+const claudeHomeDir = (home = os.homedir(), env = process.env) => (env.CLAUDE_CONFIG_DIR ? path.resolve(expandHome(env.CLAUDE_CONFIG_DIR, home)) : path.join(home, '.claude'));
+const codexHomeDir = (home = os.homedir(), env = process.env) => (env.CODEX_HOME ? path.resolve(expandHome(env.CODEX_HOME, home)) : path.join(home, '.codex'));
+
 /** The git folder(s) of the repository containing `cwd`: `.git` itself, or for a worktree its own and the shared one. */
 export function gitDirsFor(cwd) {
+  if (!cwd) return [];
   let dir = path.resolve(cwd);
   for (;;) {
     const dotgit = path.join(dir, '.git');
@@ -76,7 +79,7 @@ export function gitDirsFor(cwd) {
   }
 }
 
-/** Package-manager caches Codex may write in "auto" (installs and `npm view` fail on a read-only cache). */
+/** Package-manager caches Codex may write in "auto" when the user has not set explicit writable_roots. */
 export function packageCacheDirs(home = os.homedir(), env = process.env) {
   const dirs = [
     path.join(home, '.cache'), path.join(home, '.npm'), path.join(home, '.bun', 'install', 'cache'),
@@ -90,16 +93,332 @@ export function packageCacheDirs(home = os.homedir(), env = process.env) {
 
 export const tomlString = (s) => JSON.stringify(String(s)); // a JSON string is a valid TOML basic string
 
-/** Codex `-c` overrides for a permission level. */
-export function codexPermArgs(perm, cwd) {
-  if (perm === 'full') return ['--dangerously-bypass-approvals-and-sandbox'];
-  if (perm === 'plan') return ['-c', 'sandbox_mode="read-only"'];
-  const roots = [...gitDirsFor(cwd), ...packageCacheDirs()];
-  return [
-    '-c', 'sandbox_mode="workspace-write"',
-    '-c', 'sandbox_workspace_write.network_access=true',
-    '-c', `sandbox_workspace_write.writable_roots=[${roots.map(tomlString).join(',')}]`,
-  ];
+/** Strip a TOML inline `#` comment outside single/double quotes. */
+function stripTomlComment(line) {
+  let quote = null, esc = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (esc) { esc = false; continue; }
+    if (quote === '"' && ch === '\\') { esc = true; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '#') return line.slice(0, i);
+  }
+  return line;
+}
+
+/** Parse a minimal subset of TOML keys relevant to Codex sandbox policies. */
+function parseCodexTomlSandbox(raw) {
+  const out = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [] };
+  const lines = String(raw || '').split(/\r?\n/);
+  let section = '';
+  for (let i = 0; i < lines.length; i++) {
+    const line = stripTomlComment(lines[i]).trim();
+    if (!line) continue;
+    const sec = /^\[([^\]]+)\]$/.exec(line);
+    if (sec) { section = sec[1].trim(); continue; }
+    const kv = /^([A-Za-z0-9_.-]+)\s*=\s*(.*)$/.exec(line);
+    if (!kv) continue;
+    const key = section ? `${section}.${kv[1]}` : kv[1];
+    let val = kv[2].trim();
+    if (key === 'sandbox_mode') {
+      const m = /^["']([^"']+)["']$/.exec(val);
+      if (m) out.sandboxMode = m[1];
+    } else if (key === 'sandbox_workspace_write.network_access') {
+      if (val === 'true') out.networkAccess = true;
+      else if (val === 'false') out.networkAccess = false;
+    } else if (key === 'sandbox_workspace_write.writable_roots') {
+      while (val.startsWith('[') && !val.includes(']') && i + 1 < lines.length) {
+        val += ' ' + stripTomlComment(lines[++i]).trim();
+      }
+      if (val.startsWith('[')) {
+        out.hasWritableRoots = true;
+        out.writableRoots = [...val.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((m) => (m[1] != null ? m[1].replace(/\\(.)/g, '$1') : m[2]));
+      }
+    }
+  }
+  return out;
+}
+
+/** Find project-level `.codex/config.toml` walking up from `cwd` to git root (or `cwd` itself). */
+function projectCodexConfigPath(cwd) {
+  if (!cwd) return null;
+  let dir = path.resolve(cwd);
+  for (;;) {
+    const candidate = path.join(dir, '.codex', 'config.toml');
+    if (fs.existsSync(candidate)) return candidate;
+    if (fs.existsSync(path.join(dir, '.git'))) return null;
+    const up = path.dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
+
+/** Read explicit Codex sandbox settings from user (~/.codex/config.toml) and project (.codex/config.toml). */
+export function readCodexSandboxConfig(cwd = null, { home = os.homedir(), env = process.env } = {}) {
+  const userFile = path.join(codexHomeDir(home, env), 'config.toml');
+  const projFile = projectCodexConfigPath(cwd);
+  const files = [];
+  const merged = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [] };
+  for (const file of [userFile, projFile]) {
+    if (!file || files.includes(file)) continue;
+    let raw;
+    try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    files.push(file);
+    const parsed = parseCodexTomlSandbox(raw);
+    if (parsed.sandboxMode !== null) merged.sandboxMode = parsed.sandboxMode;
+    if (parsed.networkAccess !== null) merged.networkAccess = parsed.networkAccess;
+    if (parsed.hasWritableRoots) {
+      merged.hasWritableRoots = true;
+      merged.writableRoots = parsed.writableRoots;
+    }
+  }
+  return { ...merged, files };
+}
+
+/** Whether Codex's network access is expected to be blocked by the sandbox for this run. */
+export function codexNetworkBlocked(perm, cwd = null, opts = {}) {
+  if (perm === 'full') return false;
+  if (perm === 'plan' || perm === 'sandbox-offline') return true;
+  const cfg = readCodexSandboxConfig(cwd, opts);
+  if (perm === 'native') return cfg.sandboxMode !== 'danger-full-access' && cfg.networkAccess !== true;
+  return cfg.networkAccess === false;
+}
+
+const defaultT = (s, vars) => (vars ? s.replace(/\{(\w+)\}/g, (m, k) => (vars[k] ?? m)) : s);
+
+/** Per-CLI declarative permission catalog (single source of truth for UI, runner, schedule and validation). */
+export function permissionCatalog(tool, { t = defaultT } = {}) {
+  if (tool === 'claude') {
+    return [
+      {
+        id: 'plan', tier: 'plan', simple: true,
+        simpleLabel: t('읽기 전용'), label: t('읽기 전용'),
+        native: '--permission-mode plan', boundary: t('도구 제한'),
+        desc: t('파일을 바꾸지 않고 읽기·분석·계획만 해요'),
+      },
+      {
+        id: 'auto', tier: 'auto', simple: true,
+        simpleLabel: t('자동'), label: t('자동 (AI 판단)'),
+        native: '--permission-mode auto', boundary: t('AI 판단'),
+        desc: t('Claude 분류기가 안전한 작업만 자동 승인해요. 사용자 settings.json의 deny 규칙은 유지돼요'),
+      },
+      {
+        id: 'native', tier: 'native', simple: false,
+        simpleLabel: t('CLI 설정'), label: t('내 settings.json 그대로'),
+        native: '~/.claude/settings.json', boundary: t('CLI 설정'),
+        desc: t('Baton이 권한 모드를 덮어쓰지 않고 사용자 settings.json 설정을 그대로 써요. 승인이 필요한 도구는 비대화형 실행에서 거절돼요'),
+      },
+      {
+        id: 'full', tier: 'full', simple: true, danger: true,
+        simpleLabel: t('전체 허용'), label: t('권한 검사 해제'),
+        native: '--dangerously-skip-permissions', boundary: t('제한 해제'),
+        desc: t('승인 확인 없이 모든 도구와 명령을 실행해요. 명시적 deny·관리자 정책만 남아요. 주의!'),
+      },
+    ];
+  }
+  if (tool === 'codex') {
+    return [
+      {
+        id: 'plan', tier: 'plan', simple: true,
+        simpleLabel: t('읽기 전용'), label: t('읽기 전용'),
+        native: 'sandbox_mode="read-only"', boundary: t('OS 샌드박스'),
+        desc: t('OS 샌드박스가 파일 쓰기와 네트워크를 막아 읽기·분석만 가능해요'),
+      },
+      {
+        id: 'auto', tier: 'auto', simple: true,
+        simpleLabel: t('자동'), label: t('샌드박스 + 네트워크'),
+        native: 'workspace-write + network', boundary: t('OS 샌드박스'),
+        desc: t('프로젝트·git·패키지 캐시에 쓰고 네트워크를 허용해요. config.toml에 직접 잠근 제한은 그대로 존중해요'),
+      },
+      {
+        id: 'sandbox-offline', tier: 'auto', simple: false,
+        simpleLabel: t('자동'), label: t('샌드박스 (네트워크 차단)'),
+        native: 'workspace-write (no net)', boundary: t('OS 샌드박스'),
+        desc: t('프로젝트·git·패키지 캐시에만 쓰고 외부 네트워크를 OS 샌드박스에서 차단해요'),
+      },
+      {
+        id: 'native', tier: 'native', simple: false,
+        simpleLabel: t('CLI 설정'), label: t('내 config.toml 그대로'),
+        native: '~/.codex/config.toml', boundary: t('CLI 설정'),
+        desc: t('Baton이 샌드박스 플래그를 추가하지 않고 사용자 config.toml과 .rules 설정만 그대로 써요'),
+      },
+      {
+        id: 'full', tier: 'full', simple: true, danger: true,
+        simpleLabel: t('전체 허용'), label: t('샌드박스·승인 해제'),
+        native: '--dangerously-bypass-approvals-and-sandbox', boundary: t('제한 해제'),
+        desc: t('OS 샌드박스와 승인 정책을 모두 끄고 실행해요. 주의!'),
+      },
+    ];
+  }
+  if (tool === 'agy') {
+    return [
+      {
+        id: 'plan', tier: 'plan', simple: true,
+        simpleLabel: t('읽기 전용'), label: t('읽기 전용'),
+        native: '--mode plan', boundary: t('도구 제한'),
+        desc: t('파일을 바꾸지 않고 읽기·분석·계획만 해요'),
+      },
+      {
+        id: 'auto', tier: 'auto', simple: true,
+        simpleLabel: t('자동'), label: t('편집 + 개발 명령 (Baton 프리셋)'),
+        native: 'accept-edits + allow list', boundary: t('허용 목록'),
+        desc: t('파일 편집과 git·npm·node·python 등 개발 명령을 허용해요. 편의용 목록이며 OS 샌드박스는 아니에요'),
+      },
+      {
+        id: 'native', tier: 'native', simple: false,
+        simpleLabel: t('CLI 설정'), label: t('내 settings.json 그대로'),
+        native: '~/.gemini/antigravity-cli/settings.json', boundary: t('CLI 설정'),
+        desc: t('Baton의 개발 명령 목록을 덧붙이지 않고 사용자 settings.json 규칙만 써요'),
+      },
+      {
+        id: 'full', tier: 'full', simple: true, danger: true,
+        simpleLabel: t('전체 허용'), label: t('권한 검사 해제'),
+        native: '--dangerously-skip-permissions', boundary: t('제한 해제'),
+        desc: t('권한 확인 없이 모든 도구와 명령을 실행해요. 주의!'),
+      },
+    ];
+  }
+  if (tool === 'opencode') {
+    return [
+      {
+        id: 'plan', tier: 'plan', simple: true,
+        simpleLabel: t('읽기 전용'), label: t('검토 모드'),
+        native: '--agent plan', boundary: t('에이전트 제한'),
+        desc: t('일반 프로젝트 파일을 편집하지 않고 분석·검토해요'),
+      },
+      {
+        id: 'auto', tier: 'auto', simple: true,
+        simpleLabel: t('자동'), label: t('기본 (build)'),
+        native: '--agent build', boundary: t('폴더·규칙'),
+        desc: t('프로젝트 폴더 안에서 작업하고 사용자 opencode.json 권한 규칙을 따라요'),
+      },
+      {
+        id: 'full', tier: 'full', simple: true, danger: true,
+        simpleLabel: t('전체 허용'), label: t('승인 자동 허용'),
+        native: '--agent build --auto', boundary: t('명시 거부만 유지'),
+        desc: t('명시적으로 deny한 규칙 외의 모든 승인을 자동으로 통과해요. 주의!'),
+      },
+    ];
+  }
+  return [];
+}
+
+/** Check whether `perm` is a valid permission ID for `tool`. */
+export function isValidPerm(tool, perm) {
+  return permissionCatalog(tool).some((o) => o.id === perm);
+}
+
+/** Normalize an optional permission value (defaulting omitted values to 'auto') and reject unknown IDs. */
+export function normalizePerm(tool, perm) {
+  const value = perm == null || perm === '' ? 'auto' : String(perm);
+  if (!isValidPerm(tool, value)) throw new Error(`Unsupported permission mode "${value}" for ${tool}`);
+  return value;
+}
+
+/** Coarse tier ('plan' | 'auto' | 'full' | 'native') for a tool permission ID. */
+export function permTier(tool, perm) {
+  return permissionCatalog(tool).find((o) => o.id === perm)?.tier || 'auto';
+}
+
+const shortPath = (p, home) => (p && home && p.startsWith(home) ? `~${p.slice(home.length)}` : p);
+
+/** Read-only summary of detected user permission config for a CLI (shown in Developer settings/picker). */
+export function permissionStatus(tool, { home = os.homedir(), env = process.env, t = defaultT } = {}) {
+  const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
+  if (tool === 'claude') {
+    const file = path.join(claudeHomeDir(home, env), 'settings.json');
+    const j = readJson(file);
+    const p = j?.permissions && typeof j.permissions === 'object' ? j.permissions : null;
+    const notes = [];
+    if (p?.defaultMode) notes.push(`defaultMode=${p.defaultMode}`);
+    if (Array.isArray(p?.deny) && p.deny.length) notes.push(t('거부(deny) {n}개', { n: p.deny.length }));
+    if (Array.isArray(p?.allow) && p.allow.length) notes.push(t('허용(allow) {n}개', { n: p.allow.length }));
+    if (Array.isArray(p?.ask) && p.ask.length) notes.push(t('확인(ask) {n}개', { n: p.ask.length }));
+    return {
+      file: j ? shortPath(file, home) : null,
+      summary: notes.length ? notes.join(' · ') : (j ? t('사용자 settings.json에 별도 권한 규칙 없음') : t('사용자 설정 파일 없음 (CLI 기본값 사용)')),
+    };
+  }
+  if (tool === 'codex') {
+    const cfg = readCodexSandboxConfig(null, { home, env });
+    const rulesDir = path.join(codexHomeDir(home, env), 'rules');
+    let ruleFiles = 0;
+    try { ruleFiles = fs.readdirSync(rulesDir).filter((f) => f.endsWith('.rules')).length; } catch { /* none */ }
+    const notes = [];
+    if (cfg.sandboxMode) notes.push(`sandbox_mode=${cfg.sandboxMode}`);
+    if (cfg.networkAccess === false) notes.push(t('네트워크 차단 명시됨 (자동에서도 유지)'));
+    else if (cfg.networkAccess === true) notes.push(t('네트워크 허용 명시됨'));
+    if (cfg.hasWritableRoots) notes.push(t('쓰기 경로 {n}개 명시됨 (자동에서도 유지)', { n: cfg.writableRoots.length }));
+    if (ruleFiles) notes.push(t('.rules 파일 {n}개', { n: ruleFiles }));
+    return {
+      file: cfg.files[0] ? shortPath(cfg.files[0], home) : null,
+      summary: notes.length ? notes.join(' · ') : (cfg.files.length ? t('config.toml에 별도 샌드박스 제한 없음') : t('사용자 설정 파일 없음 (CLI 기본값 사용)')),
+    };
+  }
+  if (tool === 'agy') {
+    const file = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
+    const j = readJson(file);
+    const p = j?.permissions && typeof j.permissions === 'object' ? j.permissions : null;
+    const notes = [];
+    if (Array.isArray(p?.deny) && p.deny.length) notes.push(t('거부(deny) {n}개', { n: p.deny.length }));
+    if (Array.isArray(p?.allow) && p.allow.length) notes.push(t('허용(allow) {n}개', { n: p.allow.length }));
+    if (Array.isArray(p?.ask) && p.ask.length) notes.push(t('확인(ask) {n}개', { n: p.ask.length }));
+    return {
+      file: j ? shortPath(file, home) : null,
+      summary: notes.length ? notes.join(' · ') : (j ? t('사용자 settings.json에 별도 권한 규칙 없음') : t('사용자 설정 파일 없음 (CLI 기본값 사용)')),
+    };
+  }
+  if (tool === 'opencode') {
+    const candidates = [
+      path.join(home, '.config', 'opencode', 'opencode.json'),
+      path.join(home, '.config', 'opencode', 'opencode.jsonc'),
+    ];
+    const found = candidates.find((f) => fs.existsSync(f)) || null;
+    let hasRules = false;
+    if (found) {
+      try {
+        const raw = fs.readFileSync(found, 'utf8');
+        hasRules = /"(?:permission|permissions)"\s*:/.test(raw);
+      } catch { /* ignore */ }
+    }
+    return {
+      file: found ? shortPath(found, home) : null,
+      summary: found
+        ? (hasRules ? t('사용자 opencode 권한 규칙 감지됨') : t('사용자 설정 파일에 별도 권한 규칙 없음'))
+        : t('사용자 설정 파일 없음 (CLI 기본값 사용)'),
+    };
+  }
+  return { file: null, summary: '' };
+}
+
+/** Full per-CLI permission catalog + detected config status for `/api/state`. */
+export function permissionCatalogs(opts = {}) {
+  const out = {};
+  for (const tool of ['claude', 'codex', 'agy', 'opencode']) {
+    out[tool] = { options: permissionCatalog(tool, opts), status: permissionStatus(tool, opts) };
+  }
+  return out;
+}
+
+/** Codex `-c` overrides for a permission level. Respects explicit user restrictions in config.toml. */
+export function codexPermArgs(perm, cwd, opts = {}) {
+  const mode = normalizePerm('codex', perm);
+  if (mode === 'full') return ['--dangerously-bypass-approvals-and-sandbox'];
+  if (mode === 'plan') return ['-c', 'sandbox_mode="read-only"'];
+  if (mode === 'native') return [];
+  const cfg = readCodexSandboxConfig(cwd, opts);
+  const args = ['-c', 'sandbox_mode="workspace-write"'];
+  if (mode === 'sandbox-offline') {
+    args.push('-c', 'sandbox_workspace_write.network_access=false');
+  } else if (cfg.networkAccess !== false) {
+    args.push('-c', 'sandbox_workspace_write.network_access=true');
+  }
+  if (!cfg.hasWritableRoots) {
+    const roots = [...gitDirsFor(cwd), ...packageCacheDirs(opts.home, opts.env)];
+    args.push('-c', `sandbox_workspace_write.writable_roots=[${roots.map(tomlString).join(',')}]`);
+  }
+  return args;
 }
 
 /** The user's own Antigravity permission rules, so Baton's session settings add to them instead of replacing them. */
@@ -111,12 +430,14 @@ function agyUserPermissions(home = os.homedir()) {
 }
 
 /** Antigravity arguments for a permission level. */
-export function agyPermArgs(perm) {
-  if (perm === 'plan') return ['--mode', 'plan'];
-  if (perm === 'full') return ['--dangerously-skip-permissions'];
-  // `auto` mode isn't offered on every account (it falls back to a sandbox without git or network), so:
-  // accept-edits for files + allow rules for the common development programs
-  const user = agyUserPermissions();
+export function agyPermArgs(perm, { home = os.homedir() } = {}) {
+  const mode = normalizePerm('agy', perm);
+  if (mode === 'plan') return ['--mode', 'plan'];
+  if (mode === 'full') return ['--dangerously-skip-permissions'];
+  if (mode === 'native') return [];
+  // `auto` mode isn't offered on every account, so use accept-edits + convenience command allow list
+  // merged with user settings.json (preserving user allow/deny/ask rules).
+  const user = agyUserPermissions(home);
   const list = (x) => (Array.isArray(x) ? x.filter((r) => typeof r === 'string') : []);
   const permissions = {
     allow: [...new Set([...list(user.allow), ...AGY_AUTO_COMMANDS.map((c) => `command(${c})`)])],
@@ -128,26 +449,32 @@ export function agyPermArgs(perm) {
 
 /** OpenCode arguments for a permission level. */
 export function opencodePermArgs(perm) {
-  if (perm === 'plan') return ['--agent', 'plan'];
-  if (perm === 'full') return ['--agent', 'build', '--auto'];
+  const mode = normalizePerm('opencode', perm);
+  if (mode === 'plan') return ['--agent', 'plan'];
+  if (mode === 'full') return ['--agent', 'build', '--auto'];
   return ['--agent', 'build'];
 }
 
 /** Claude Code arguments for a permission level. */
 export function claudePermArgs(perm) {
-  if (perm === 'plan') return ['--permission-mode', 'plan'];
-  if (perm === 'full') return ['--dangerously-skip-permissions'];
+  const mode = normalizePerm('claude', perm);
+  if (mode === 'plan') return ['--permission-mode', 'plan'];
+  if (mode === 'full') return ['--dangerously-skip-permissions'];
+  if (mode === 'native') return [];
   return ['--permission-mode', 'auto'];
 }
 
-// Codex reports a sandbox refusal as an ordinary failed command, never as a denial. These outputs mean the
-// sandbox (not the command itself) stopped it, so the chat can offer "retry with full permissions".
-const CODEX_SANDBOX_BLOCK = /read-only file system|operation not permitted|could not resolve host|temporary failure in name resolution|getaddrinfo (?:eai_again|enotfound)|network is unreachable|sandbox(?:ed)? (?:denied|blocked)/i;
+// Codex reports a sandbox refusal as an ordinary failed command, never as a denial.
+// Distinguish filesystem/sandbox denials (valid in any non-full mode) from network-resolution errors
+// (only a sandbox block when the run actually has network disabled, avoiding Wi-Fi/DNS false positives).
+const CODEX_FS_SANDBOX_BLOCK = /read-only file system|operation not permitted|sandbox(?:ed)? (?:denied|blocked)/i;
+const CODEX_NET_SANDBOX_BLOCK = /could not resolve host|temporary failure in name resolution|getaddrinfo (?:eai_again|enotfound)|network is unreachable/i;
 
 /** For a failed Codex command: the label to report as blocked, or null if the sandbox wasn't the cause. */
-export function codexSandboxBlock(item) {
+export function codexSandboxBlock(item, { networkBlocked = false } = {}) {
   if (!item || item.type !== 'command_execution' || !item.exit_code) return null;
-  if (!CODEX_SANDBOX_BLOCK.test(String(item.aggregated_output || ''))) return null;
+  const out = String(item.aggregated_output || '');
+  if (!CODEX_FS_SANDBOX_BLOCK.test(out) && !(networkBlocked && CODEX_NET_SANDBOX_BLOCK.test(out))) return null;
   // "/bin/bash -lc 'git commit -m x'" -> "git commit"
   let cmd = String(item.command || '').trim();
   const m = /^(?:\S*[\\/])?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(cmd) || /^(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?\s+(?:-\S+\s+)*-Command\s+(['"]?)([\s\S]*)\1$/i.exec(cmd);

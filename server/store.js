@@ -3,6 +3,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { DATA_DIR } from './util.js';
+import { PERMS, PERM_UI_MODES, isValidPerm } from './permissions.js';
 
 export const db = new DatabaseSync(path.join(DATA_DIR, 'baton.db'));
 db.exec(`
@@ -80,6 +81,8 @@ const DEFAULT_SETTINGS = {
   memoryTool: 'claude',
   memoryModel: 'haiku',
   defaultPerm: 'auto',
+  permUiMode: 'simple',         // 'simple' (vibe coder 3-level) or 'developer' (CLI-native options + config status)
+  toolPerms: {},                // optional per-CLI default permission overrides (e.g. { codex: 'sandbox-offline' })
   notifyOnRunDone: true,
   updateCheck: false,           // reserved for compatibility; new-version alerts cannot be enabled
   workspaceRoots: ['~/workspace'],
@@ -100,7 +103,26 @@ export function getSettings() {
 export function updateSettings(patch) {
   const next = { ...getSettings() };
   for (const [k, v] of Object.entries(patch || {})) {
-    if (k in DEFAULT_SETTINGS && typeof v === typeof DEFAULT_SETTINGS[k]) next[k] = v;
+    if (!(k in DEFAULT_SETTINGS)) continue;
+    if (k === 'defaultPerm') {
+      if (typeof v === 'string' && PERMS.includes(v)) next.defaultPerm = v;
+      continue;
+    }
+    if (k === 'permUiMode') {
+      if (typeof v === 'string' && PERM_UI_MODES.includes(v)) next.permUiMode = v;
+      continue;
+    }
+    if (k === 'toolPerms') {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const clean = {};
+        for (const [tool, perm] of Object.entries(v)) {
+          if (typeof perm === 'string' && perm && isValidPerm(tool, perm)) clean[tool] = perm;
+        }
+        next.toolPerms = clean;
+      }
+      continue;
+    }
+    if (typeof v === typeof DEFAULT_SETTINGS[k]) next[k] = v;
   }
   next.updateCheck = false; // Ignore attempts to re-enable alerts from older clients.
   setKV('settings', next);

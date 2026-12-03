@@ -107,6 +107,13 @@ if (!process.argv.includes('--child')) {
     const blocked = await finished(start('codex', 'sandboxed', {}, { perm: 'auto' }));
     assert.deepEqual(blocked.denied, ['shell: git commit'], JSON.stringify(blocked.denied));
     assert.deepEqual((await finished(start('codex', 'sandboxed', {}, { perm: 'full' }))).denied, []);
+    // DNS errors with network enabled (auto) must not be flagged as sandbox blocks, whereas offline sandbox flags them
+    assert.deepEqual((await finished(start('codex', 'dns_fail', {}, { perm: 'auto' }))).denied, []);
+    assert.deepEqual((await finished(start('codex', 'dns_fail', {}, { perm: 'sandbox-offline' }))).denied, ['shell: curl https://example.com']);
+    // OpenCode permission errors populate denied while ordinary ENOENT tool errors do not
+    assert.deepEqual((await finished(start('opencode', 'opencode_denied', {}, { perm: 'auto' }))).denied, ['bash']);
+    // Unknown permission modes are rejected before spawn
+    assert.throws(() => start('codex', 'tools', {}, { perm: 'no-such-perm' }), /Unsupported permission mode/);
     // a git repository's folder becomes writable for Codex in auto, found from a subfolder too
     const repo = path.join(os.homedir(), 'repo'), sub = path.join(repo, 'src', 'deep');
     await fs.mkdir(path.join(repo, '.git'), { recursive: true }); await fs.mkdir(sub, { recursive: true });

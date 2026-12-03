@@ -21,18 +21,40 @@ const TOOL_IDS = () => Object.keys(TOOL);
 /** Tools installed on this machine (falls back to all while state is loading). */
 const INSTALLED = () => { const l = (G.state?.tools || []).filter((x) => x.installed).map((x) => x.id); return l.length ? l : TOOL_IDS(); };
 const PERM = {
-  plan: { label: t('계획만'), desc: t('읽기만 하고 파일은 바꾸지 않아요') },
-  auto: { label: t('자동'), desc: t('프로젝트 안의 수정·명령·git·설치·네트워크는 바로 실행, 프로젝트 밖과 위험한 작업은 막아요') },
+  plan: { label: t('읽기 전용'), desc: t('파일을 바꾸지 않고 읽기·분석·계획만 해요') },
+  auto: { label: t('자동'), desc: t('일상적인 개발 작업을 자동으로 진행해요') },
   full: { label: t('전체 허용'), desc: t('제한 없이 모든 명령과 수정을 승인해요. 주의!') },
 };
-/** What "auto" actually covers for each CLI (server/permissions.js), shown under the option in the picker. */
-const PERM_AUTO_NOTE = {
-  claude: t('위험한지 Claude가 판단해서 안전한 작업만 자동 승인해요'),
-  codex: t('샌드박스 안에서 실행돼요. 프로젝트·git·패키지 캐시 밖에는 쓸 수 없어요'),
-  agy: t('git·npm·node·python 같은 개발 도구만 실행돼요. rm과 `> 파일` 리다이렉트는 막혀요'),
-  opencode: t('프로젝트 폴더 밖의 파일은 막혀요'),
+const PERM_TIER_TITLE = {
+  plan: () => t('읽기 전용'),
+  auto: () => t('자동'),
+  native: () => t('CLI 설정'),
+  full: () => t('전체 허용'),
 };
-const permDesc = (tool, id) => (id === 'auto' && PERM_AUTO_NOTE[tool] ? `${PERM.auto.desc} · ${PERM_AUTO_NOTE[tool]}` : PERM[id]?.desc || '');
+const isDevPermUi = () => G.state?.settings?.permUiMode === 'developer';
+const permCatalog = (tool) => G.state?.permissions?.[tool]?.options || Object.entries(PERM).map(([id, p]) => ({
+  id, tier: id, simple: true, simpleLabel: p.label, label: p.label, native: '', boundary: '', desc: p.desc, danger: id === 'full',
+}));
+const permStatusOf = (tool) => G.state?.permissions?.[tool]?.status || null;
+const defaultPermOf = (tool) => {
+  const s = G.state?.settings;
+  const opts = permCatalog(tool);
+  const tp = s?.toolPerms?.[tool];
+  if (tp && opts.some((o) => o.id === tp)) return tp;
+  const def = s?.defaultPerm || 'auto';
+  return opts.some((o) => o.id === def) ? def : 'auto';
+};
+const permOptionOf = (tool, id) => {
+  const opts = permCatalog(tool);
+  return opts.find((o) => o.id === id) || opts.find((o) => o.id === 'auto') || opts[0];
+};
+const permChipLabel = (tool, id) => {
+  const opt = permOptionOf(tool, id);
+  if (!opt) return t('자동');
+  if (isDevPermUi()) return opt.label;
+  return opt.simple ? opt.simpleLabel : opt.label;
+};
+const permTierClass = (tool, id) => `perm-${permOptionOf(tool, id)?.tier || 'auto'}`;
 const ICON = {
   back: '<svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>',
   more: '<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>',
@@ -3061,8 +3083,67 @@ function textAskCard(qs, sendText) {
   return card;
 }
 
+function rawComposerPrefs(tool) {
+  const saved = store.get(`prefs:${tool}`, null);
+  return saved && typeof saved === 'object' ? { ...saved } : {};
+}
 function composerPrefs(tool) {
-  return store.get(`prefs:${tool}`, { model: '', effort: '', perm: G.state?.settings?.defaultPerm || 'auto' });
+  const raw = rawComposerPrefs(tool);
+  const def = defaultPermOf(tool);
+  const opts = permCatalog(tool);
+  const validSaved = raw.perm && opts.some((o) => o.id === raw.perm);
+  return { model: raw.model || '', effort: raw.effort || '', perm: validSaved ? raw.perm : def, permPinned: Boolean(validSaved) };
+}
+function pickPermSheet(tool, currentPerm, isPinned) {
+  const opts = permCatalog(tool);
+  const defId = defaultPermOf(tool);
+  const defOpt = permOptionOf(tool, defId);
+  const dev = isDevPermUi();
+  if (!dev) {
+    const list = opts.filter((o) => o.simple || o.id === currentPerm);
+    const items = [];
+    if (isPinned) {
+      items.push({ value: '', label: t('기본값 따르기 · {label}', { label: defOpt?.simpleLabel || defOpt?.label || t('자동') }), desc: t('설정의 기본 권한을 자동으로 따라가요') });
+    }
+    for (const o of list) {
+      items.push({ value: o.id, label: o.simple ? o.simpleLabel : o.label, desc: o.desc, danger: Boolean(o.danger) });
+    }
+    return pick(t('권한'), items, isPinned ? currentPerm : '');
+  }
+  const st = permStatusOf(tool);
+  const tiers = ['plan', 'auto', 'native', 'full'];
+  let idx = 0;
+  const rows = [];
+  const parts = [];
+  if (isPinned) {
+    rows.push('');
+    parts.push(`<button class="opt-row" data-i="${idx++}"><div class="l"><b>${esc(t('기본값 따르기 · {label}', { label: defOpt?.label || t('자동') }))}</b><span>${esc(t('설정의 기본 권한을 자동으로 따라가요'))}</span></div></button>`);
+  }
+  for (const tier of tiers) {
+    const group = opts.filter((o) => o.tier === tier);
+    if (!group.length) continue;
+    parts.push(`<div class="perm-group-h">${esc(PERM_TIER_TITLE[tier]?.() || tier)}</div>`);
+    for (const o of group) {
+      rows.push(o.id);
+      const active = (isPinned ? currentPerm : defId) === o.id;
+      parts.push(`<button class="opt-row ${o.danger ? 'danger' : ''}" data-i="${idx++}">
+        <div class="l">
+          <b class="perm-row-head"><span>${esc(o.label)}</span>${o.boundary ? `<em class="perm-badge perm-b-${esc(o.tier)}">${esc(o.boundary)}</em>` : ''}</b>
+          ${o.native ? `<code class="perm-native-cmd">${esc(o.native)}</code>` : ''}
+          <span>${esc(o.desc)}</span>
+        </div>
+        ${active ? `<span class="check">${ICON.check}</span>` : ''}
+      </button>`);
+    }
+  }
+  if (st) {
+    parts.push(`<div class="perm-status-box"><b>${esc(t('감지된 {name} 설정', { name: toolOf(tool).name }))}</b>${st.file ? `<code>${esc(st.file)}</code>` : ''}<span>${esc(st.summary)}</span></div>`);
+  }
+  return sheet({
+    title: t('{name} 권한 (개발자 모드)', { name: toolOf(tool).name }),
+    body: parts.join(''),
+    onMount: (el, close) => $$('.opt-row', el).forEach((b) => (b.onclick = () => close(rows[+b.dataset.i]))),
+  });
 }
 // Mouse + keyboard machine: Enter sends, Shift+Enter breaks the line. Touch keeps Enter as a newline.
 const DESK_KEYS = matchMedia('(hover: hover) and (pointer: fine)');
@@ -3121,7 +3202,7 @@ function drawOpts(root, tool) {
   optsEl.innerHTML = `
     <button class="opt" data-o="model">${esc(mShort)}${mTag}</button>
     <button class="opt" data-o="effort">${t('노력')} ${esc(effort || '?')}${!p.effort ? ` <i class="def">${t('기본')}</i>` : ''}</button>
-    <button class="opt perm-${p.perm}" data-o="perm">${PERM[p.perm]?.label || t('자동')}</button>`;
+    <button class="opt ${permTierClass(tool, p.perm)}" data-o="perm">${esc(permChipLabel(tool, p.perm))}</button>`;
   $$('[data-o]', optsEl).forEach((b) => (b.onclick = async () => {
     const k = b.dataset.o;
     let v;
@@ -3140,15 +3221,22 @@ function drawOpts(root, tool) {
       v = await pick(t('추론 노력 (effort)'), list.map((e) => (e
         ? { value: e, label: e, desc: EFFORT_DESC[e] }
         : { value: '', label: `${t('기본값 ·')} ${defEffort || t('알 수 없음')}`, desc: src })), p.effort);
-    } else v = await pick(t('권한'), Object.entries(PERM).map(([id, x]) => ({ value: id, label: x.label, desc: permDesc(tool, id) })), p.perm);
+    } else v = await pickPermSheet(tool, p.perm, p.permPinned);
     if (v === undefined) return;
-    p[k] = v;
-    if (tool === 'agy' && (k === 'model' || k === 'effort')) {
-      const selected = effectiveOpts(tool, p).model;
-      if (selected?.efforts?.length && p.effort && !selected.efforts.includes(p.effort)) p.effort = '';
-      if (p.model && selected?.variants?.[p.effort]) p.model = selected.variants[p.effort];
+    // Only persist the field the user actually changed so editing model/effort never pins perm.
+    const raw = rawComposerPrefs(tool);
+    if (k === 'perm') {
+      if (!v) { delete raw.perm; delete raw.permPinned; }
+      else { raw.perm = v; raw.permPinned = true; }
+    } else {
+      raw[k] = v;
+      if (tool === 'agy' && (k === 'model' || k === 'effort')) {
+        const selected = effectiveOpts(tool, { ...p, [k]: v }).model;
+        if (selected?.efforts?.length && raw.effort && !selected.efforts.includes(raw.effort)) raw.effort = '';
+        if (raw.model && selected?.variants?.[raw.effort]) raw.model = selected.variants[raw.effort];
+      }
     }
-    store.set(`prefs:${tool}`, p); drawOpts(root, tool);
+    store.set(`prefs:${tool}`, raw); drawOpts(root, tool);
   }));
 }
 
@@ -4699,7 +4787,23 @@ async function viewSettings() {
       <div class="setting"><div class="l"><b>${t('모델')}</b></div><select data-k="memoryModel">${memoryModels}</select></div>
     </div></div>
     <div class="section" data-settings="sessions"><div class="section-h"><h2>${t('세션')}</h2></div><div class="card">
-      <div class="setting"><div class="l"><b>${t('기본 권한')}</b></div><select data-k="defaultPerm">${Object.entries(PERM).map(([k, p]) => `<option value="${k}" ${s.defaultPerm === k ? 'selected' : ''}>${p.label}</option>`).join('')}</select></div>
+      <div class="setting"><div class="l"><b>${t('권한 UI')}</b><span>${t('간편 모드는 3단계로 단순하게, 개발자 모드는 CLI별 세부 권한과 사용자 설정 현황을 함께 보여줘요')}</span></div>
+        <select data-k="permUiMode">
+          <option value="simple" ${(s.permUiMode || 'simple') === 'simple' ? 'selected' : ''}>${t('간편 (바이브 코딩)')}</option>
+          <option value="developer" ${s.permUiMode === 'developer' ? 'selected' : ''}>${t('개발자 (CLI별 상세)')}</option>
+        </select>
+      </div>
+      <div class="setting"><div class="l"><b>${t('기본 권한')}</b><span>${t('도구별로 따로 고르지 않은 모든 CLI에 적용돼요')}</span></div><select data-k="defaultPerm">${Object.entries(PERM).map(([k, p]) => `<option value="${k}" ${s.defaultPerm === k ? 'selected' : ''}>${p.label}</option>`).join('')}</select></div>
+      ${s.permUiMode === 'developer' ? INSTALLED().map((tid) => {
+        const opts = permCatalog(tid);
+        const cur = s.toolPerms?.[tid] || '';
+        const st = permStatusOf(tid);
+        return `<div class="setting perm-tool-row"><div class="l"><b>${esc(toolOf(tid).name)} ${t('기본 권한')}</b><span>${st ? `${st.file ? `${esc(st.file)} · ` : ''}${esc(st.summary)}` : ''}</span></div>
+          <select data-tool-perm="${esc(tid)}">
+            <option value="" ${!cur ? 'selected' : ''}>${t('전역 기본값 따르기')}</option>
+            ${opts.map((o) => `<option value="${esc(o.id)}" ${cur === o.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+          </select></div>`;
+      }).join('') : ''}
       <a class="setting" href="#/usage"><div class="l"><b>${t('사용량 · 한도')}</b><span>${t('CLI별 남은 한도와 토큰 사용량')}</span></div><span class="muted">›</span></a>
       <div class="setting"><div class="l"><b>${t('목록 새로고침')}</b><span>${t('세션 파일을 다시 읽어요')}</span></div><button class="btn sm" id="reindex">${ICON.refresh}</button></div>
     </div></div>
@@ -4711,14 +4815,34 @@ async function viewSettings() {
   versionCard($('#verbox', v));
   $$('[data-k]', v).forEach((el) => (el.onchange = async () => {
     const k = el.dataset.k;
+    const prevDefaultPerm = G.state?.settings?.defaultPerm || 'auto';
     const val = el.type === 'checkbox' ? el.checked : el.dataset.num !== undefined ? Number(el.value) : el.value;
     const patch = { [k]: val };
     if (k === 'memoryTool') patch.memoryModel = '';
     await api('/api/settings', { body: patch });
+    // Release legacy auto-captured prefs:<tool>.perm that matched the previous global default (never widening an explicit 'plan').
+    if (k === 'defaultPerm') {
+      for (const tid of TOOL_IDS()) {
+        const raw = rawComposerPrefs(tid);
+        if (raw.perm && !raw.permPinned && raw.perm === prevDefaultPerm && raw.perm !== 'plan') {
+          delete raw.perm;
+          store.set(`prefs:${tid}`, raw);
+        }
+      }
+    }
     if (el.dataset.reload !== undefined) { location.reload(); return; }
     await loadState();
     toast(t('저장했어요'));
-    if (k === 'memoryTool') viewSettings();
+    if (k === 'memoryTool' || k === 'permUiMode') viewSettings();
+  }));
+  $$('[data-tool-perm]', v).forEach((el) => (el.onchange = async () => {
+    const tid = el.dataset.toolPerm;
+    const next = { ...(G.state?.settings?.toolPerms || {}) };
+    if (el.value) next[tid] = el.value;
+    else delete next[tid];
+    await api('/api/settings', { body: { toolPerms: next } });
+    await loadState();
+    toast(t('저장했어요'));
   }));
   $$('[name="appearance"]', v).forEach(input => {
     input.onchange = () => window.BatonTheme.set(input.value);
@@ -7746,13 +7870,17 @@ async function handoffSheet(session, links = { from: [], to: [] }, { reason = ''
     if (!m) return;
     mode = m;
   }
-  const msg = await promptSheet(t('{name}에게 보낼 메시지', { name: TOOL[toTool].name }), t('이어서 진행해줘'), { multiline: true, okLabel: t('넘기기') });
-  if (msg === undefined || msg === null) return;
   const prefs = composerPrefs(toTool);
+  // Preserve explicit read-only intent across handoffs so switching CLIs never silently starts editing.
+  const srcReadOnly = permOptionOf(session.tool, composerPrefs(session.tool).perm)?.tier === 'plan';
+  const handoffPerm = (srcReadOnly && permOptionOf(toTool, prefs.perm)?.tier !== 'plan') ? 'plan' : prefs.perm;
+  const handoffPermLabel = permChipLabel(toTool, handoffPerm);
+  const msg = await promptSheet(t('{name}에게 보낼 메시지', { name: TOOL[toTool].name }), t('이어서 진행해줘'), { multiline: true, okLabel: `${t('넘기기')} · ${handoffPermLabel}` });
+  if (msg === undefined || msg === null) return;
   let r;
   if (mode === 'summary') toast(t('{name}가 지금까지를 정리하는 중… (최대 2분)', { name: TOOL[session.tool].name }));
   try {
-    r = await api('/api/handoff', { body: { fromTool: session.tool, fromId: session.id, toTool, toSessionId, prompt: msg, model: prefs.model, effort: prefs.effort, perm: prefs.perm, mode } });
+    r = await api('/api/handoff', { body: { fromTool: session.tool, fromId: session.id, toTool, toSessionId, prompt: msg, model: prefs.model, effort: prefs.effort, perm: handoffPerm, mode } });
   } catch (e) { toast(e.message, true); return; }
   if (r.summaryFailed) toast(t('원래 CLI가 요약하지 못해서 기록에서 자동 정리했어요'), true);
   else toast(t('{name}로 넘겼어요 · 정리 노트: {note}', { name: TOOL[toTool].name, note: r.note }));
@@ -7830,7 +7958,7 @@ function outcomeCard(session, o, lim) {
   }
   if (o.kind === 'denied') {
     return `<div class="done-card denied oc">${close}<div>${t('🔒 권한이 없어 실행하지 못한 작업이 있어요:')} <b>${esc((o.denied || []).join(', '))}</b>${when}</div>
-      <div class="row"><button class="btn sm primary" data-retryfull>${t('전체 허용으로 「계속해」 보내기')}</button></div></div>`;
+      <div class="row"><button class="btn sm primary" data-retryfull>${t('다음 한 턴 전체 허용으로 「계속해」 보내기')}</button></div></div>`;
   }
   return `<div class="done-card err oc">${close}<div class="oc-err">⚠️ ${esc(o.error || t('실패했어요'))}</div>${when}</div>`;
 }

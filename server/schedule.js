@@ -10,6 +10,7 @@ import { allLimits } from './limits.js';
 import { notify } from './push.js';
 import { clip } from './util.js';
 import { tr } from './i18n.js';
+import { isValidPerm, normalizePerm } from './permissions.js';
 import { withMemory } from './memory.js';
 import { assertWorkspaceUsable, holdWorkspace, sessionFolder } from './worktrees.js';
 
@@ -50,9 +51,10 @@ export async function schedule({ tool, sessionId, prompt, model, effort, perm, w
     if (!r) throw new Error(tr('이 CLI는 한도 초기화 시각을 알 수 없어요. 시간을 직접 정해주세요'));
     runAt = r.at + BUFFER_MS;
   }
+  const validPerm = normalizePerm(tool, perm);
   const id = crypto.randomUUID();
   db.prepare(`INSERT INTO scheduled (id, tool, session_id, prompt, model, effort, perm, when_type, run_at, created, title)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, tool, sessionId, String(prompt), model || null, effort || null, perm || 'auto', when, runAt, Date.now(), sessionTitle(s.key, s.title) || null);
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, tool, sessionId, String(prompt), model || null, effort || null, validPerm, when, runAt, Date.now(), sessionTitle(s.key, s.title) || null);
   return pub(db.prepare('SELECT * FROM scheduled WHERE id = ?').get(id));
 }
 
@@ -80,6 +82,7 @@ async function fire(r) {
     const nr = await nextReset(r.tool, { force: true }).catch(() => null);
     if (nr?.exhausted && nr.at > Date.now()) { set(r.id, { run_at: nr.at + BUFFER_MS }); return; }
   }
+  if (r.perm && !isValidPerm(r.tool, r.perm)) { set(r.id, { status: 'failed', error: tr('예약한 권한 모드를 사용할 수 없어요. 권한을 다시 선택해주세요') }); return; }
   const s = await findSession(r.tool, r.session_id);
   if (!s) { set(r.id, { status: 'failed', error: tr('세션을 찾을 수 없어요') }); return; }
   const title = sessionTitle(s.key, s.title);

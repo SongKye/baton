@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+// Offline checks for per-CLI permission catalogs, validation, Codex config.toml respect,
+// DNS false-positive filtering, status summaries, and settings validation.
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+if (!process.argv.includes('--child')) {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'baton-perm-check-'));
+  try {
+    const env = createTestEnv(tmp, import.meta.url);
+    const app = path.join(tmp, 'app');
+    await fs.mkdir(app, { recursive: true });
+    for (const d of ['server', 'scripts']) await fs.cp(path.join(root, d), path.join(app, d), { recursive: true });
+    await fs.copyFile(path.join(root, 'package.json'), path.join(app, 'package.json'));
+    execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'permissions-check.mjs'), '--child'], {
+      cwd: app,
+      env: { ...env, BATON_NO_SHELL_ENV: '1', CODEX_HOME: path.join(env.HOME, '.codex'), CLAUDE_CONFIG_DIR: path.join(env.HOME, '.claude') },
+      stdio: 'inherit',
+    });
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
+  }
+  process.exit(0);
+}
+
+assertIsolated(import.meta.url);
+const fakeHome = os.homedir();
+
+const perms = await import('../server/permissions.js');
+const store = await import('../server/store.js');
+
+// 1. Per-CLI catalog structure & explicit validation
+const catalogs = perms.permissionCatalogs();
+for (const tool of ['claude', 'codex', 'agy', 'opencode']) {
+  const opts = catalogs[tool].options;
+  assert(opts.some((o) => o.id === 'plan' && o.simple), `${tool} must have simple plan`);
+  assert(opts.some((o) => o.id === 'auto' && o.simple), `${tool} must have simple auto`);
+  assert(opts.some((o) => o.id === 'full' && o.simple && o.danger), `${tool} must have simple full`);
+  assert.equal(perms.normalizePerm(tool, ''), 'auto');
+  assert.equal(perms.normalizePerm(tool, null), 'auto');
+  assert.throws(() => perms.normalizePerm(tool, 'nonexistent-mode'), /Unsupported permission mode/);
+}
+assert(perms.isValidPerm('codex', 'sandbox-offline'));
+assert(perms.isValidPerm('codex', 'native'));
+assert(!perms.isValidPerm('opencode', 'sandbox-offline'));
+assert(!perms.isValidPerm('claude', 'sandbox-offline'));
+assert.throws(() => perms.codexPermArgs('bogus', fakeHome), /Unsupported permission mode/);
+assert.throws(() => perms.claudePermArgs('bogus'), /Unsupported permission mode/);
+assert.throws(() => perms.agyPermArgs('bogus'), /Unsupported permission mode/);
+assert.throws(() => perms.opencodePermArgs('bogus'), /Unsupported permission mode/);
+
+// 2. Native modes emit zero Baton permission overrides
+assert.deepEqual(perms.claudePermArgs('native'), []);
+assert.deepEqual(perms.codexPermArgs('native', fakeHome, { home: fakeHome, env: process.env }), []);
+assert.deepEqual(perms.agyPermArgs('native', { home: fakeHome }), []);
+
+// 3. Codex config.toml explicit restrictions are preserved, never silently widened
+const repo = path.join(fakeHome, 'repo');
+await fs.mkdir(path.join(repo, '.git'), { recursive: true });
+await fs.mkdir(path.join(fakeHome, '.codex', 'rules'), { recursive: true });
+
+// 3a. No config.toml: Baton auto enables network and adds writable_roots
+{
+  const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
+  assert(args.includes('sandbox_mode="workspace-write"'), JSON.stringify(args));
+  assert(args.includes('sandbox_workspace_write.network_access=true'), JSON.stringify(args));
+  assert(args.some((a) => a.startsWith('sandbox_workspace_write.writable_roots=')), JSON.stringify(args));
+  assert.equal(perms.codexNetworkBlocked('auto', repo, { home: fakeHome, env: process.env }), false);
+  assert.equal(perms.codexNetworkBlocked('sandbox-offline', repo, { home: fakeHome, env: process.env }), true);
+  assert.equal(perms.codexNetworkBlocked('plan', repo, { home: fakeHome, env: process.env }), true);
+}
+
+// 3b. User config.toml explicitly disables network and restricts writable_roots
+await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), [
+  'sandbox_mode = "workspace-write"',
+  '[sandbox_workspace_write]',
+  'network_access = false # keep offline',
+  'writable_roots = ["/custom/safe-only"]',
+].join('\n'));
+await fs.writeFile(path.join(fakeHome, '.codex', 'rules', 'deny-push.rules'), 'prefix_rule(pattern=["git","push"], decision="forbidden")\n');
+{
+  const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
+  assert(args.includes('sandbox_mode="workspace-write"'), JSON.stringify(args));
+  assert(!args.some((a) => a.includes('network_access=true')), `must respect network_access=false: ${JSON.stringify(args)}`);
+  assert(!args.some((a) => a.startsWith('sandbox_workspace_write.writable_roots=')), `must not widen explicit writable_roots: ${JSON.stringify(args)}`);
+  assert.equal(perms.codexNetworkBlocked('auto', repo, { home: fakeHome, env: process.env }), true);
+  const offline = perms.codexPermArgs('sandbox-offline', repo, { home: fakeHome, env: process.env });
+  assert(offline.includes('sandbox_workspace_write.network_access=false'));
+  assert(!offline.some((a) => a.startsWith('sandbox_workspace_write.writable_roots=')));
+  const st = perms.permissionStatus('codex', { home: fakeHome, env: process.env });
+  assert(st.file?.endsWith('.codex/config.toml'), st.file);
+  assert(st.summary.includes('네트워크 차단') && st.summary.includes('쓰기 경로 1개') && st.summary.includes('.rules 파일 1개'), st.summary);
+}
+
+// 3c. Project .codex/config.toml overrides user config.toml
+await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), '[sandbox_workspace_write]\nnetwork_access = true\n');
+await fs.mkdir(path.join(repo, '.codex'), { recursive: true });
+await fs.writeFile(path.join(repo, '.codex', 'config.toml'), '[sandbox_workspace_write]\nnetwork_access = false\n');
+{
+  const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
+  assert(!args.some((a) => a.includes('network_access=true')), `project network_access=false must win: ${JSON.stringify(args)}`);
+  assert.equal(perms.codexNetworkBlocked('auto', repo, { home: fakeHome, env: process.env }), true);
+}
+
+// 4. Codex DNS false positive vs real sandbox block
+const fsBlockItem = { type: 'command_execution', command: "/bin/bash -lc 'git commit -m x'", exit_code: 128, aggregated_output: 'fatal: Read-only file system' };
+const dnsFailItem = { type: 'command_execution', command: "/bin/bash -lc 'curl https://example.com'", exit_code: 6, aggregated_output: 'curl: (6) Could not resolve host: example.com' };
+assert.equal(perms.codexSandboxBlock(fsBlockItem, { networkBlocked: false }), 'shell: git commit');
+assert.equal(perms.codexSandboxBlock(dnsFailItem, { networkBlocked: false }), null, 'DNS error with network enabled must not be misclassified as sandbox block');
+assert.equal(perms.codexSandboxBlock(dnsFailItem, { networkBlocked: true }), 'shell: curl https://example.com');
+
+// 5. Claude / Antigravity / OpenCode status summaries
+await fs.mkdir(path.join(fakeHome, '.claude'), { recursive: true });
+await fs.writeFile(path.join(fakeHome, '.claude', 'settings.json'), JSON.stringify({ permissions: { defaultMode: 'auto', deny: ['Read(.env)'], allow: ['Bash(git *)'] } }));
+const claudeSt = perms.permissionStatus('claude', { home: fakeHome, env: process.env });
+assert(claudeSt.summary.includes('defaultMode=auto') && claudeSt.summary.includes('거부(deny) 1개'), claudeSt.summary);
+
+await fs.mkdir(path.join(fakeHome, '.gemini', 'antigravity-cli'), { recursive: true });
+await fs.writeFile(path.join(fakeHome, '.gemini', 'antigravity-cli', 'settings.json'), JSON.stringify({ permissions: { deny: ['command(rm *)'], ask: ['command(npm publish)'] } }));
+const agySt = perms.permissionStatus('agy', { home: fakeHome, env: process.env });
+assert(agySt.summary.includes('거부(deny) 1개') && agySt.summary.includes('확인(ask) 1개'), agySt.summary);
+
+await fs.mkdir(path.join(fakeHome, '.config', 'opencode'), { recursive: true });
+await fs.writeFile(path.join(fakeHome, '.config', 'opencode', 'opencode.json'), JSON.stringify({ permission: { external_directory: 'deny' } }));
+const ocSt = perms.permissionStatus('opencode', { home: fakeHome, env: process.env });
+assert(ocSt.summary.includes('opencode 권한 규칙'), ocSt.summary);
+
+// 6. Store settings validation for permUiMode, defaultPerm, toolPerms
+assert.equal(store.getSettings().permUiMode, 'simple');
+let s = store.updateSettings({ permUiMode: 'developer', defaultPerm: 'plan', toolPerms: { codex: 'sandbox-offline', claude: 'native', opencode: 'bogus', fakeTool: 'auto' } });
+assert.equal(s.permUiMode, 'developer');
+assert.equal(s.defaultPerm, 'plan');
+assert.deepEqual(s.toolPerms, { codex: 'sandbox-offline', claude: 'native' });
+s = store.updateSettings({ permUiMode: 'invalid', defaultPerm: 'invalid' });
+assert.equal(s.permUiMode, 'developer');
+assert.equal(s.defaultPerm, 'plan');
+
+console.log('PASS: permissions catalog, validation, Codex config respect, DNS filter, status summaries, settings');
