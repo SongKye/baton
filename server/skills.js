@@ -144,11 +144,12 @@ const notSynced = (s) => !s.dir.includes(`${path.sep}synced${path.sep}`);
 async function ownSkills(tool, bases) {
   const conf = PICK_DIRS[tool];
   const all = [];
-  for (const g of [...conf.mine(), ...conf.builtin()]) all.push(...(await skillsIn(g, { scope: 'global' })).filter(notSynced));
+  // Project skills first so project overrides win on same-name deduplication.
   for (const b of bases) for (const rel of conf.project) all.push(...await skillsIn(path.join(b, rel), { scope: 'project' }));
+  for (const g of conf.mine()) all.push(...(await skillsIn(g, { scope: 'global' })).filter(notSynced));
   if (tool === 'claude') {
-    all.push(...await commandsIn(path.join(CLAUDE_HOME, 'commands'), { scope: 'global' }));
     for (const b of bases) all.push(...await commandsIn(path.join(b, '.claude', 'commands'), { scope: 'project' }));
+    all.push(...await commandsIn(path.join(CLAUDE_HOME, 'commands'), { scope: 'global' }));
     const synced = path.join(CLAUDE_HOME, 'skills', 'synced');
     for (const d of await fsp.readdir(synced).catch(() => [])) for (const s of await skillsIn(path.join(synced, d), { scope: 'synced' })) all.push({ ...s, alias: `anthropic-skills:${s.name}` });
     const installed = readJson(path.join(CLAUDE_HOME, 'plugins', 'installed_plugins.json'))?.plugins || {};
@@ -159,7 +160,10 @@ async function ownSkills(tool, bases) {
         for (const s of await skillsIn(path.join(ent.installPath, 'skills'), { scope: 'plugin' })) all.push({ ...s, alias: `${plugin}:${s.name}` });
       }
     }
+  } else if (tool === 'codex') {
+    all.push(...await skillsIn(path.join(CODEX_HOME, 'plugins', 'cache'), { scope: 'plugin' }, { depth: 5 }));
   }
+  for (const g of conf.builtin()) all.push(...(await skillsIn(g, { scope: 'builtin' })).filter(notSynced));
   return all;
 }
 
@@ -169,8 +173,8 @@ async function otherSkills(tool, bases) {
   for (const other of Object.keys(PICK_DIRS)) {
     if (other === tool) continue;
     const conf = PICK_DIRS[other];
-    for (const g of conf.mine()) for (const s of (await skillsIn(g, {})).filter(notSynced)) all.push({ ...s, from: other });
-    for (const b of bases) for (const rel of conf.project) for (const s of await skillsIn(path.join(b, rel), {})) all.push({ ...s, from: other });
+    for (const b of bases) for (const rel of conf.project) for (const s of await skillsIn(path.join(b, rel), { scope: 'project' })) all.push({ ...s, from: other });
+    for (const g of conf.mine()) for (const s of (await skillsIn(g, { scope: 'global' })).filter(notSynced)) all.push({ ...s, from: other });
   }
   return all;
 }
@@ -199,10 +203,12 @@ export async function pickableSkills(tool, cwd, root) {
   for (const s of await otherSkills(tool, bases)) {
     if (ownPaths.has(s.path) || seen.has(s.name)) continue; // this CLI already sees it (shared folder or same name)
     seen.add(s.name);
-    others.push({ name: s.name, description: String(s.description || '').slice(0, 160), from: s.from, path: shortHome(s.path) });
+    others.push({ name: s.name, description: String(s.description || '').slice(0, 160), from: s.from, path: shortHome(s.path), scope: s.scope });
   }
-  skills.sort((a, b) => a.name.localeCompare(b.name));
-  others.sort((a, b) => a.name.localeCompare(b.name));
+  const scopeRank = { project: 0, global: 1, synced: 2, plugin: 3, builtin: 4 };
+  const byScope = (a, b) => ((scopeRank[a.scope] ?? 9) - (scopeRank[b.scope] ?? 9)) || a.name.localeCompare(b.name);
+  skills.sort(byScope);
+  others.sort(byScope);
   const data = { skills, others };
   pickCache.set(key, { at: Date.now(), data });
   return data;

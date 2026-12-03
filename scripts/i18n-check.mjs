@@ -16,7 +16,7 @@ for (const f of files) {
   const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
   for (const m of src.matchAll(re)) {
     const k = m[1].replace(/\\'/g, "'");
-    if (/[가-힣]/.test(k)) used.add(k);
+    if (/[가-힣]/.test(k) || k in dict) used.add(k);
   }
 }
 const missing = [...used].filter((k) => !(k in dict));
