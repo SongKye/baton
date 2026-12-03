@@ -10,7 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { runCli } from '../server/platform.js';
-import { codexPermArgs } from '../server/permissions.js';
+import { codexPermArgs, readCodexSandboxConfig } from '../server/permissions.js';
 
 const fail = (message) => Object.assign(new Error(message), { category: 'contract' });
 
@@ -41,14 +41,21 @@ export async function probeCodexSandbox(bin) {
       for (const f of [outside, cacheFile, path.join(repo, 'file')]) fs.rmSync(f, { force: true });
       return out;
     };
+    const cfg = readCodexSandboxConfig(repo);
+    const lockedEmptyRoots = cfg.hasWritableRoots && cfg.writableRoots.length === 0;
     const auto = await run('auto');
-    const want = { git: 0, project: 0, cache: 0, net: 0 };
+    const want = { project: 0 };
+    if (!cfg.unparsedSandbox && !cfg.defaultPermissions && !lockedEmptyRoots) { want.git = 0; want.cache = 0; }
+    if (!cfg.unparsedSandbox && !cfg.defaultPermissions && cfg.networkAccess !== false) want.net = 0;
     const wrong = Object.entries(want).filter(([k, v]) => auto[k] !== v).map(([k]) => k);
     if (wrong.length) throw fail(`"auto" no longer allows ${wrong.join(', ')} under Codex's sandbox (${JSON.stringify(auto)}): check the sandbox_workspace_write options in server/permissions.js`);
+    if (cfg.networkAccess === false && auto.net === 0) throw fail('"auto" enabled network even though config.toml sets network_access=false');
     if (auto.outside === 0) throw fail('"auto" can now write outside the project and caches: Codex\'s sandbox got wider, review server/permissions.js');
+    const offline = await run('sandbox-offline');
+    if (offline.project !== 0 || offline.net === 0) throw fail(`"sandbox-offline" did not keep project writable and network blocked (${JSON.stringify(offline)})`);
     const plan = await run('plan');
     if (plan.project === 0 || plan.git === 0) throw fail(`"plan" (read-only) could change the project: ${JSON.stringify(plan)}`);
-    return 'auto: project, git, caches and network allowed, home blocked; plan: read-only';
+    return 'auto: respects user config & project sandbox; sandbox-offline: network blocked; plan: read-only';
   } finally {
     await fsp.rm(repo, { recursive: true, force: true }).catch(() => {});
     for (const f of [outside, cacheFile]) await fsp.rm(f, { force: true }).catch(() => {});

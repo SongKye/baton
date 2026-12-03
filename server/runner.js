@@ -24,7 +24,7 @@ import { codexDefaultFallback } from './providers.js';
 import { clip, ONESHOT_DIR, ROOT } from './util.js';
 import { noteMcpStatus, stripJsonc, isServer } from './mcp.js';
 import { createRunEvents } from './run-events.js';
-import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlock, tomlString } from './permissions.js';
+import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlock, codexNetworkBlocked, codexSandboxDisabled, normalizePerm, tomlString } from './permissions.js';
 import { normalizeAskQuestions } from './mcp-ask.js';
 import { assertWorkspaceUsable } from './worktrees.js';
 
@@ -276,6 +276,8 @@ function claudeParser(run) {
 
 function codexParser(run) {
   const blocked = []; // commands the sandbox stopped (Codex reports them as plain failures)
+  const sandboxOff = codexSandboxDisabled(run.perm, run.cwd);
+  const networkBlocked = codexNetworkBlocked(run.perm, run.cwd);
   return (e) => {
     const it = e.item || {};
     if (e.type === 'thread.started' && e.thread_id) run.setSession(e.thread_id);
@@ -289,7 +291,7 @@ function codexParser(run) {
       else if (it.type === 'reasoning') run.emit({ t: 'thinking' });
       else if (it.type === 'command_execution') {
         run.emit({ t: 'tool_done', error: it.exit_code ? it.exit_code !== 0 : false });
-        const b = run.perm !== 'full' && codexSandboxBlock(it);
+        const b = !sandboxOff && codexSandboxBlock(it, { networkBlocked });
         if (b) blocked.push(b);
       }
       else if (it.type === 'file_change') {
@@ -344,8 +346,12 @@ function agyParser(run) {
   };
 }
 
+// Only match OpenCode's own tool permission refusals (not remote 403 Forbidden / 405 Method Not Allowed errors).
+const OPENCODE_DENIED = /permission(?:s)?\s+(?:denied|rejected|blocked)|rejected by user|external_directory/i;
+
 function opencodeParser(run) {
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
+  const denied = [];
   return (e) => {
     if (e.sessionID) run.setSession(e.sessionID);
     const p = e.part || {};
@@ -354,15 +360,22 @@ function opencodeParser(run) {
     else if (e.type === 'tool_use' || e.type === 'tool') {
       const st = p.state || {};
       run.emit({ t: 'tool', name: p.tool || 'tool', summary: summarizeTool(p.tool, st.input || {}) || st.title || '' });
-      if (st.status === 'completed' || st.status === 'error') run.emit({ t: 'tool_done', error: st.status === 'error' });
+      if (st.status === 'completed' || st.status === 'error') {
+        run.emit({ t: 'tool_done', error: st.status === 'error' });
+        if (st.status === 'error' && run.perm !== 'full') {
+          const errText = String(st.error || st.output || '');
+          if (OPENCODE_DENIED.test(errText) && !/\b(?:EACCES|EPERM)\b/.test(errText)) denied.push(p.tool || 'tool');
+        }
+      }
     } else if (e.type === 'step_finish' && p.tokens) {
       usage.input_tokens += p.tokens.input || 0;
       usage.output_tokens += (p.tokens.output || 0) + (p.tokens.reasoning || 0);
       usage.cache_read_tokens += p.tokens.cache?.read || 0;
-      run.result = { ok: true, result: run.lastText, usage, cost: p.cost };
+      run.result = { ok: true, result: run.lastText, usage, cost: p.cost, denied };
     } else if (e.type === 'error') {
       const err = e.error || {};
-      run.result = { ok: false, error: err.data?.message || err.message || err.name || 'error' };
+      const msg = err.data?.message || err.message || err.name || 'error';
+      run.result = { ok: false, error: msg, denied };
     }
   };
 }
@@ -375,13 +388,15 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
   if (!TOOL_IDS.includes(tool)) throw new Error('unknown tool');
   if (!prompt || !prompt.trim()) throw new Error('empty prompt');
   if (!binFor(tool)) throw new Error(tr('{name}가 설치되어 있지 않아요. 설정 → 시작하기에서 설치할 수 있어요', { name: tool }));
+  const validPerm = normalizePerm(tool, perm);
   if (cwd) assertWorkspaceUsable(cwd);
   if (sessionId) {
     const existing = activeRunFor(`${tool}:${sessionId}`);
     if (existing) throw Object.assign(new Error(tr('이 세션은 이미 응답 중이에요')), { code: 'BUSY', runId: existing.id });
   }
   const runId = crypto.randomUUID();
-  let askToken = askEndpointUrl && MCP_ASK_TOOLS.has(tool) ? crypto.randomBytes(24).toString('hex') : null;
+  // In "native" mode, don't inject Baton's MCP auto-approval overrides — respect the user's own CLI policy completely.
+  let askToken = validPerm !== 'native' && askEndpointUrl && MCP_ASK_TOOLS.has(tool) ? crypto.randomBytes(24).toString('hex') : null;
   let askTokenFile = null;
   let askMcp = askToken ? { script: MCP_ASK_SCRIPT, url: askEndpointUrl, token: askToken } : null;
   if (askMcp && tool === 'opencode') {
@@ -396,7 +411,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
       askMcp = null;
     }
   }
-  const opts = { sessionId, model, effort, perm, prompt: wirePrompt || prompt, images, cwd, askMcp };
+  const opts = { sessionId, model, effort, perm: validPerm, prompt: wirePrompt || prompt, images, cwd, askMcp };
   let cmd;
   try {
     cmd = BUILDERS[tool](opts);
@@ -407,7 +422,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
   const eventLog = createRunEvents();
 
   const run = {
-    id: runId, tool, sessionId: sessionId || null, cwd, prompt, model: model || null, reqModel: model || null, effort: effort || null, images: images?.length || 0, perm: perm || 'auto',
+    id: runId, tool, sessionId: sessionId || null, cwd, prompt, model: model || null, reqModel: model || null, effort: effort || null, images: images?.length || 0, perm: validPerm,
     title: title || null, status: 'running', startedAt: Date.now(), endedAt: null, events: eventLog.events, eventLog, result: null, error: null,
     stderr: '', listeners: new Set(), child: null, lastText: '', askToken, askTokenFile, askMcp: Boolean(askMcp), structuredAsk: false, deferredAsk: null,
   };
@@ -492,6 +507,9 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
     run.error = error;
     // ran into the CLI's usage/rate limit? the UI offers to hand the session to another CLI
     run.limited = !ok && isLimitError(`${error || ''} ${run.stderr.slice(-2000)}`);
+    if (!spawnErr && run.sessionId && run.result !== null) {
+      try { patchSessionMeta(`${tool}:${run.sessionId}`, { last_perm: validPerm }); } catch { /* ignore */ }
+    }
     const denied = [...new Set(res.denied || [])];
     run.denied = denied;
     run.emit({ t: 'done', ok, error, denied, limited: run.limited, hasMcpAsk: Boolean(run.deferredAsk), result: res.result ? clip(res.result, 4000) : null, cost: res.cost ?? null, usage: res.usage ?? null, durationMs: run.endedAt - run.startedAt });
