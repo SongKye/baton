@@ -130,7 +130,7 @@ export async function listCodex() {
     }
     if (!c.summary) continue;
     const s = c.summary;
-    if (s.automated && batonIds.has(s.id)) s.automated = false;
+    if (batonIds.has(s.id)) { s.automated = false; s.background = false; }
     s.title = t.get(s.id) || s.fallbackTitle || tr('(제목 없음)');
     out.push(s);
   }

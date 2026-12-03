@@ -240,8 +240,8 @@ route('GET', '/api/sessions', async (req, url) => {
     list = list.filter((s) => matches(s, q, projectNames));
   }
   // sort=recent: plain newest-first (pickers); default keeps pinned and live sessions on top (session list)
-  if (sp.get('sort') === 'recent') list.sort((a, b) => b.updated - a.updated);
-  else list.sort((a, b) => (b.pinned - a.pinned) || (b.live - a.live) || (b.updated - a.updated));
+  if (sp.get('sort') === 'recent') list.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  else list.sort((a, b) => (b.pinned - a.pinned) || (b.live - a.live) || ((b.updated || 0) - (a.updated || 0)));
   const offset = Number(sp.get('offset') || 0), limit = Math.min(200, Number(sp.get('limit') || 60));
   return { total: list.length, items: list.slice(offset, offset + limit).map(sessionView) };
 });
