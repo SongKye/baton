@@ -173,8 +173,9 @@ async function listAgyDbs(minMtime) {
     try {
       const st = await fsp.stat(p);
       const wal = await fsp.stat(p + '-wal').catch(() => null);
-      const m = Math.max(st.mtimeMs, wal?.mtimeMs || 0);
-      if (m >= minMtime) out.push({ p, st: { mtimeMs: m, size: st.size + (wal?.size || 0) } });
+      const hasWal = Boolean(wal?.size > 0);
+      const m = hasWal ? Math.max(st.mtimeMs, wal.mtimeMs) : st.mtimeMs;
+      if (m >= minMtime) out.push({ p, st: { mtimeMs: m, size: st.size + (hasWal ? wal.size : 0) } });
     } catch { /* gone */ }
   }
   return out;

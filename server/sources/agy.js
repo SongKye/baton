@@ -6,12 +6,14 @@
 //   step_type 15 (agent response):  field 20.1  -> reply text, 20.3 -> thinking, 20.7.{2,3} -> tool call name/args
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOME, clip, oneLine, statSafe, cleanPrompt, eachJsonl } from '../util.js';
 import { summarizeTool } from './common.js';
 import { getKV } from '../store.js';
 import { tr } from '../i18n.js';
+import { isTempCwd } from '../projects.js';
 
 const ROOT = path.join(HOME, '.gemini', 'antigravity-cli');
 const SUMMARY_DB = path.join(ROOT, 'conversation_summaries.db');
@@ -52,112 +54,312 @@ export function agyArtifactBlock(abs) {
 }
 
 // Conversations the user typed into interactively (headless `agy -p` runs never appear here).
-let histCache = { mtimeMs: 0, ids: new Set() };
+let histCache = { stamp: '', ids: new Set() };
 async function interactiveIds() {
   const st = await statSafe(HISTORY);
-  if (!st) return histCache.ids;
-  if (st.mtimeMs === histCache.mtimeMs) return histCache.ids;
+  if (!st) return new Set();
+  const stamp = `${st.mtimeMs}:${st.size}`;
+  if (stamp === histCache.stamp) return histCache.ids;
   const ids = new Set();
   await eachJsonl(HISTORY, (e) => { if (e.conversationId) ids.add(e.conversationId); });
-  histCache = { mtimeMs: st.mtimeMs, ids };
+  histCache = { stamp, ids };
   return ids;
 }
 
 function openRO(file) {
-  return new DatabaseSync(file, { readOnly: true });
+  const db = new DatabaseSync(file, { readOnly: true });
+  try { db.exec('PRAGMA busy_timeout = 1000'); } catch { /* ignore */ }
+  return db;
 }
 
-function parseTime(s) {
-  if (!s) return null;
+// Go's zero time.Time serializes as "0001-01-01 00:00:00+00:00" (-62135596800000 ms, truthy!),
+// which sinks affected sessions to the very bottom of every list ("2027 years ago"). Reject anything
+// before 2000-01-01 (covers Go zero-time and Unix epoch 0 regardless of timezone offset).
+const MIN_VALID_TS = Date.UTC(2000, 0, 1);
+
+export function parseAgyTime(s) {
+  if (s == null || s === '') return null;
+  if (typeof s === 'number') {
+    if (!Number.isFinite(s) || s <= 0) return null;
+    const ms = s > 1e15 ? Math.floor(s / 1e6) : s > 1e12 ? Math.floor(s) : s > 1e9 ? Math.floor(s * 1000) : 0;
+    return ms >= MIN_VALID_TS ? ms : null;
+  }
+  const str = String(s).trim();
+  if (!str) return null;
   // "2026-10-24 12:02:20.526228752+00:00"
-  const m = String(s).match(/^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(\.\d+)?(.*)$/);
-  if (!m) return Date.parse(s) || null;
-  const frac = m[3] ? m[3].slice(0, 4) : '';
-  const tz = m[4] && m[4] !== '' ? m[4] : 'Z';
-  return Date.parse(`${m[1]}T${m[2]}${frac}${tz}`) || null;
+  const m = str.match(/^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(\.\d+)?(.*)$/);
+  const ms = m
+    ? Date.parse(`${m[1]}T${m[2]}${m[3] ? m[3].slice(0, 4) : ''}${m[4] && m[4] !== '' ? m[4] : 'Z'}`)
+    : Date.parse(str);
+  return Number.isFinite(ms) && ms >= MIN_VALID_TS ? ms : null;
 }
 
-let listCache = { mtimeMs: 0, rows: [] };
-
-async function existingConversations(rows) {
-  // The CLI's summary DB can outlive a deleted conversation. Check cached rows too:
-  // trash/restore changes the transcript files without touching the summary timestamp.
-  const present = await Promise.all(rows.map((row) => statSafe(row.file)));
-  return rows.filter((_, i) => present[i]?.isFile());
+function uriToPath(u) {
+  if (!u) return null;
+  const s = String(u);
+  if (!s.startsWith('file:')) return s;
+  try { return fileURLToPath(s); } catch { return null; }
 }
 
-export async function listAgy() {
+/**
+ * Fallback index stored inside conversation_summaries.db (`conversations_fts`).
+ * Concurrent `agy` processes can overwrite `conversation_summaries` back to an initial zero-time / 0-step stub
+ * while `conversations_fts` still holds the real timestamp, step count and prompt.
+ * Timestamps there are int64 nanoseconds (> Number.MAX_SAFE_INTEGER), so convert to ms in SQL.
+ */
+function readFtsSummaries(db) {
+  const map = new Map();
+  try {
+    const rows = db.prepare(`
+      SELECT conversation_id,
+             MAX(CASE WHEN typeof(last_modified_time) IN ('integer', 'real') AND last_modified_time > 1000000000000000 THEN CAST(last_modified_time / 1000000 AS INTEGER)
+                      WHEN typeof(last_modified_time) IN ('integer', 'real') AND last_modified_time > 1000000000000 THEN CAST(last_modified_time AS INTEGER)
+                      WHEN typeof(last_modified_time) IN ('integer', 'real') AND last_modified_time > 1000000000 THEN CAST(last_modified_time * 1000 AS INTEGER)
+                      ELSE 0 END) AS lmt_ms,
+             MAX(CASE WHEN typeof(last_step_created_at) IN ('integer', 'real') AND last_step_created_at > 1000000000000000 THEN CAST(last_step_created_at / 1000000 AS INTEGER)
+                      WHEN typeof(last_step_created_at) IN ('integer', 'real') AND last_step_created_at > 1000000000000 THEN CAST(last_step_created_at AS INTEGER)
+                      WHEN typeof(last_step_created_at) IN ('integer', 'real') AND last_step_created_at > 1000000000 THEN CAST(last_step_created_at * 1000 AS INTEGER)
+                      ELSE 0 END) AS lsc_ms,
+             MAX(step_count) AS steps,
+             MAX(CASE WHEN title != '' THEN title ELSE NULL END) AS title
+      FROM conversations_fts
+      GROUP BY conversation_id
+    `).all();
+    for (const r of rows) {
+      if (!r.conversation_id) continue;
+      const updated = Math.max(parseAgyTime(r.lmt_ms) || 0, parseAgyTime(r.lsc_ms) || 0) || null;
+      map.set(r.conversation_id, {
+        updated,
+        steps: Number(r.steps) || 0,
+        title: r.title ? cleanPrompt(r.title) : '',
+      });
+    }
+  } catch { /* FTS table absent or older agy schema */ }
+  return map;
+}
+
+let summaryCache = { stamp: '', rows: [] };
+
+async function readSummaryRows() {
   const st = await statSafe(SUMMARY_DB);
-  if (!st) return [];
+  if (!st) {
+    summaryCache = { stamp: '', rows: [] };
+    return [];
+  }
   const wal = await statSafe(SUMMARY_DB + '-wal');
-  const hist = await statSafe(HISTORY);
-  const stamp = st.mtimeMs + (wal?.mtimeMs || 0) + (hist?.mtimeMs || 0);
-  const typed = await interactiveIds();
-  if (stamp === listCache.mtimeMs) return existingConversations(listCache.rows);
-  const batonIds = new Set(getKV('baton_agy_ids', []) || []);
+  const walStamp = wal?.size > 0 ? `${wal.mtimeMs}:${wal.size}` : '';
+  const stamp = `${st.mtimeMs}:${st.size}:${walStamp}`;
+  if (stamp === summaryCache.stamp) return summaryCache.rows;
   let db;
-  try { db = openRO(SUMMARY_DB); } catch { return existingConversations(listCache.rows); }
+  try { db = openRO(SUMMARY_DB); } catch { return summaryCache.rows; }
   const rows = [];
   try {
+    const ftsById = readFtsSummaries(db);
     for (const r of db.prepare(`SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
         status, source, agent_name, nesting_depth, parent_conversation_id, last_user_input_time, not_fully_idle
         FROM conversation_summaries`).all()) {
+      if (!r.conversation_id) continue;
       let ws = [];
       try { ws = JSON.parse(r.workspace_uris || '[]'); } catch { /* ignore */ }
-      const cwd = ws[0] ? (String(ws[0]).startsWith('file:') ? fileURLToPath(ws[0]) : String(ws[0])) : null;
+      const cwd = uriToPath(ws[0]);
+      const fts = ftsById.get(r.conversation_id);
+      const updated = Math.max(parseAgyTime(r.last_modified_time) || 0, fts?.updated || 0) || null;
+      const created = parseAgyTime(r.last_user_input_time) || updated;
+      const steps = Math.max(Number(r.step_count) || 0, fts?.steps || 0);
+      const preview = cleanPrompt(r.preview || '') || fts?.title || '';
       const isSub = (r.nesting_depth || 0) > 0 || Boolean(r.parent_conversation_id);
-      const automated = !batonIds.has(r.conversation_id) && (isSub || Boolean(cwd?.startsWith('/tmp')) || !typed.has(r.conversation_id));
-      // agy empties `preview` on very long conversations (seen at ~700 steps), which turned a named session into
-      // "(untitled)" mid-run. Fall back to the first prompt in the transcript itself.
-      const preview = cleanPrompt(r.preview || '') || (!r.title ? firstUserPrompt(r.conversation_id) : '');
       rows.push({
-        tool: 'agy',
         id: r.conversation_id,
-        title: r.title || clip(oneLine(preview), 80) || (r.agent_name ? `${r.agent_name} ${tr('서브에이전트')}` : tr('(제목 없음)')),
+        title: r.title || '',
+        preview,
         cwd,
-        created: parseTime(r.last_user_input_time) || parseTime(r.last_modified_time),
-        busy: Boolean(r.not_fully_idle) || (r.status && !/IDLE/.test(r.status)),
-        updated: parseTime(r.last_modified_time),
-        firstPrompt: clip(oneLine(preview), 240),
-        steps: r.step_count || 0,
-        lastPrompt: null,
-        lastReply: null,
-        model: null,
-        automated,
-        sub: isSub,
-        background: automated && !isSub,
+        created,
+        updated,
+        steps,
+        busy: Boolean(r.not_fully_idle) || Boolean(r.status && !/IDLE/.test(r.status)),
+        isSub,
         agentName: r.agent_name || null,
-        runStatus: r.status,
-        steps: r.step_count,
-        file: path.join(CONV_DIR, `${r.conversation_id}.db`),
+        runStatus: r.status || null,
       });
     }
   } catch {
-    return existingConversations(listCache.rows);
+    return summaryCache.rows;
   } finally {
     try { db.close(); } catch { /* ignore */ }
   }
-  listCache = { mtimeMs: stamp, rows };
-  return existingConversations(rows);
+  summaryCache = { stamp, rows };
+  return rows;
+}
+
+async function presentConversationFiles() {
+  const present = new Map();
+  let names = [];
+  try { names = await fsp.readdir(CONV_DIR); } catch { return present; }
+  const dbNames = names.filter((n) => n.endsWith('.db'));
+  const stats = await Promise.all(dbNames.map(async (name) => {
+    const file = path.join(CONV_DIR, name);
+    const [st, wal] = await Promise.all([statSafe(file), statSafe(`${file}-wal`)]);
+    if (!st?.isFile()) return null;
+    // Opening a WAL-mode DB touches an empty -wal; only count WAL activity when it holds bytes.
+    const hasWal = Boolean(wal?.size > 0);
+    const fileMtime = hasWal ? Math.max(st.mtimeMs, wal.mtimeMs) : st.mtimeMs;
+    const fileCreated = st.birthtimeMs >= MIN_VALID_TS ? st.birthtimeMs : fileMtime;
+    const fileStamp = `${st.mtimeMs}:${st.size}:${hasWal ? `${wal.mtimeMs}:${wal.size}` : ''}`;
+    return { id: name.slice(0, -3), file, fileMtime, fileCreated, fileStamp };
+  }));
+  for (const item of stats) if (item) present.set(item.id, item);
+  return present;
+}
+
+export async function listAgy() {
+  const [present, summaryRows, typed] = await Promise.all([
+    presentConversationFiles(),
+    readSummaryRows(),
+    interactiveIds(),
+  ]);
+  // Prune transcript cache entries whose files were removed or trashed.
+  const presentFiles = new Set();
+  for (const info of present.values()) presentFiles.add(info.file);
+  for (const file of transcriptCache.keys()) if (!presentFiles.has(file)) transcriptCache.delete(file);
+
+  const batonIds = new Set(getKV('baton_agy_ids', []) || []);
+  const rows = [];
+  const seenIds = new Set();
+
+  for (const r of summaryRows) {
+    const info = present.get(r.id);
+    if (!info) continue; // deleted or trashed transcript
+    seenIds.add(r.id);
+    // Inspect the transcript DB itself when the summary is incomplete (e.g. concurrent agy runs left a
+    // 0001-01-01 / 0-step stub, or agy cleared preview on a long conversation) or when the transcript file
+    // appears newer than the summary (cached by file+WAL stamp, so unchanged DBs cost zero opens).
+    const needsInspect = !r.updated || !r.steps || (!r.title && !r.preview) || !r.cwd || info.fileMtime > r.updated + 5000;
+    const meta = needsInspect ? inspectTranscript(info.file, info.fileStamp) : null;
+    const steps = Math.max(r.steps || 0, meta?.steps || 0);
+    const updated = Math.max(r.updated || 0, meta?.lastTs || 0) || info.fileMtime;
+    const created = r.created || meta?.firstTs || updated;
+    const cwd = r.cwd || meta?.cwd || null;
+    const preview = r.preview || meta?.firstPrompt || '';
+    const isSub = r.isSub || Boolean(meta?.hasParent);
+    const automated = !batonIds.has(r.id) && (isSub || isTempCwd(cwd) || !typed.has(r.id));
+    rows.push({
+      tool: 'agy',
+      id: r.id,
+      title: r.title || clip(oneLine(preview), 80) || (r.agentName ? `${r.agentName} ${tr('서브에이전트')}` : tr('(제목 없음)')),
+      cwd,
+      created,
+      busy: r.busy,
+      updated,
+      firstPrompt: clip(oneLine(preview), 240),
+      steps,
+      lastPrompt: null,
+      lastReply: null,
+      model: null,
+      automated,
+      sub: isSub,
+      background: automated && !isSub,
+      agentName: r.agentName,
+      runStatus: r.runStatus,
+      file: info.file,
+    });
+  }
+
+  // Also surface orphan conversation DBs missing from conversation_summaries (e.g. concurrent reconciliation
+  // dropped a newly created row, or conversation_summaries.db was temporarily unavailable).
+  for (const [id, info] of present) {
+    if (seenIds.has(id)) continue;
+    const meta = inspectTranscript(info.file, info.fileStamp);
+    const isBaton = batonIds.has(id);
+    if (!meta && !isBaton) continue;
+    if (meta && !meta.steps && !meta.firstPrompt && !meta.cwd && !isBaton) continue;
+    const cwd = meta?.cwd || null;
+    const preview = meta?.firstPrompt || '';
+    const updated = meta?.lastTs || info.fileMtime;
+    const created = meta?.firstTs || info.fileCreated || updated;
+    const isSub = Boolean(meta?.hasParent);
+    const automated = !isBaton && (isSub || isTempCwd(cwd) || !typed.has(id));
+    rows.push({
+      tool: 'agy',
+      id,
+      title: clip(oneLine(preview), 80) || tr('(제목 없음)'),
+      cwd,
+      created,
+      busy: false,
+      updated,
+      firstPrompt: clip(oneLine(preview), 240),
+      steps: meta?.steps || 0,
+      lastPrompt: null,
+      lastReply: null,
+      model: null,
+      automated,
+      sub: isSub,
+      background: automated && !isSub,
+      agentName: null,
+      runStatus: null,
+      file: info.file,
+    });
+  }
+
+  return rows;
 }
 
 // ---------- generic protobuf wire decoding ----------
-const firstPromptCache = new Map(); // conversation id -> first user prompt (it never changes once written)
-/** First user message of a conversation, read from its transcript (one indexed row), or '' if there is none yet. */
-function firstUserPrompt(id) {
-  if (firstPromptCache.has(id)) return firstPromptCache.get(id);
+const transcriptCache = new Map(); // file -> { stamp, meta }
+
+function metadataTs(buf) {
+  if (!buf) return null;
+  const sec = firstNum(leaves(Buffer.from(buf)), '1.1');
+  return parseAgyTime(sec);
+}
+
+/**
+ * Read lightweight metadata directly from a conversation's SQLite transcript (cached by file+WAL stamp).
+ * Every query is guarded independently so older schemas or minimal test fixtures still return what is present.
+ */
+function inspectTranscript(file, stamp) {
+  const cached = transcriptCache.get(file);
+  if (cached && cached.stamp === stamp) return cached.meta;
   let db;
-  try { db = openRO(path.join(CONV_DIR, `${id}.db`)); } catch { return ''; }
+  try { db = openRO(file); } catch { return null; }
+  const meta = { steps: 0, firstTs: null, lastTs: null, firstPrompt: '', cwd: null, hasParent: false };
   try {
-    const r = db.prepare('SELECT step_payload FROM steps WHERE step_type = 14 AND step_payload IS NOT NULL ORDER BY idx LIMIT 1').get();
-    if (!r) return '';
-    const lv = leaves(Buffer.from(r.step_payload));
-    const t = first(lv, '19.2') || first(lv, '19.3.1') || '';
-    const m = t.match(/\n*\[Baton 첨부 이미지 \d+장[^\]]*\][\s\S]*$/); // attachment footer Baton adds (see readAgy)
-    const text = cleanPrompt(m ? t.slice(0, m.index) : t);
-    if (text) firstPromptCache.set(id, text);
-    return text;
-  } catch { return ''; } finally { try { db.close(); } catch { /* ignore */ } }
+    try {
+      meta.steps = Number(db.prepare('SELECT COUNT(*) AS n FROM steps').get()?.n) || 0;
+    } catch { /* no steps table or unreadable file */ }
+    try {
+      for (const r of db.prepare('SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC LIMIT 5').all()) {
+        const ts = metadataTs(r.metadata);
+        if (ts) { meta.firstTs = ts; break; }
+      }
+      for (const r of db.prepare('SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx DESC LIMIT 5').all()) {
+        const ts = metadataTs(r.metadata);
+        if (ts) { meta.lastTs = ts; break; }
+      }
+    } catch { /* metadata column absent */ }
+    try {
+      const r = db.prepare('SELECT step_payload FROM steps WHERE step_type = 14 AND step_payload IS NOT NULL ORDER BY idx ASC LIMIT 1').get();
+      if (r?.step_payload) {
+        const lv = leaves(Buffer.from(r.step_payload));
+        const t = first(lv, '19.2') || first(lv, '19.3.1') || '';
+        const m = t.match(/\n*\[Baton 첨부 이미지 \d+장[^\]]*\][\s\S]*$/); // attachment footer Baton adds (see readAgy)
+        meta.firstPrompt = cleanPrompt(m ? t.slice(0, m.index) : t);
+      }
+    } catch { /* ignore */ }
+    try {
+      const r = db.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get();
+      if (r?.data) {
+        const lv = leaves(Buffer.from(r.data));
+        meta.cwd = uriToPath(first(lv, '1.1') || first(lv, '1.2') || first(lv, '7'));
+      }
+    } catch { /* table absent */ }
+    try {
+      meta.hasParent = Boolean(db.prepare('SELECT 1 FROM parent_references LIMIT 1').get());
+    } catch { /* table absent */ }
+  } finally {
+    try { db.close(); } catch { /* ignore */ }
+  }
+  transcriptCache.set(file, { stamp, meta });
+  return meta;
 }
 
 function readVarint(b, i) {

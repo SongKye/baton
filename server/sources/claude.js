@@ -7,6 +7,7 @@ import { summarizeTool, toolOutputText } from './common.js';
 import { tr } from '../i18n.js';
 import { eachClaudeRecord, claudeImageRefs } from './claude-images.js';
 import { CLAUDE_HOME } from '../env.js';
+import { isTempCwd } from '../projects.js';
 
 const PROJECTS = path.join(CLAUDE_HOME, 'projects');
 const LIVE_DIR = path.join(CLAUDE_HOME, 'sessions');
@@ -29,7 +30,7 @@ function isRealUserPrompt(e) {
   return true;
 }
 
-async function summarize(file, st) {
+async function summarize(file, st, ids = batonIds()) {
   const id = path.basename(file, '.jsonl');
   // A file under the head window is read whole in one go (no line cap: a long run of short records would
   // otherwise freeze lastReply/updated at line 300). Bigger files read a capped head plus the tail.
@@ -80,10 +81,10 @@ async function summarize(file, st) {
     });
   }
   if (!firstPrompt && !lastPrompt && !aiTitle) return null; // empty / metadata-only file
-  const isTmp = cwd?.startsWith('/tmp');
+  const isTmp = isTempCwd(cwd);
   // Headless (`claude -p` / Agent SDK) runs that Baton didn't start: a one-shot script call (no tools) is noise,
   // but one that actually worked with tools was delegated by a person — e.g. another CLI handing off a task.
-  const external = /^sdk/.test(entrypoint || '') && !batonIds().has(id);
+  const external = /^sdk/.test(entrypoint || '') && !ids.has(id);
   return {
     tool: 'claude',
     id,
@@ -111,6 +112,7 @@ export async function listClaude() {
   const out = [];
   let dirs = [];
   try { dirs = await fsp.readdir(PROJECTS, { withFileTypes: true }); } catch { return out; }
+  const ids = batonIds();
   const seen = new Set();
   for (const d of dirs) {
     if (!d.isDirectory()) continue;
@@ -124,9 +126,9 @@ export async function listClaude() {
       const st = await statSafe(file);
       if (!st) continue;
       const c = cache.get(file);
-      if (c && c.mtimeMs === st.mtimeMs && c.size === st.size) { if (c.summary) out.push(c.summary); continue; }
+      if (c && c.mtimeMs === st.mtimeMs && c.size === st.size && !(c.summary?.background && ids.has(c.summary.id))) { if (c.summary) out.push(c.summary); continue; }
       let summary = null;
-      try { summary = await summarize(file, st); } catch { summary = null; }
+      try { summary = await summarize(file, st, ids); } catch { summary = null; }
       cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, summary });
       if (summary) out.push(summary);
     }

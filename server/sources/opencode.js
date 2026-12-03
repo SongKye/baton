@@ -103,7 +103,7 @@ export async function listOpencode() {
       const file = DB_PREFIX + s.id;
       const stamp = `${s.time_updated}:${s.time_busy}:${s.time_idle}:${s.title}`; // the closing idle entry lands after time_updated
       const c = cache.get(file);
-      if (c && c.stamp === stamp) { out.push(c.row); continue; }
+      if (c && c.stamp === stamp && !(c.row.automated && batonIds.has(s.id))) { out.push(c.row); continue; }
       const raw = dbRows(db, s.id);
       const row = rowFor({ s: { ...s, size: raw.reduce((n, r) => n + String(r.data || '').length, 0) }, entries: raw.map(parseEntry), file, batonIds });
       cache.set(file, { stamp, row });

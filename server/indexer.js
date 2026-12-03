@@ -193,7 +193,7 @@ export async function decoratedSessions({ includeHidden } = {}) {
       attention,
     });
   }
-  out.sort((a, b) => b.updated - a.updated);
+  out.sort((a, b) => (b.updated || 0) - (a.updated || 0));
   return out;
 }
 
