@@ -1550,7 +1550,8 @@ svg.i.inl { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right:
     height: var(--vvh, 100%);
   }
   body.kb-open .sheet {
-    bottom: var(--kb-h, 0px);
+    /* Focusing a field can pan the visual viewport as well as shrink it. */
+    bottom: max(0px, calc(var(--kb-h) - var(--vvt)));
     padding-bottom: 12px;
     max-height: calc(var(--vvh, 82dvh) - 24px);
   }
