@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- **Mobile rename dialog stays above the keyboard.** The name field and Save and Cancel buttons stay visible when iOS moves the viewport to open the keyboard.
+
 ## [0.16.0] - 2026-12-02
 
 ### Added
