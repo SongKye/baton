@@ -3593,7 +3593,7 @@ function wireMention(root, tool, ta, ctx, onChange) {
     tab = view.activeTab;
     items = view.rows.filter((r) => !r.sec);
     sel = Math.min(sel, Math.max(0, items.length - 1));
-    const empty = (view.activeTab === 'file' || view.activeTab === 'all') && d.truncated && !d.files.length && !tok.q
+    const empty = (view.activeTab === 'file' || view.activeTab === 'all') && d.truncated && !d.files.length
       ? t('이 폴더는 너무 커서 파일 목록을 보여주지 않아요')
       : view.activeTab === 'skill' ? t('찾는 스킬이 없어요')
         : view.activeTab === 'mcp' ? t('찾는 MCP가 없어요')

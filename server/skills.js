@@ -141,6 +141,22 @@ export const PICK_DIRS = {
 const pickCache = new Map();
 const notSynced = (s) => !s.dir.includes(`${path.sep}synced${path.sep}`);
 
+// ~/.codex/plugins/cache/<marketplace>/<plugin>/<version>/skills/<skill>/SKILL.md. Codex names these <plugin>:<skill>
+// (so `$<plugin>:<skill>` is what it recognises), and an update can leave older version folders behind: read the newest only.
+async function codexPluginSkills(base) {
+  const out = [];
+  const cache = path.join(CODEX_HOME, 'plugins', 'cache');
+  const subdirs = async (d) => (await fsp.readdir(d, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
+  for (const mkt of await subdirs(cache)) {
+    for (const plugin of await subdirs(path.join(cache, mkt))) {
+      const versions = (await subdirs(path.join(cache, mkt, plugin))).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      if (!versions.length) continue;
+      for (const s of await skillsIn(path.join(cache, mkt, plugin, versions[0], 'skills'), base)) out.push({ ...s, alias: `${plugin}:${s.name}` });
+    }
+  }
+  return out;
+}
+
 async function ownSkills(tool, bases) {
   const conf = PICK_DIRS[tool];
   const all = [];
@@ -161,7 +177,7 @@ async function ownSkills(tool, bases) {
       }
     }
   } else if (tool === 'codex') {
-    all.push(...await skillsIn(path.join(CODEX_HOME, 'plugins', 'cache'), { scope: 'plugin' }, { depth: 5 }));
+    all.push(...await codexPluginSkills({ scope: 'plugin' }));
   }
   for (const g of conf.builtin()) all.push(...(await skillsIn(g, { scope: 'builtin' })).filter(notSynced));
   return all;

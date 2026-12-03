@@ -89,7 +89,11 @@ try {
     await fsp.writeFile(file, `---\nname: ${name}\ndescription: ${desc}\n---\n`);
   };
   await writeSkillAt(path.join(CODEX_HOME, 'skills', '.system'), 'aaa-builtin', 'built in');
-  await writeSkillAt(path.join(CODEX_HOME, 'plugins', 'cache', 'mkt', 'demo', 'skills'), 'bbb-plugin', 'from plugin');
+  // real layout: cache/<marketplace>/<plugin>/<version>/skills/<skill>; an older version folder lingers after an update
+  await writeSkillAt(path.join(CODEX_HOME, 'plugins', 'cache', 'mkt', 'demo', '1.2.10', 'skills'), 'bbb-plugin', 'from plugin');
+  await writeSkillAt(path.join(CODEX_HOME, 'plugins', 'cache', 'mkt', 'demo', '1.2.9', 'skills'), 'bbb-plugin', 'old version');
+  await writeSkillAt(path.join(CODEX_HOME, 'plugins', 'cache', 'mkt', 'demo', '1.2.9', 'skills'), 'gone-in-new', 'old only');
+  await writeSkillAt(path.join(CODEX_HOME, 'skills'), 'bbb-plugin', 'global skill sharing the plugin skill name');
   await writeSkillAt(path.join(CODEX_HOME, 'skills'), 'ccc-global', 'global skill');
   await writeSkillAt(path.join(CODEX_HOME, 'skills'), 'codex-only', 'global shadow');
   invalidateSkills();
@@ -98,12 +102,15 @@ try {
   assert.equal(cxByName.get('codex-only')?.scope, 'project', 'project skill overrides same-name global skill');
   assert.equal(cxByName.get('codex-only')?.description, 'd');
   assert.equal(cxByName.get('ccc-global')?.scope, 'global');
-  assert.equal(cxByName.get('bbb-plugin')?.scope, 'plugin', 'codex plugin cache skills included');
+  assert.equal(cxByName.get('demo:bbb-plugin')?.scope, 'plugin', 'codex plugin cache skills included under <plugin>:<skill>');
+  assert.equal(cxByName.get('demo:bbb-plugin')?.description, 'from plugin', 'newest plugin version wins');
+  assert(!cxByName.has('demo:gone-in-new') && !cxByName.has('gone-in-new'), 'older plugin version folders are ignored');
+  assert.equal(cxByName.get('bbb-plugin')?.scope, 'global', 'a global skill with the same bare name does not hide the plugin skill');
   assert.equal(cxByName.get('aaa-builtin')?.scope, 'builtin', 'builtin skills tagged builtin');
   assert(
     cxByName.get('codex-only').i < cxByName.get('ccc-global').i
-    && cxByName.get('ccc-global').i < cxByName.get('bbb-plugin').i
-    && cxByName.get('bbb-plugin').i < cxByName.get('aaa-builtin').i,
+    && cxByName.get('ccc-global').i < cxByName.get('demo:bbb-plugin').i
+    && cxByName.get('demo:bbb-plugin').i < cxByName.get('aaa-builtin').i,
     'skills ordered project -> global -> plugin -> builtin',
   );
 
@@ -144,6 +151,8 @@ try {
     const tok = { start: v.indexOf('@rev'), end: v.indexOf('@rev') + 4, q: 'rev' };
     const out = applyMentionInsert(v, tok, 'codex', { kind: 'skill', x: { name: 'review' } });
     assert.equal(out.value, '이 PR을 $review 로 점검해줘', 'Codex $skill inserts inline');
+    const plug = applyMentionInsert(v, tok, 'codex', { kind: 'skill', x: { name: 'pages:write-page' } });
+    assert.equal(plug.value, '이 PR을 $pages:write-page 로 점검해줘', 'Codex plugin skill keeps its <plugin>:<skill> name');
   }
   {
     const v = '이건 @oth 참고';
