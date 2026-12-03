@@ -76,27 +76,70 @@ await fs.mkdir(path.join(fakeHome, '.codex', 'rules'), { recursive: true });
   assert.equal(perms.codexNetworkBlocked('plan', repo, { home: fakeHome, env: process.env }), true);
 }
 
-// 3b. User config.toml explicitly disables network and restricts writable_roots
+// 3b. User config.toml explicitly disables network and locks writable_roots = []
 await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), [
   'sandbox_mode = "workspace-write"',
   '[sandbox_workspace_write]',
   'network_access = false # keep offline',
-  'writable_roots = ["/custom/safe-only"]',
+  'writable_roots = []',
 ].join('\n'));
 await fs.writeFile(path.join(fakeHome, '.codex', 'rules', 'deny-push.rules'), 'prefix_rule(pattern=["git","push"], decision="forbidden")\n');
 {
   const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
   assert(args.includes('sandbox_mode="workspace-write"'), JSON.stringify(args));
   assert(!args.some((a) => a.includes('network_access=true')), `must respect network_access=false: ${JSON.stringify(args)}`);
-  assert(!args.some((a) => a.startsWith('sandbox_workspace_write.writable_roots=')), `must not widen explicit writable_roots: ${JSON.stringify(args)}`);
+  assert(!args.some((a) => a.startsWith('sandbox_workspace_write.writable_roots=')), `must not widen explicit writable_roots=[]: ${JSON.stringify(args)}`);
   assert.equal(perms.codexNetworkBlocked('auto', repo, { home: fakeHome, env: process.env }), true);
   const offline = perms.codexPermArgs('sandbox-offline', repo, { home: fakeHome, env: process.env });
   assert(offline.includes('sandbox_workspace_write.network_access=false'));
   assert(!offline.some((a) => a.startsWith('sandbox_workspace_write.writable_roots=')));
   const st = perms.permissionStatus('codex', { home: fakeHome, env: process.env });
-  assert(st.file?.endsWith('.codex/config.toml'), st.file);
-  assert(st.summary.includes('네트워크 차단') && st.summary.includes('쓰기 경로 1개') && st.summary.includes('.rules 파일 1개'), st.summary);
+  assert(st.file?.endsWith(path.join('.codex', 'config.toml')), st.file);
+  assert(st.summary.includes('네트워크 차단') && st.summary.includes('쓰기 경로 0개') && st.summary.includes('.rules 파일 1개'), st.summary);
 }
+
+// 3b-2. User config.toml adds extra writable_roots (non-empty): merge with .git + caches so git commit keeps working
+await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), [
+  '[sandbox_workspace_write]',
+  'writable_roots = ["/custom/data"]',
+].join('\n'));
+{
+  const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
+  const rootsArg = args.find((a) => a.startsWith('sandbox_workspace_write.writable_roots='));
+  assert(rootsArg && rootsArg.includes('"/custom/data"') && rootsArg.includes(JSON.stringify(path.join(repo, '.git'))), rootsArg);
+}
+
+// 3b-3. Inline table, quoted keys, [[array]] header isolation, active profile, and malformed fail-safe
+for (const [label, toml] of [
+  ['inline-table', 'sandbox_workspace_write = { network_access = false, writable_roots = [] }\n'],
+  ['quoted-dotted-keys', '"sandbox_workspace_write"."network_access" = false\n"sandbox_workspace_write".\'writable_roots\' = []\n'],
+  ['quoted-table-header', '["sandbox_workspace_write"]\n"network_access" = false\n"writable_roots" = []\n'],
+  ['active-profile', 'profile = "work"\n[profiles.work.sandbox_workspace_write]\nnetwork_access = false\nwritable_roots = []\n'],
+  ['malformed-failsafe', '[sandbox_workspace_write]\nnetwork_access = false\nwritable_roots = ["/unclosed\n'],
+]) {
+  await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), toml);
+  const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
+  assert(!args.some((a) => a.includes('network_access=true')), `${label} must keep network off: ${JSON.stringify(args)}`);
+  assert(!args.some((a) => a.startsWith('sandbox_workspace_write.writable_roots=')), `${label} must not widen roots: ${JSON.stringify(args)}`);
+  assert.equal(perms.codexNetworkBlocked('auto', repo, { home: fakeHome, env: process.env }), true, `${label} networkBlocked`);
+}
+
+// 3b-4. [[array]] header resets section so keys under [[array]] do not bleed into [sandbox_workspace_write]
+await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), [
+  '[sandbox_workspace_write]',
+  'network_access = true',
+  '[[other_items]]',
+  'network_access = false',
+].join('\n'));
+{
+  const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
+  assert(args.includes('sandbox_workspace_write.network_access=true'), JSON.stringify(args));
+}
+
+// 3b-5. native + sandbox_mode="danger-full-access" disables sandbox-block heuristics
+await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), 'sandbox_mode = "danger-full-access"\n');
+assert.equal(perms.codexSandboxDisabled('native', repo, { home: fakeHome, env: process.env }), true);
+assert.equal(perms.codexSandboxDisabled('auto', repo, { home: fakeHome, env: process.env }), false);
 
 // 3c. Project .codex/config.toml overrides user config.toml
 await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), '[sandbox_workspace_write]\nnetwork_access = true\n');
@@ -131,7 +174,7 @@ await fs.writeFile(path.join(fakeHome, '.config', 'opencode', 'opencode.json'), 
 const ocSt = perms.permissionStatus('opencode', { home: fakeHome, env: process.env });
 assert(ocSt.summary.includes('opencode 권한 규칙'), ocSt.summary);
 
-// 6. Store settings validation for permUiMode, defaultPerm, toolPerms
+// 6. Store settings validation for permUiMode, defaultPerm, toolPerms and session last_perm
 assert.equal(store.getSettings().permUiMode, 'simple');
 let s = store.updateSettings({ permUiMode: 'developer', defaultPerm: 'plan', toolPerms: { codex: 'sandbox-offline', claude: 'native', opencode: 'bogus', fakeTool: 'auto' } });
 assert.equal(s.permUiMode, 'developer');
@@ -140,5 +183,7 @@ assert.deepEqual(s.toolPerms, { codex: 'sandbox-offline', claude: 'native' });
 s = store.updateSettings({ permUiMode: 'invalid', defaultPerm: 'invalid' });
 assert.equal(s.permUiMode, 'developer');
 assert.equal(s.defaultPerm, 'plan');
+store.patchSessionMeta('claude:sess-1', { last_perm: 'plan' });
+assert.equal(store.getSessionMeta('claude:sess-1')?.last_perm, 'plan');
 
 console.log('PASS: permissions catalog, validation, Codex config respect, DNS filter, status summaries, settings');

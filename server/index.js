@@ -10,7 +10,7 @@ import * as store from './store.js';
 import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
 import { gitInfo, gitDirtyCount, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
 import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, runTitle, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
-import { permissionCatalogs, isValidPerm } from './permissions.js';
+import { permissionCatalogs, isValidPerm, normalizePerm } from './permissions.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
 import { vapidPublicKey, notify, setPublicOrigin } from './push.js';
@@ -349,7 +349,9 @@ async function saveImages(tool, cwd, decoded) {
 
 route('POST', '/api/run', async (req) => {
   const b = await body(req);
-  let cwd = null, title = null, created = null, decodedImages = [];
+  let cwd = null, title = null, created = null, decodedImages = [], runPerm;
+  if (!TOOL_IDS.includes(b.tool)) return [400, { error: 'unknown tool' }];
+  try { runPerm = normalizePerm(b.tool, b.perm || defaultPermFor(b.tool)); } catch (e) { return [400, { error: e.message }]; }
   try { decodedImages = decodeImages(b.images); } catch (e) { return [400, { error: e.message }]; }
   if (b.sessionId) {
     const s = await findSession(b.tool, b.sessionId);
@@ -407,7 +409,7 @@ route('POST', '/api/run', async (req) => {
     const wsNote = (!b.sessionId || splitMeta) ? workspaceNote(cwd, created || splitMeta || {}) : '';
     const run = startRun({
       tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
-      model: b.model || null, effort: b.effort || null, perm: b.perm || defaultPermFor(b.tool),
+      model: b.model || null, effort: b.effort || null, perm: runPerm,
       title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
     });
     // Consume pending_ask and split note only after the new run is accepted and spawned (4xx failures preserve them).
@@ -924,10 +926,13 @@ route('POST', '/api/scheduled/:id/cancel', async (req, url, { id }) => { cancelS
 // ---------- handoff between CLIs ----------
 route('POST', '/api/handoff', async (req) => {
   const b = await body(req);
+  let handoffPerm;
+  if (!TOOL_IDS.includes(b.toTool)) return [400, { error: 'unknown tool' }];
+  try { handoffPerm = normalizePerm(b.toTool, b.perm || defaultPermFor(b.toTool)); } catch (e) { return [400, { error: e.message }]; }
   try {
     const r2 = await handoff({
       fromTool: b.fromTool, fromId: b.fromId, toTool: b.toTool, toSessionId: b.toSessionId || null,
-      prompt: String(b.prompt || ''), model: b.model || null, effort: b.effort || null, perm: b.perm || defaultPermFor(b.toTool),
+      prompt: String(b.prompt || ''), model: b.model || null, effort: b.effort || null, perm: handoffPerm,
       mode: b.mode === 'summary' ? 'summary' : 'extract',
     });
     const { run, note } = r2;

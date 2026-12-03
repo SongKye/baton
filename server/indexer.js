@@ -183,6 +183,7 @@ export async function decoratedSessions({ includeHidden } = {}) {
       pinned: Boolean(m?.pinned),
       hidden,
       lastSeen: m?.last_seen || null,
+      lastPerm: m?.last_perm || null,
       notify: m?.notify || 0,
       terminal: terminal ? terminal.status : null,
       background: Boolean(s.background || terminal?.background), // run by another tool with no terminal of its own

@@ -24,7 +24,7 @@ import { codexDefaultFallback } from './providers.js';
 import { clip, ONESHOT_DIR, ROOT } from './util.js';
 import { noteMcpStatus, stripJsonc, isServer } from './mcp.js';
 import { createRunEvents } from './run-events.js';
-import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlock, codexNetworkBlocked, normalizePerm, tomlString } from './permissions.js';
+import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlock, codexNetworkBlocked, codexSandboxDisabled, normalizePerm, tomlString } from './permissions.js';
 import { normalizeAskQuestions } from './mcp-ask.js';
 import { assertWorkspaceUsable } from './worktrees.js';
 
@@ -276,6 +276,7 @@ function claudeParser(run) {
 
 function codexParser(run) {
   const blocked = []; // commands the sandbox stopped (Codex reports them as plain failures)
+  const sandboxOff = codexSandboxDisabled(run.perm, run.cwd);
   const networkBlocked = codexNetworkBlocked(run.perm, run.cwd);
   return (e) => {
     const it = e.item || {};
@@ -290,7 +291,7 @@ function codexParser(run) {
       else if (it.type === 'reasoning') run.emit({ t: 'thinking' });
       else if (it.type === 'command_execution') {
         run.emit({ t: 'tool_done', error: it.exit_code ? it.exit_code !== 0 : false });
-        const b = run.perm !== 'full' && codexSandboxBlock(it, { networkBlocked });
+        const b = !sandboxOff && codexSandboxBlock(it, { networkBlocked });
         if (b) blocked.push(b);
       }
       else if (it.type === 'file_change') {
@@ -345,7 +346,8 @@ function agyParser(run) {
   };
 }
 
-const OPENCODE_DENIED = /permission(?:s)?\s+(?:denied|rejected|blocked)|rejected by user|not allowed|forbidden|external_directory/i;
+// Only match OpenCode's own tool permission refusals (not remote 403 Forbidden / 405 Method Not Allowed errors).
+const OPENCODE_DENIED = /permission(?:s)?\s+(?:denied|rejected|blocked)|rejected by user|external_directory/i;
 
 function opencodeParser(run) {
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
@@ -373,7 +375,6 @@ function opencodeParser(run) {
     } else if (e.type === 'error') {
       const err = e.error || {};
       const msg = err.data?.message || err.message || err.name || 'error';
-      if (run.perm !== 'full' && OPENCODE_DENIED.test(String(msg))) denied.push('permission');
       run.result = { ok: false, error: msg, denied };
     }
   };
@@ -439,8 +440,12 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
     run.sessionId = id;
     activeByKey.set(`${tool}:${id}`, run.id);
     if (isNew) rememberBatonSession(tool, id);
+    try { patchSessionMeta(`${tool}:${id}`, { last_perm: validPerm }); } catch { /* ignore */ }
     run.emit({ t: 'session', id });
   };
+  if (run.sessionId) {
+    try { patchSessionMeta(`${tool}:${run.sessionId}`, { last_perm: validPerm }); } catch { /* ignore */ }
+  }
 
   const parse = PARSERS[tool](run);
   const child = spawnCli(binFor(tool) || cmd.bin, cmd.args, {

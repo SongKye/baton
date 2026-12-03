@@ -93,49 +93,221 @@ export function packageCacheDirs(home = os.homedir(), env = process.env) {
 
 export const tomlString = (s) => JSON.stringify(String(s)); // a JSON string is a valid TOML basic string
 
-/** Strip a TOML inline `#` comment outside single/double quotes. */
-function stripTomlComment(line) {
-  let quote = null, esc = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (esc) { esc = false; continue; }
-    if (quote === '"' && ch === '\\') { esc = true; continue; }
-    if (quote) { if (ch === quote) quote = null; continue; }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
-    if (ch === '#') return line.slice(0, i);
+/**
+ * Minimal, strict-enough TOML parser for Codex config.toml: supports [tables], [[arrays]],
+ * quoted & dotted keys, inline tables { ... }, multi-line arrays, strings and comments.
+ * Returns { ok, data } so callers can fail safe when an unknown or malformed construct appears.
+ */
+function parseToml(raw) {
+  const s = String(raw || '');
+  const n = s.length;
+  let i = 0;
+  let ok = true;
+  const isBare = (c) => /[A-Za-z0-9_-]/.test(c);
+  const skipWs = (nl = false) => {
+    while (i < n) {
+      const c = s[i];
+      if (c === ' ' || c === '\t' || (nl && (c === '\n' || c === '\r'))) { i++; continue; }
+      if (c === '#') { while (i < n && s[i] !== '\n') i++; continue; }
+      break;
+    }
+  };
+  const readBasicString = () => {
+    if (s.startsWith('"""', i)) {
+      i += 3;
+      if (s[i] === '\r' && s[i + 1] === '\n') i += 2;
+      else if (s[i] === '\n') i++;
+      let out = '';
+      while (i < n && !s.startsWith('"""', i)) {
+        if (s[i] === '\\' && i + 1 < n) {
+          const nx = s[++i];
+          if (nx === '\n' || nx === '\r') { while (i < n && (s[i] === ' ' || s[i] === '\t' || s[i] === '\r' || s[i] === '\n')) i++; continue; }
+          out += ({ n: '\n', r: '\r', t: '\t', '"': '"', '\\': '\\' })[nx] ?? nx;
+          i++;
+        } else out += s[i++];
+      }
+      if (!s.startsWith('"""', i)) { ok = false; return out; }
+      i += 3;
+      return out;
+    }
+    i++; // opening "
+    let out = '';
+    while (i < n && s[i] !== '"' && s[i] !== '\n') {
+      if (s[i] === '\\' && i + 1 < n) {
+        const nx = s[++i];
+        out += ({ n: '\n', r: '\r', t: '\t', '"': '"', '\\': '\\' })[nx] ?? nx;
+        i++;
+      } else out += s[i++];
+    }
+    if (s[i] !== '"') { ok = false; return out; }
+    i++;
+    return out;
+  };
+  const readLiteralString = () => {
+    if (s.startsWith("'''", i)) {
+      i += 3;
+      if (s[i] === '\r' && s[i + 1] === '\n') i += 2;
+      else if (s[i] === '\n') i++;
+      const end = s.indexOf("'''", i);
+      if (end < 0) { ok = false; const out = s.slice(i); i = n; return out; }
+      const out = s.slice(i, end);
+      i = end + 3;
+      return out;
+    }
+    i++; // opening '
+    const start = i;
+    while (i < n && s[i] !== "'" && s[i] !== '\n') i++;
+    const out = s.slice(start, i);
+    if (s[i] !== "'") { ok = false; return out; }
+    i++;
+    return out;
+  };
+  const readKeyPart = () => {
+    skipWs(false);
+    if (i >= n) return null;
+    if (s[i] === '"') return readBasicString();
+    if (s[i] === "'") return readLiteralString();
+    const start = i;
+    while (i < n && isBare(s[i])) i++;
+    return i > start ? s.slice(start, i) : null;
+  };
+  const readKeyPath = () => {
+    const parts = [];
+    const first = readKeyPart();
+    if (first === null) return null;
+    parts.push(first);
+    for (;;) {
+      skipWs(false);
+      if (s[i] !== '.') break;
+      i++;
+      const part = readKeyPart();
+      if (part === null) { ok = false; return null; }
+      parts.push(part);
+    }
+    return parts;
+  };
+  const setPath = (obj, parts, val) => {
+    let cur = obj;
+    for (let k = 0; k < parts.length - 1; k++) {
+      const p = parts[k];
+      if (!cur[p] || typeof cur[p] !== 'object' || Array.isArray(cur[p])) cur[p] = {};
+      cur = cur[p];
+    }
+    cur[parts[parts.length - 1]] = val;
+  };
+  const readValue = () => {
+    skipWs(false);
+    if (i >= n) { ok = false; return null; }
+    const c = s[i];
+    if (c === '"') return readBasicString();
+    if (c === "'") return readLiteralString();
+    if (c === '[') {
+      i++;
+      const arr = [];
+      for (;;) {
+        skipWs(true);
+        if (i >= n) { ok = false; break; }
+        if (s[i] === ']') { i++; break; }
+        arr.push(readValue());
+        skipWs(true);
+        if (s[i] === ',') { i++; continue; }
+        if (s[i] === ']') { i++; break; }
+        ok = false; break;
+      }
+      return arr;
+    }
+    if (c === '{') {
+      i++;
+      const obj = {};
+      for (;;) {
+        skipWs(true);
+        if (i >= n) { ok = false; break; }
+        if (s[i] === '}') { i++; break; }
+        const kp = readKeyPath();
+        skipWs(false);
+        if (!kp || s[i] !== '=') { ok = false; break; }
+        i++;
+        setPath(obj, kp, readValue());
+        skipWs(true);
+        if (s[i] === ',') { i++; continue; }
+        if (s[i] === '}') { i++; break; }
+        ok = false; break;
+      }
+      return obj;
+    }
+    const start = i;
+    while (i < n && !/[\r\n,#}\]]/.test(s[i])) i++;
+    const tok = s.slice(start, i).trim();
+    if (tok === 'true') return true;
+    if (tok === 'false') return false;
+    if (/^[+-]?\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?$/.test(tok)) return Number(tok.replaceAll('_', ''));
+    return tok;
+  };
+
+  const root = {};
+  let current = root;
+  while (i < n) {
+    skipWs(true);
+    if (i >= n) break;
+    if (s[i] === '[') {
+      const isArr = s[i + 1] === '[';
+      i += isArr ? 2 : 1;
+      const kp = readKeyPath();
+      skipWs(false);
+      const closed = isArr ? s.startsWith(']]', i) : s[i] === ']';
+      if (!kp || !closed) { ok = false; while (i < n && s[i] !== '\n') i++; continue; }
+      i += isArr ? 2 : 1;
+      let cur = root;
+      for (let k = 0; k < kp.length - 1; k++) {
+        const p = kp[k];
+        const next = cur[p];
+        if (Array.isArray(next) && next.length) cur = next[next.length - 1];
+        else { if (!next || typeof next !== 'object') cur[p] = {}; cur = cur[p]; }
+      }
+      const last = kp[kp.length - 1];
+      if (isArr) {
+        if (!Array.isArray(cur[last])) cur[last] = [];
+        const entry = {};
+        cur[last].push(entry);
+        current = entry;
+      } else {
+        if (!cur[last] || typeof cur[last] !== 'object' || Array.isArray(cur[last])) cur[last] = {};
+        current = cur[last];
+      }
+      continue;
+    }
+    const kp = readKeyPath();
+    skipWs(false);
+    if (!kp || s[i] !== '=') { ok = false; while (i < n && s[i] !== '\n') i++; continue; }
+    i++;
+    setPath(current, kp, readValue());
   }
-  return line;
+  return { ok, data: root };
 }
 
-/** Parse a minimal subset of TOML keys relevant to Codex sandbox policies. */
-function parseCodexTomlSandbox(raw) {
-  const out = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [] };
-  const lines = String(raw || '').split(/\r?\n/);
-  let section = '';
-  for (let i = 0; i < lines.length; i++) {
-    const line = stripTomlComment(lines[i]).trim();
-    if (!line) continue;
-    const sec = /^\[([^\]]+)\]$/.exec(line);
-    if (sec) { section = sec[1].trim(); continue; }
-    const kv = /^([A-Za-z0-9_.-]+)\s*=\s*(.*)$/.exec(line);
-    if (!kv) continue;
-    const key = section ? `${section}.${kv[1]}` : kv[1];
-    let val = kv[2].trim();
-    if (key === 'sandbox_mode') {
-      const m = /^["']([^"']+)["']$/.exec(val);
-      if (m) out.sandboxMode = m[1];
-    } else if (key === 'sandbox_workspace_write.network_access') {
-      if (val === 'true') out.networkAccess = true;
-      else if (val === 'false') out.networkAccess = false;
-    } else if (key === 'sandbox_workspace_write.writable_roots') {
-      while (val.startsWith('[') && !val.includes(']') && i + 1 < lines.length) {
-        val += ' ' + stripTomlComment(lines[++i]).trim();
-      }
-      if (val.startsWith('[')) {
+/** Extract effective sandbox settings (including active `profile` overrides) from parsed Codex config.toml. */
+function extractCodexSandbox(raw) {
+  const { ok, data } = parseToml(raw);
+  const hasSandboxMention = /(?:sandbox_mode|sandbox_workspace_write|network_access|writable_roots)/.test(
+    String(raw || '').replace(/#[^\n]*/g, ''),
+  );
+  const out = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [], unparsedSandbox: !ok && hasSandboxMention };
+  const applyLayer = (layer) => {
+    if (!layer || typeof layer !== 'object') return;
+    if (typeof layer.sandbox_mode === 'string') out.sandboxMode = layer.sandbox_mode;
+    const sw = layer.sandbox_workspace_write;
+    if (sw && typeof sw === 'object' && !Array.isArray(sw)) {
+      if (typeof sw.network_access === 'boolean') out.networkAccess = sw.network_access;
+      if (Array.isArray(sw.writable_roots)) {
         out.hasWritableRoots = true;
-        out.writableRoots = [...val.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((m) => (m[1] != null ? m[1].replace(/\\(.)/g, '$1') : m[2]));
+        out.writableRoots = sw.writable_roots.filter((x) => typeof x === 'string');
       }
     }
+  };
+  applyLayer(data);
+  const activeProfile = typeof data.profile === 'string' ? data.profile : null;
+  if (activeProfile && data.profiles && typeof data.profiles[activeProfile] === 'object') {
+    applyLayer(data.profiles[activeProfile]);
   }
   return out;
 }
@@ -159,13 +331,14 @@ export function readCodexSandboxConfig(cwd = null, { home = os.homedir(), env = 
   const userFile = path.join(codexHomeDir(home, env), 'config.toml');
   const projFile = projectCodexConfigPath(cwd);
   const files = [];
-  const merged = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [] };
+  const merged = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [], unparsedSandbox: false };
   for (const file of [userFile, projFile]) {
     if (!file || files.includes(file)) continue;
     let raw;
     try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
     files.push(file);
-    const parsed = parseCodexTomlSandbox(raw);
+    const parsed = extractCodexSandbox(raw);
+    if (parsed.unparsedSandbox) merged.unparsedSandbox = true;
     if (parsed.sandboxMode !== null) merged.sandboxMode = parsed.sandboxMode;
     if (parsed.networkAccess !== null) merged.networkAccess = parsed.networkAccess;
     if (parsed.hasWritableRoots) {
@@ -176,11 +349,19 @@ export function readCodexSandboxConfig(cwd = null, { home = os.homedir(), env = 
   return { ...merged, files };
 }
 
+/** Whether Codex's sandbox is completely disabled for this run (full, or native + danger-full-access). */
+export function codexSandboxDisabled(perm, cwd = null, opts = {}) {
+  if (perm === 'full') return true;
+  if (perm === 'native') return readCodexSandboxConfig(cwd, opts).sandboxMode === 'danger-full-access';
+  return false;
+}
+
 /** Whether Codex's network access is expected to be blocked by the sandbox for this run. */
 export function codexNetworkBlocked(perm, cwd = null, opts = {}) {
   if (perm === 'full') return false;
   if (perm === 'plan' || perm === 'sandbox-offline') return true;
   const cfg = readCodexSandboxConfig(cwd, opts);
+  if (cfg.unparsedSandbox) return true;
   if (perm === 'native') return cfg.sandboxMode !== 'danger-full-access' && cfg.networkAccess !== true;
   return cfg.networkAccess === false;
 }
@@ -411,11 +592,14 @@ export function codexPermArgs(perm, cwd, opts = {}) {
   const args = ['-c', 'sandbox_mode="workspace-write"'];
   if (mode === 'sandbox-offline') {
     args.push('-c', 'sandbox_workspace_write.network_access=false');
-  } else if (cfg.networkAccess !== false) {
+  } else if (!cfg.unparsedSandbox && cfg.networkAccess !== false) {
     args.push('-c', 'sandbox_workspace_write.network_access=true');
   }
-  if (!cfg.hasWritableRoots) {
-    const roots = [...gitDirsFor(cwd), ...packageCacheDirs(opts.home, opts.env)];
+  // Fail safe when config.toml has unparsed sandbox keys, or when the user explicitly locked writable_roots = [].
+  // When the user added extra paths (e.g. writable_roots = ["/data"]), merge them with .git + package caches so git commit keeps working.
+  const lockedEmptyRoots = cfg.hasWritableRoots && cfg.writableRoots.length === 0;
+  if (!cfg.unparsedSandbox && !lockedEmptyRoots) {
+    const roots = [...new Set([...(cfg.hasWritableRoots ? cfg.writableRoots : []), ...gitDirsFor(cwd), ...packageCacheDirs(opts.home, opts.env)])];
     args.push('-c', `sandbox_workspace_write.writable_roots=[${roots.map(tomlString).join(',')}]`);
   }
   return args;

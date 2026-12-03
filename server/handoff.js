@@ -18,7 +18,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { db, patchSessionMeta } from './store.js';
+import { db, getSessionMeta, patchSessionMeta } from './store.js';
+import { normalizePerm, permTier } from './permissions.js';
 import { findSession, readMessages } from './indexer.js';
 import { gitInfo, projectName } from './projects.js';
 import { startRun, childEnv, childPids } from './runner.js';
@@ -295,6 +296,15 @@ export function linksOf(key) {
  */
 export async function handoff({ fromTool, fromId, toTool, toSessionId, prompt, model, effort, perm, images, mode = 'extract' }) {
   if (fromTool === toTool && !toSessionId) throw new Error(tr('같은 도구로는 넘길 수 없어요'));
+  // Validate target permission before generating summaries or writing handoff notes.
+  let effectivePerm = normalizePerm(toTool, perm);
+  const fromKey = `${fromTool}:${fromId}`;
+  // Preserve read-only intent based on the source session's last server-recorded run permission,
+  // regardless of what the user's composer currently shows on another tab or device.
+  const srcLastPerm = getSessionMeta(fromKey)?.last_perm || null;
+  if (srcLastPerm && permTier(fromTool, srcLastPerm) === 'plan' && permTier(toTool, effectivePerm) !== 'plan') {
+    effectivePerm = 'plan';
+  }
   const s = await findSession(fromTool, fromId);
   if (!s) throw new Error(tr('세션을 찾을 수 없어요'));
   const cwd = sessionFolder(s); // throws for a removed work area instead of handing over into the original folder
@@ -312,13 +322,12 @@ export async function handoff({ fromTool, fromId, toTool, toSessionId, prompt, m
     const composed = toSessionId
       ? `While you were paused, this work continued in another agent (${toolName(fromTool)}). Read \`${rel}\` first — it records what happened there (decisions, files changed, where it stopped). Check the files' current state. ${check}\n\nUser's request: ${ask}`
       : `You are continuing a session handed over from ${toolName(fromTool)} (it ran low on usage limits). First read \`${rel}\` in this folder — it has the goal, decisions, files touched, git state and where it stopped. Check the current state of the files. ${check}\n\nUser's request: ${ask}`;
-    const fromKey = `${fromTool}:${fromId}`;
     const mem = await withMemory({ tool: toTool, sessionId: toSessionId || null, cwd, prompt: composed, excludeSessionKey: fromKey, includeClaudeMemory: false });
     assertWorkspaceUsable(cwd);
     const wsNote = toSessionId ? '' : workspaceNote(cwd); // a new session in a work area learns which branch it owns
     const run = startRun({
       tool: toTool, sessionId: toSessionId || null, cwd, prompt: composed, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
-      model, effort, perm, title: s.title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
+      model, effort, perm: effectivePerm, title: s.title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
     });
     const save = (id) => {
       if (!id) return;

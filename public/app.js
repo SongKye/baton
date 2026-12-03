@@ -3083,6 +3083,20 @@ function textAskCard(qs, sendText) {
   return card;
 }
 
+const PERM_RANK = { plan: 0, 'sandbox-offline': 1, auto: 2, full: 3 };
+/** Clear a legacy unpinned prefs:<tool>.perm only when the new target is narrower or equal (never silently widening). */
+function releaseLegacyPermIfNarrower(tool, targetPerm) {
+  const raw = rawComposerPrefs(tool);
+  if (!raw.perm || raw.permPinned) return false;
+  const curRank = PERM_RANK[raw.perm];
+  const nextRank = PERM_RANK[targetPerm];
+  if (typeof curRank === 'number' && typeof nextRank === 'number' && nextRank <= curRank) {
+    delete raw.perm;
+    store.set(`prefs:${tool}`, raw);
+    return true;
+  }
+  return false;
+}
 function rawComposerPrefs(tool) {
   const saved = store.get(`prefs:${tool}`, null);
   return saved && typeof saved === 'object' ? { ...saved } : {};
@@ -4803,7 +4817,21 @@ async function viewSettings() {
             <option value="" ${!cur ? 'selected' : ''}>${t('전역 기본값 따르기')}</option>
             ${opts.map((o) => `<option value="${esc(o.id)}" ${cur === o.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
           </select></div>`;
-      }).join('') : ''}
+      }).join('') : (() => {
+        const overrides = Object.entries(s.toolPerms || {}).filter(([tid, pid]) => pid && permCatalog(tid).some((o) => o.id === pid));
+        if (!overrides.length) return '';
+        const summary = overrides.map(([tid, pid]) => `${toolOf(tid).name}: ${permOptionOf(tid, pid)?.label || pid}`).join(' · ');
+        return `<div class="setting perm-tool-row"><div class="l"><b>${t('CLI별 별도 기본 권한 적용 중')}</b><span>${esc(summary)}</span></div><button class="btn sm" id="clear-tool-perms">${t('초기화')}</button></div>`;
+      })()}
+      ${(() => {
+        const pinned = INSTALLED().map((tid) => {
+          const p = composerPrefs(tid);
+          const def = defaultPermOf(tid);
+          return p.permPinned && p.perm !== def ? `${toolOf(tid).name} (${permChipLabel(tid, p.perm)})` : null;
+        }).filter(Boolean);
+        if (!pinned.length) return '';
+        return `<div class="setting perm-tool-row"><div class="l"><b>${t('이 기기에서 따로 고정된 권한')}</b><span>${esc(pinned.join(' · '))}</span></div><button class="btn sm" id="clear-local-perms">${t('기본값으로 맞추기')}</button></div>`;
+      })()}
       <a class="setting" href="#/usage"><div class="l"><b>${t('사용량 · 한도')}</b><span>${t('CLI별 남은 한도와 토큰 사용량')}</span></div><span class="muted">›</span></a>
       <div class="setting"><div class="l"><b>${t('목록 새로고침')}</b><span>${t('세션 파일을 다시 읽어요')}</span></div><button class="btn sm" id="reindex">${ICON.refresh}</button></div>
     </div></div>
@@ -4815,25 +4843,21 @@ async function viewSettings() {
   versionCard($('#verbox', v));
   $$('[data-k]', v).forEach((el) => (el.onchange = async () => {
     const k = el.dataset.k;
-    const prevDefaultPerm = G.state?.settings?.defaultPerm || 'auto';
     const val = el.type === 'checkbox' ? el.checked : el.dataset.num !== undefined ? Number(el.value) : el.value;
     const patch = { [k]: val };
     if (k === 'memoryTool') patch.memoryModel = '';
     await api('/api/settings', { body: patch });
-    // Release legacy auto-captured prefs:<tool>.perm that matched the previous global default (never widening an explicit 'plan').
+    // Narrower defaults take effect immediately for legacy unpinned prefs; wider defaults keep existing values safe.
     if (k === 'defaultPerm') {
       for (const tid of TOOL_IDS()) {
-        const raw = rawComposerPrefs(tid);
-        if (raw.perm && !raw.permPinned && raw.perm === prevDefaultPerm && raw.perm !== 'plan') {
-          delete raw.perm;
-          store.set(`prefs:${tid}`, raw);
-        }
+        const eff = G.state?.settings?.toolPerms?.[tid] || val;
+        releaseLegacyPermIfNarrower(tid, eff);
       }
     }
     if (el.dataset.reload !== undefined) { location.reload(); return; }
     await loadState();
     toast(t('저장했어요'));
-    if (k === 'memoryTool' || k === 'permUiMode') viewSettings();
+    if (k === 'memoryTool' || k === 'permUiMode' || k === 'defaultPerm') viewSettings();
   }));
   $$('[data-tool-perm]', v).forEach((el) => (el.onchange = async () => {
     const tid = el.dataset.toolPerm;
@@ -4841,9 +4865,30 @@ async function viewSettings() {
     if (el.value) next[tid] = el.value;
     else delete next[tid];
     await api('/api/settings', { body: { toolPerms: next } });
+    const target = el.value || G.state?.settings?.defaultPerm || 'auto';
+    releaseLegacyPermIfNarrower(tid, target);
     await loadState();
     toast(t('저장했어요'));
+    viewSettings();
   }));
+  $('#clear-tool-perms', v) && ($('#clear-tool-perms', v).onclick = async () => {
+    await api('/api/settings', { body: { toolPerms: {} } });
+    await loadState();
+    toast(t('CLI별 기본 권한을 초기화했어요'));
+    viewSettings();
+  });
+  $('#clear-local-perms', v) && ($('#clear-local-perms', v).onclick = () => {
+    for (const tid of TOOL_IDS()) {
+      const raw = rawComposerPrefs(tid);
+      if ('perm' in raw || 'permPinned' in raw) {
+        delete raw.perm;
+        delete raw.permPinned;
+        store.set(`prefs:${tid}`, raw);
+      }
+    }
+    toast(t('이 기기의 권한을 기본값으로 맞췄어요'));
+    viewSettings();
+  });
   $$('[name="appearance"]', v).forEach(input => {
     input.onchange = () => window.BatonTheme.set(input.value);
   });
@@ -7871,8 +7916,9 @@ async function handoffSheet(session, links = { from: [], to: [] }, { reason = ''
     mode = m;
   }
   const prefs = composerPrefs(toTool);
-  // Preserve explicit read-only intent across handoffs so switching CLIs never silently starts editing.
-  const srcReadOnly = permOptionOf(session.tool, composerPrefs(session.tool).perm)?.tier === 'plan';
+  // Preserve read-only intent using the session's server-recorded lastPerm (falling back to composer only if never run via Baton).
+  const srcPerm = session.lastPerm || composerPrefs(session.tool).perm;
+  const srcReadOnly = permOptionOf(session.tool, srcPerm)?.tier === 'plan';
   const handoffPerm = (srcReadOnly && permOptionOf(toTool, prefs.perm)?.tier !== 'plan') ? 'plan' : prefs.perm;
   const handoffPermLabel = permChipLabel(toTool, handoffPerm);
   const msg = await promptSheet(t('{name}에게 보낼 메시지', { name: TOOL[toTool].name }), t('이어서 진행해줘'), { multiline: true, okLabel: `${t('넘기기')} · ${handoffPermLabel}` });

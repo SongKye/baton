@@ -110,8 +110,16 @@ if (!process.argv.includes('--child')) {
     // DNS errors with network enabled (auto) must not be flagged as sandbox blocks, whereas offline sandbox flags them
     assert.deepEqual((await finished(start('codex', 'dns_fail', {}, { perm: 'auto' }))).denied, []);
     assert.deepEqual((await finished(start('codex', 'dns_fail', {}, { perm: 'sandbox-offline' }))).denied, ['shell: curl https://example.com']);
-    // OpenCode permission errors populate denied while ordinary ENOENT tool errors do not
+    // OpenCode permission errors populate denied while remote 403 Forbidden / ENOENT errors do not
     assert.deepEqual((await finished(start('opencode', 'opencode_denied', {}, { perm: 'auto' }))).denied, ['bash']);
+    const oc403 = await finished(start('opencode', 'opencode_403', {}, { perm: 'auto' }));
+    assert.deepEqual(oc403.denied, []);
+    assert(oc403.error?.includes('403 Forbidden'), oc403.error);
+    // Session last_perm is recorded on the server for read-only handoff preservation
+    const storeMod = await import('../server/store.js');
+    const planRun = start('claude', 'ok', {}, { perm: 'plan', sessionId: 'perm-track-1' });
+    await finished(planRun);
+    assert.equal(storeMod.getSessionMeta('claude:perm-track-1')?.last_perm, 'plan');
     // Unknown permission modes are rejected before spawn
     assert.throws(() => start('codex', 'tools', {}, { perm: 'no-such-perm' }), /Unsupported permission mode/);
     // a git repository's folder becomes writable for Codex in auto, found from a subfolder too
