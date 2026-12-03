@@ -78,6 +78,7 @@ function sessionView(s) {
     lastPrompt: s.lastPrompt, lastReply: s.lastReply, firstPrompt: s.firstPrompt, model: s.model, automated: s.automated, delegated: s.delegated, background: Boolean(s.background),
     origCwd: s.moved ? shortHome(s.origCwd) : null, moved: Boolean(s.moved),
     pinned: s.pinned, hidden: s.hidden, terminal: s.terminal, running: s.running, live: s.live, unseen: s.unseen, agentName: s.agentName, notify: s.notify || 0,
+    lastPerm: s.lastPerm || null,
     attention: s.attention || null,
     workspace: workspaceView(s.cwd), // separate work area (#137): its branch, and whether its folder is gone
     folderMissing: folderMissing(s), // list rows need it too, so their menus don't offer schedule/handoff for a deleted folder

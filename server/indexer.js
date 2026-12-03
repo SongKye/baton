@@ -82,7 +82,7 @@ export function runOnlySession(run) {
   return {
     key, tool: run.tool, id: run.sessionId, title, cwd: run.cwd, project: run.cwd ? projectOf(run.cwd) : null,
     created: run.startedAt, updated: run.startedAt, progress: 0, lastPrompt: clip(String(run.prompt || ''), 240), firstPrompt: clip(String(run.prompt || ''), 240),
-    model: run.model || null, pinned: false, hidden: false, running: run.id, live: true, runOnly: true,
+    model: run.model || null, lastPerm: run.perm || null, pinned: false, hidden: false, running: run.id, live: true, runOnly: true,
   };
 }
 

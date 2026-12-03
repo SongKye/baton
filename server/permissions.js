@@ -93,9 +93,13 @@ export function packageCacheDirs(home = os.homedir(), env = process.env) {
 
 export const tomlString = (s) => JSON.stringify(String(s)); // a JSON string is a valid TOML basic string
 
+const FORBIDDEN_TOML_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const nullObj = () => Object.create(null);
+
 /**
  * Minimal, strict-enough TOML parser for Codex config.toml: supports [tables], [[arrays]],
  * quoted & dotted keys, inline tables { ... }, multi-line arrays, strings and comments.
+ * Uses null-prototype objects and rejects prototype-pollution keys (__proto__/constructor/prototype).
  * Returns { ok, data } so callers can fail safe when an unknown or malformed construct appears.
  */
 function parseToml(raw) {
@@ -104,6 +108,7 @@ function parseToml(raw) {
   let i = 0;
   let ok = true;
   const isBare = (c) => /[A-Za-z0-9_-]/.test(c);
+  const hasForbidden = (parts) => !parts || parts.some((p) => FORBIDDEN_TOML_KEYS.has(p));
   const skipWs = (nl = false) => {
     while (i < n) {
       const c = s[i];
@@ -187,10 +192,11 @@ function parseToml(raw) {
     return parts;
   };
   const setPath = (obj, parts, val) => {
+    if (hasForbidden(parts)) { ok = false; return; }
     let cur = obj;
     for (let k = 0; k < parts.length - 1; k++) {
       const p = parts[k];
-      if (!cur[p] || typeof cur[p] !== 'object' || Array.isArray(cur[p])) cur[p] = {};
+      if (!cur[p] || typeof cur[p] !== 'object' || Array.isArray(cur[p])) cur[p] = nullObj();
       cur = cur[p];
     }
     cur[parts[parts.length - 1]] = val;
@@ -218,7 +224,7 @@ function parseToml(raw) {
     }
     if (c === '{') {
       i++;
-      const obj = {};
+      const obj = nullObj();
       for (;;) {
         skipWs(true);
         if (i >= n) { ok = false; break; }
@@ -244,7 +250,7 @@ function parseToml(raw) {
     return tok;
   };
 
-  const root = {};
+  const root = nullObj();
   let current = root;
   while (i < n) {
     skipWs(true);
@@ -255,23 +261,28 @@ function parseToml(raw) {
       const kp = readKeyPath();
       skipWs(false);
       const closed = isArr ? s.startsWith(']]', i) : s[i] === ']';
-      if (!kp || !closed) { ok = false; while (i < n && s[i] !== '\n') i++; continue; }
+      if (!kp || !closed || hasForbidden(kp)) {
+        ok = false;
+        current = nullObj(); // discard keys under an invalid/forbidden header
+        while (i < n && s[i] !== '\n') i++;
+        continue;
+      }
       i += isArr ? 2 : 1;
       let cur = root;
       for (let k = 0; k < kp.length - 1; k++) {
         const p = kp[k];
         const next = cur[p];
         if (Array.isArray(next) && next.length) cur = next[next.length - 1];
-        else { if (!next || typeof next !== 'object') cur[p] = {}; cur = cur[p]; }
+        else { if (!next || typeof next !== 'object') cur[p] = nullObj(); cur = cur[p]; }
       }
       const last = kp[kp.length - 1];
       if (isArr) {
         if (!Array.isArray(cur[last])) cur[last] = [];
-        const entry = {};
+        const entry = nullObj();
         cur[last].push(entry);
         current = entry;
       } else {
-        if (!cur[last] || typeof cur[last] !== 'object' || Array.isArray(cur[last])) cur[last] = {};
+        if (!cur[last] || typeof cur[last] !== 'object' || Array.isArray(cur[last])) cur[last] = nullObj();
         current = cur[last];
       }
       continue;
@@ -285,13 +296,13 @@ function parseToml(raw) {
   return { ok, data: root };
 }
 
-/** Extract effective sandbox settings (including active `profile` overrides) from parsed Codex config.toml. */
+/** Extract effective sandbox settings (including active `profile` overrides) and trusted project paths from Codex config.toml. */
 function extractCodexSandbox(raw) {
   const { ok, data } = parseToml(raw);
   const hasSandboxMention = /(?:sandbox_mode|sandbox_workspace_write|network_access|writable_roots)/.test(
     String(raw || '').replace(/#[^\n]*/g, ''),
   );
-  const out = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [], unparsedSandbox: !ok && hasSandboxMention };
+  const out = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [], unparsedSandbox: !ok && hasSandboxMention, trustedPaths: [] };
   const applyLayer = (layer) => {
     if (!layer || typeof layer !== 'object') return;
     if (typeof layer.sandbox_mode === 'string') out.sandboxMode = layer.sandbox_mode;
@@ -305,45 +316,81 @@ function extractCodexSandbox(raw) {
     }
   };
   applyLayer(data);
-  const activeProfile = typeof data.profile === 'string' ? data.profile : null;
+  const activeProfile = typeof data.profile === 'string' && !FORBIDDEN_TOML_KEYS.has(data.profile) ? data.profile : null;
   if (activeProfile && data.profiles && typeof data.profiles[activeProfile] === 'object') {
     applyLayer(data.profiles[activeProfile]);
+  }
+  if (data.projects && typeof data.projects === 'object') {
+    for (const [p, entry] of Object.entries(data.projects)) {
+      if (entry && typeof entry === 'object' && entry.trust_level === 'trusted') out.trustedPaths.push(path.resolve(p));
+    }
   }
   return out;
 }
 
-/** Find project-level `.codex/config.toml` walking up from `cwd` to git root (or `cwd` itself). */
-function projectCodexConfigPath(cwd) {
-  if (!cwd) return null;
+/** Collect all project `.codex/config.toml` files from git root down to `cwd` (outermost to innermost). */
+function projectCodexConfigPaths(cwd) {
+  if (!cwd) return [];
+  const found = [];
   let dir = path.resolve(cwd);
   for (;;) {
     const candidate = path.join(dir, '.codex', 'config.toml');
-    if (fs.existsSync(candidate)) return candidate;
-    if (fs.existsSync(path.join(dir, '.git'))) return null;
+    if (fs.existsSync(candidate)) found.push(candidate);
+    if (fs.existsSync(path.join(dir, '.git'))) break;
     const up = path.dirname(dir);
-    if (up === dir) return null;
+    if (up === dir) break;
     dir = up;
   }
+  return found.reverse();
 }
 
-/** Read explicit Codex sandbox settings from user (~/.codex/config.toml) and project (.codex/config.toml). */
+const isDirTrusted = (dir, trustedPaths) => {
+  const abs = path.resolve(dir);
+  return trustedPaths.some((tp) => abs === tp || abs.startsWith(tp + path.sep));
+};
+
+/** Read explicit Codex sandbox settings from user (~/.codex/config.toml) and layered project (.codex/config.toml) files. */
 export function readCodexSandboxConfig(cwd = null, { home = os.homedir(), env = process.env } = {}) {
   const userFile = path.join(codexHomeDir(home, env), 'config.toml');
-  const projFile = projectCodexConfigPath(cwd);
   const files = [];
   const merged = { sandboxMode: null, networkAccess: null, hasWritableRoots: false, writableRoots: [], unparsedSandbox: false };
-  for (const file of [userFile, projFile]) {
-    if (!file || files.includes(file)) continue;
-    let raw;
-    try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    files.push(file);
+  let trustedPaths = [];
+  try {
+    const raw = fs.readFileSync(userFile, 'utf8');
+    files.push(userFile);
     const parsed = extractCodexSandbox(raw);
+    trustedPaths = parsed.trustedPaths;
     if (parsed.unparsedSandbox) merged.unparsedSandbox = true;
     if (parsed.sandboxMode !== null) merged.sandboxMode = parsed.sandboxMode;
     if (parsed.networkAccess !== null) merged.networkAccess = parsed.networkAccess;
     if (parsed.hasWritableRoots) {
       merged.hasWritableRoots = true;
       merged.writableRoots = parsed.writableRoots;
+    }
+  } catch { /* no user config.toml */ }
+
+  for (const file of projectCodexConfigPaths(cwd)) {
+    if (files.includes(file)) continue;
+    let raw;
+    try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    files.push(file);
+    const parsed = extractCodexSandbox(raw);
+    const projectDir = path.dirname(path.dirname(file));
+    const trusted = isDirTrusted(projectDir, trustedPaths);
+    if (parsed.unparsedSandbox) merged.unparsedSandbox = true;
+    if (parsed.sandboxMode !== null) {
+      // Untrusted project configs cannot escalate sandbox_mode to danger-full-access.
+      if (trusted || parsed.sandboxMode !== 'danger-full-access') merged.sandboxMode = parsed.sandboxMode;
+    }
+    if (parsed.networkAccess !== null) {
+      // Untrusted project configs can restrict network (false) but cannot relax user's network_access=false to true.
+      if (parsed.networkAccess === false || trusted) merged.networkAccess = parsed.networkAccess;
+    }
+    if (parsed.hasWritableRoots) {
+      if (trusted || parsed.writableRoots.length === 0) {
+        merged.hasWritableRoots = true;
+        merged.writableRoots = parsed.writableRoots;
+      }
     }
   }
   return { ...merged, files };

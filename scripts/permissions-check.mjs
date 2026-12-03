@@ -136,19 +136,57 @@ await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), [
   assert(args.includes('sandbox_workspace_write.network_access=true'), JSON.stringify(args));
 }
 
-// 3b-5. native + sandbox_mode="danger-full-access" disables sandbox-block heuristics
+// 3b-5. Prototype pollution guard: [__proto__] and constructor.prototype in config.toml must never pollute Object.prototype
+await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), [
+  '[__proto__]',
+  'polluted = true',
+  'constructor.prototype.polluted2 = true',
+  '[sandbox_workspace_write]',
+  'network_access = true',
+].join('\n'));
+{
+  const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
+  assert.equal(({}).polluted, undefined, 'Object.prototype must not be polluted by [__proto__]');
+  assert.equal(({}).polluted2, undefined, 'Object.prototype must not be polluted by constructor.prototype');
+  // Forbidden keys set ok=false -> fail-safe omits network_access=true when sandbox keys exist
+  assert(!args.some((a) => a.includes('network_access=true')), `forbidden key fail-safe: ${JSON.stringify(args)}`);
+}
+
+// 3b-6. native + sandbox_mode="danger-full-access" disables sandbox-block heuristics
 await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), 'sandbox_mode = "danger-full-access"\n');
 assert.equal(perms.codexSandboxDisabled('native', repo, { home: fakeHome, env: process.env }), true);
 assert.equal(perms.codexSandboxDisabled('auto', repo, { home: fakeHome, env: process.env }), false);
 
-// 3c. Project .codex/config.toml overrides user config.toml
+// 3c. Layered project .codex/config.toml (repo root -> subdir) & trust guard
 await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), '[sandbox_workspace_write]\nnetwork_access = true\n');
 await fs.mkdir(path.join(repo, '.codex'), { recursive: true });
 await fs.writeFile(path.join(repo, '.codex', 'config.toml'), '[sandbox_workspace_write]\nnetwork_access = false\n');
+const subApp = path.join(repo, 'packages', 'app');
+await fs.mkdir(path.join(subApp, '.codex'), { recursive: true });
+await fs.writeFile(path.join(subApp, '.codex', 'config.toml'), 'model = "gpt-5"\n');
+{
+  // Closer subdir config.toml without network_access must NOT mask repo root's network_access=false
+  const args = perms.codexPermArgs('auto', subApp, { home: fakeHome, env: process.env });
+  assert(!args.some((a) => a.includes('network_access=true')), `root network_access=false must survive subdir config: ${JSON.stringify(args)}`);
+  assert.equal(perms.codexNetworkBlocked('auto', subApp, { home: fakeHome, env: process.env }), true);
+}
+// Untrusted project config.toml cannot relax user's network_access=false to true
+await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), '[sandbox_workspace_write]\nnetwork_access = false\n');
+await fs.writeFile(path.join(repo, '.codex', 'config.toml'), '[sandbox_workspace_write]\nnetwork_access = true\n');
 {
   const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
-  assert(!args.some((a) => a.includes('network_access=true')), `project network_access=false must win: ${JSON.stringify(args)}`);
-  assert.equal(perms.codexNetworkBlocked('auto', repo, { home: fakeHome, env: process.env }), true);
+  assert(!args.some((a) => a.includes('network_access=true')), `untrusted project must not relax user network_access=false: ${JSON.stringify(args)}`);
+}
+// Once trusted in ~/.codex/config.toml, project override applies
+await fs.writeFile(path.join(fakeHome, '.codex', 'config.toml'), [
+  '[sandbox_workspace_write]',
+  'network_access = false',
+  `[projects.${JSON.stringify(repo)}]`,
+  'trust_level = "trusted"',
+].join('\n'));
+{
+  const args = perms.codexPermArgs('auto', repo, { home: fakeHome, env: process.env });
+  assert(args.includes('sandbox_workspace_write.network_access=true'), `trusted project override should apply: ${JSON.stringify(args)}`);
 }
 
 // 4. Codex DNS false positive vs real sandbox block
@@ -185,5 +223,13 @@ assert.equal(s.permUiMode, 'developer');
 assert.equal(s.defaultPerm, 'plan');
 store.patchSessionMeta('claude:sess-1', { last_perm: 'plan' });
 assert.equal(store.getSessionMeta('claude:sess-1')?.last_perm, 'plan');
+
+// 7. sessionView() and runOnlySession() expose lastPerm so UI handoff label matches server enforcement
+const indexer = await import('../server/indexer.js');
+const synthetic = indexer.runOnlySession({ id: 'r1', tool: 'claude', sessionId: 'sess-1', cwd: repo, prompt: 'hi', startedAt: Date.now(), perm: 'plan' });
+assert.equal(synthetic.lastPerm, 'plan');
+const indexSrc = await fs.readFile(path.join(root, 'server', 'index.js'), 'utf8');
+const svBody = indexSrc.slice(indexSrc.indexOf('function sessionView('), indexSrc.indexOf('function folderMissing('));
+assert(svBody.includes('lastPerm:'), 'sessionView() must include lastPerm in API responses');
 
 console.log('PASS: permissions catalog, validation, Codex config respect, DNS filter, status summaries, settings');
