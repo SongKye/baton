@@ -24,7 +24,7 @@ try {
   for (const dir of ['server', 'server/sources', 'public', 'scripts']) {
     for (const file of await fs.readdir(path.join(app, dir))) if (/\.(?:m?js|cjs)$/.test(file)) run(['--check', path.join(dir, file)]);
   }
-  const checks = ['test-safety', 'i18n', 'permissions', 'choice-parser', 'ask-mcp', 'attention', 'update-alerts', 'windows-install', 'chat-images', 'opencode-storage', 'opencode-live', 'live-cache', 'opencode-models', 'codex-fallback', 'access', 'codex-index', 'agy-index', 'skill-create', 'mcp-install', 'listener', 'compat-remote', 'compat-contracts', 'compat-weekly', 'session-restore', 'runner', 'memory', 'projects', 'worktree', 'watch', 'project-git-servers', 'server-card'];
+  const checks = ['test-safety', 'i18n', 'permissions', 'choice-parser', 'ask-mcp', 'attention', 'update-alerts', 'windows-install', 'chat-images', 'opencode-storage', 'opencode-live', 'live-cache', 'opencode-models', 'codex-fallback', 'access', 'codex-index', 'agy-index', 'skill-create', 'mcp-install', 'listener', 'compat-remote', 'compat-contracts', 'compat-weekly', 'session-restore', 'runner', 'routines', 'memory', 'projects', 'worktree', 'watch', 'project-git-servers', 'server-card'];
   if (process.platform !== 'win32') checks.push('mention', 'folder'); // creating symlinks requires Windows privileges
   for (const name of checks) run(['--no-warnings', `scripts/${name}-check.mjs`]);
   run(['--no-warnings', 'scripts/ci-boot.mjs']);
