@@ -1409,6 +1409,7 @@ try {
   const verifiedOk = await wt.verifyExistingWorkspace({ cwd: targetRepo, path: manualVerifyPath, branch: 'feat/verify-orig', detached: false });
   assert.equal(verifiedOk.branch, 'feat/verify-orig');
   assert.equal(verifiedOk.reused, true);
+  assert.equal(wt.workspaceView(manualVerifyPath).detached, false);
   // Switch branch inside that manual worktree -> must reject with WORKSPACE_CHANGED
   git(manualVerifyPath, 'checkout', '-qb', 'feat/verify-other');
   await assert.rejects(
@@ -1418,6 +1419,12 @@ try {
   );
   // Detach HEAD -> must reject with WORKSPACE_CHANGED
   git(manualVerifyPath, 'checkout', '--detach', '-q', 'HEAD');
+  const detachedShortcut = wt.workspaceView(manualVerifyPath);
+  assert.equal(detachedShortcut.detached, true);
+  assert.equal(detachedShortcut.current, git(manualVerifyPath, 'rev-parse', 'HEAD').slice(0, 7));
+  assert.equal((await wt.verifyExistingWorkspace({
+    cwd: targetRepo, path: manualVerifyPath, branch: detachedShortcut.current, detached: true,
+  })).cwd, verifiedOk.cwd);
   await assert.rejects(
     wt.verifyExistingWorkspace({ cwd: targetRepo, path: manualVerifyPath, branch: 'feat/verify-other', detached: false }),
     { code: 'WORKSPACE_CHANGED' },

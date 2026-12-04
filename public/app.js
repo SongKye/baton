@@ -1,5 +1,5 @@
 // Baton — mobile-first PWA front-end (no build step).
-import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=4';
+import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=5';
 import { createRoutinesUI } from './routines.js?v=3';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
@@ -2279,6 +2279,15 @@ function splitWorkspaceSheet(s, onSplit) {
   });
 }
 
+function workspaceSessionHref(cwd, branch, workspace) {
+  const params = new URLSearchParams({ cwd, branch, prefill: Math.random().toString(36).slice(2, 10) });
+  if (workspace) {
+    params.set('worktree', workspace.path);
+    if (workspace.detached) params.set('detached', '1');
+  }
+  return `#/new?${params}`;
+}
+
 function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea = '', rootGit = null, repoSync = null } = {}) {
   if (!git) return '';
   const areas = Array.isArray(workAreas) ? workAreas : [];
@@ -2339,7 +2348,7 @@ function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea 
     }
   }
   const selectedBar = activeObj
-    ? `<div class="garea-bar"><div class="garea-meta">${glyph(activeObj.merged ? 'checkCircle' : 'branch', 'inl')}<b>${esc(activeObj.current || activeObj.branch)}</b>${activeObj.prNumber && activeObj.prUrl ? `<a class="small muted" href="${esc(activeObj.prUrl)}" target="_blank" rel="noopener">PR #${activeObj.prNumber} ↗</a>` : ''}<span class="small muted">${esc(activeObj.path)}</span></div><div class="garea-acts"><a class="btn sm primary" href="#/new?cwd=${encodeURIComponent(activeObj.path)}" data-ws-new="${esc(activeObj.path)}">${ICON.plus}${t('새 세션')}</a><button type="button" class="btn sm ghost garea-rm" data-ws-remove="${esc(activeObj.path)}">${glyph('trash', 'inl')}${t('정리')}</button></div></div>`
+    ? `<div class="garea-bar"><div class="garea-meta">${glyph(activeObj.merged ? 'checkCircle' : 'branch', 'inl')}<b>${esc(activeObj.current || activeObj.branch)}</b>${activeObj.prNumber && activeObj.prUrl ? `<a class="small muted" href="${esc(activeObj.prUrl)}" target="_blank" rel="noopener">PR #${activeObj.prNumber} ↗</a>` : ''}<span class="small muted">${esc(activeObj.path)}</span></div><div class="garea-acts"><a class="btn sm primary" href="${esc(workspaceSessionHref(activeObj.repo, activeObj.current || activeObj.branch, activeObj))}" data-ws-new>${ICON.plus}${t('새 세션')}</a><button type="button" class="btn sm ghost garea-rm" data-ws-remove="${esc(activeObj.path)}">${glyph('trash', 'inl')}${t('정리')}</button></div></div>`
     : '';
   return `<div class="section" id="pgit"${attr ? ` ${attr}` : ''}>
     <div class="section-h"><h2>Git</h2><span class="count">${glyph('branch', 'inl')}${esc(git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
@@ -2457,10 +2466,9 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
     });
     $$('[data-ws-new]', node).forEach((newBtn) => {
       newBtn.onclick = (e) => {
-        const targetCwd = newBtn.dataset.wsNew;
-        if (targetCwd && WS?.isMounted?.()) {
+        if (WS?.isMounted?.()) {
           e.preventDefault();
-          WS.openPane({ kind: 'new', cwd: targetCwd });
+          WS.openPane(newChatSpec(new URLSearchParams(newBtn.hash.split('?')[1])));
         }
       };
     });
@@ -2643,12 +2651,11 @@ async function viewProject([id]) {
     const shownGit = gitSel.area && gitSel.git ? gitSel.git : git;
     const gitHtml = gitPanelHtml(shownGit, { attr: 'data-m="git" data-s="git"', repo, workAreas, activeArea: shownGit === git ? '' : gitSel.area, rootGit: git, repoSync: d.repoSync || null });
     const refocusSearch = document.activeElement?.id === 'psq'; // a reload mid-typing must not drop the search box's focus
-    const activeWorkAreaForBranch = (br) => (br ? workAreas.find((a) => !a.gone && (a.current === br || a.branch === br)) || null : null);
     const newSessionMeta = () => {
-      const wa = activeWorkAreaForBranch(sbranch);
-      if (wa) {
-        const br = wa.current || wa.branch;
-        return { href: `#/new?cwd=${encodeURIComponent(wa.path)}`, label: `${t('새 세션')} · ${br}`, title: t('{branch} 작업 공간에서 새 세션 열기', { branch: br }) };
+      if (sbranch) {
+        const matchesBranch = (w) => w && !w.gone && w.current === sbranch;
+        const wa = workAreas.find(matchesBranch) || d.sessions.find((s) => matchesBranch(s.workspace))?.workspace;
+        return { href: workspaceSessionHref(p.path, sbranch, wa), label: `${t('새 세션')} · ${sbranch}`, title: t('{branch} 작업 공간에서 새 세션 열기', { branch: sbranch }) };
       }
       return { href: `#/new?cwd=${encodeURIComponent(p.path)}`, label: t('새 세션'), title: t('새 세션') };
     };
@@ -4920,8 +4927,10 @@ function mountNewChatPane(root, opts = {}) {
     $('[data-ws-close]', wsCtl) && ($('[data-ws-close]', wsCtl).onclick = () => opts.onClosePane?.());
   };
 
-  const sessionDraft = Boolean(opts.prefillId || opts.prompt);
-  const draftKey = opts.prefillId ? `baton.prefill.${opts.prefillId}` : (opts.prompt ? 'draft:new:req' : 'draft:new');
+  // Targeted shortcuts keep the ordinary new-chat text draft. Only their folder selection is link-specific.
+  const promptId = opts.shortcut ? null : opts.prefillId;
+  const sessionDraft = Boolean(promptId || opts.prompt);
+  const draftKey = promptId ? `baton.prefill.${promptId}` : (opts.prompt ? 'draft:new:req' : 'draft:new');
   if (opts.prompt && sessionStorage.getItem(draftKey) === null) {
     sessionStorage.setItem(draftKey, opts.prompt);
   }
@@ -4960,7 +4969,7 @@ function mountNewChatPane(root, opts = {}) {
   };
   const effectiveCwd = () => (area.mode === 'existing' && area.target?.kind === 'worktree' && area.target.path ? area.target.path : cwd);
   // The choice is part of the draft: after a reload the message comes back, and so must the chosen workspace mode.
-  const areaKey = `${draftKey}:area`;
+  const areaKey = opts.shortcut ? `${draftKey}:area:${opts.prefillId}` : `${draftKey}:area`;
   const saveArea = () => {
     try {
       sessionStorage.setItem(areaKey, JSON.stringify({
@@ -5051,7 +5060,8 @@ function mountNewChatPane(root, opts = {}) {
   const loadArea = ({ force = false } = {}) => {
     if (!force && area.for === cwd && !area.inspectFailed) { renderArea(); return area.loading; }
     const my = ++area.seq;
-    const isRetry = force && area.for === cwd;
+    const firstFolder = area.for === null;
+    const isRetry = area.for === cwd;
     area.for = cwd;
     area.inspectFailed = false;
     if (!isRetry) {
@@ -5069,6 +5079,11 @@ function mountNewChatPane(root, opts = {}) {
           baseTouched: Boolean(saved.baseTouched),
           target: saved.target && (saved.target.kind === 'worktree' || saved.target.kind === 'branch') ? saved.target : null,
         });
+      } else if (firstFolder && opts.shortcut && cwd === opts.cwd) {
+        const { branch, path, detached } = opts.shortcut;
+        area.mode = 'existing';
+        area.targetQuery = branch;
+        if (path) area.target = { kind: 'worktree', path, branch, detached };
       }
     }
     renderArea();
@@ -5484,10 +5499,12 @@ function mountNewChatPane(root, opts = {}) {
   };
 }
 
-async function viewNew(_, params) {
+function newChatSpec(params) {
   const prefillId = params.get('prefill') || undefined;
   const prompt = prefillId ? (sessionStorage.getItem(`baton.prefill.${prefillId}`) || undefined) : undefined;
-  const spec = {
+  const branch = params.get('branch');
+  return {
+    shortcut: branch ? { branch, path: params.get('worktree'), detached: params.get('detached') === '1' } : null,
     kind: 'new',
     tool: params.get('tool') || undefined,
     cwd: params.get('cwd') || undefined,
@@ -5497,6 +5514,10 @@ async function viewNew(_, params) {
     prefillId,
     prompt,
   };
+}
+
+async function viewNew(_, params) {
+  const spec = newChatSpec(params);
   if (WS?.canSplit?.()) {
     WS.openFromRoute(spec);
     G.cleanup = () => WS.destroy();

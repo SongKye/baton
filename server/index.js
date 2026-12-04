@@ -462,6 +462,8 @@ route('POST', '/api/run', async (req) => {
       ? {
           name: created.name,
           branch: created.branch,
+          current: created.current,
+          moved: Boolean(created.moved),
           path: created.path,
           repo: created.repo,
           project: shortHome(created.repo),

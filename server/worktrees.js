@@ -404,10 +404,12 @@ export function workspaceView(cwd) {
   if (!w) {
     const inf = inferWorktree(cwd);
     if (!inf) return null;
+    const head = inf.gone ? null : headState(inf.path);
     return {
       name: inf.name,
-      branch: inf.branch,
-      current: inf.current,
+      branch: head?.branch || inf.branch,
+      current: head?.branch || null,
+      detached: Boolean(head?.detached),
       moved: false,
       autoNamed: false,
       path: shortHome(inf.path),
@@ -434,6 +436,7 @@ export function workspaceView(cwd) {
     name: w.name || w.branch,
     branch: w.branch,
     current,
+    detached: Boolean(hs?.detached),
     moved: Boolean(current && current !== w.branch),
     autoNamed: Boolean(w.auto_named),
     externalBranch: Boolean(w.external_branch),
