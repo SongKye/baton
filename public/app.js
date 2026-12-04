@@ -857,8 +857,8 @@ async function render() {
   G.lastRaw = raw;
   const keepY = refresh ? Math.round(getPageScrollY()) : 0;
   app.style.minHeight = '';
+  if (refresh) G.restore = { ...G.restore, y: keepY };
   if (keepY > 0) {
-    G.restore = { ...G.restore, y: keepY };
     if (!MOBILE_SHELL.matches) app.style.minHeight = `${document.documentElement.scrollHeight}px`; // don't let the skeleton shrink the desktop page
   }
   G.navCount = (G.navCount || 0) + 1;
@@ -1427,15 +1427,21 @@ function versionCard(box) {
 
 // ---------------------------------------------------------------- PROJECTS
 async function viewProjects(_, params) {
-  const v = shell({ title: t('프로젝트') });
+  const v = shell({ title: t('프로젝트'), refresh: load });
   v.innerHTML = '<div class="skeleton" style="height:300px;margin-top:10px"></div>';
-  const d = await api('/api/projects');
   let query = '';
-  const active = d.items.filter((p) => !p.archived && !p.missing);
-  const missing = d.items.filter((p) => !p.archived && p.missing);
-  const archived = d.items.filter((p) => p.archived);
-  let showArchived = params.get('f') === 'archived' && archived.length > 0;
-  let missingOpen = active.length === 0 && missing.length > 0;
+  let active = [], missing = [], archived = [];
+  let showArchived = params.get('f') === 'archived';
+  let missingOpen;
+  async function load() {
+    const d = await api('/api/projects');
+    if (!v.isConnected) return;
+    active = d.items.filter((p) => !p.archived && !p.missing);
+    missing = d.items.filter((p) => !p.archived && p.missing);
+    archived = d.items.filter((p) => p.archived);
+    missingOpen ??= active.length === 0 && missing.length > 0;
+    draw();
+  }
   const draw = () => {
     if (showArchived && !archived.length) showArchived = false;
     const filterHtml = archived.length ? `<div class="chips" style="margin-bottom:12px">
@@ -1489,7 +1495,7 @@ async function viewProjects(_, params) {
     $('.project-search', v).oninput = (e) => { query = e.target.value; renderBody(); };
     $$('[data-f]', v).forEach((b) => (b.onclick = () => { showArchived = b.dataset.f === 'archived'; draw(); }));
   };
-  draw();
+  await load();
 }
 
 // ---------------------------------------------------------------- GIT PANEL & DIFF VIEWER
@@ -2513,11 +2519,13 @@ async function viewProject([id]) {
   let sbranch = G.restore.pbranch ?? null; // null = every branch, '' = the original folder, else a work area's branch
   const sel = new Set();
   let gitSel = { area: '', git: null }; // work area picked in the Git tab
+  let loadVersion = 0;
   G.cleanup = () => document.body.classList.remove('selecting');
   const load = async ({ fresh = false } = {}) => {
     if (noteEditing) { reloadAfterNote = true; return; } // don't wipe a memo that's being typed
+    const version = ++loadVersion;
     const d = await api(`/api/projects/${encodeURIComponent(id)}${fresh ? '?fresh=1' : ''}`);
-    if (!v.isConnected) return;
+    if (!v.isConnected || version !== loadVersion) return;
     if (noteEditing) { reloadAfterNote = true; return; }
     const p = d.project;
     $('.topbar h1').textContent = p.name;
@@ -2616,10 +2624,11 @@ async function viewProject([id]) {
     // folder only when that work area is gone or can't be read
     if (gitSel.area && !workAreas.some((a) => a.path === gitSel.area)) gitSel = { area: '', git: null };
     if (gitSel.area) {
-      try { gitSel.git = (await api(`/api/projects/${encodeURIComponent(id)}/git?area=${encodeURIComponent(gitSel.area)}${fresh ? '&fresh=1' : ''}`)).git; }
-      catch { gitSel = { area: '', git: null }; }
-      if (!v.isConnected) return;
+      const selected = gitSel;
+      const next = await api(`/api/projects/${encodeURIComponent(id)}/git?area=${encodeURIComponent(selected.area)}${fresh ? '&fresh=1' : ''}`).catch(() => null);
+      if (!v.isConnected || version !== loadVersion) return;
       if (noteEditing) { reloadAfterNote = true; return; }
+      if (gitSel === selected) gitSel = next ? { area: selected.area, git: next.git } : { area: '', git: null };
     }
     const shownGit = gitSel.area && gitSel.git ? gitSel.git : git;
     const gitHtml = gitPanelHtml(shownGit, { attr: 'data-m="git" data-s="git"', repo, workAreas, activeArea: shownGit === git ? '' : gitSel.area, rootGit: git, repoSync: d.repoSync || null });
@@ -3094,7 +3103,7 @@ async function viewSessions(_, params) {
       ? `<div class="small muted" style="margin:0 2px 8px">${t('{n}개', { n: total })}</div><div class="card list">${items.map((s) => (selecting ? selRow(s) : sessionRow(s))).join('')}</div>
          ${items.length < total ? `<button class="btn block ghost" id="smore" style="margin-top:10px">${t('더 보기')}</button>` : ''}`
       : `<div class="empty"><b>${q ? t('검색 결과가 없어요') : f.hidden ? t('숨긴 세션이 없어요') : t('세션이 없어요')}</b></div>`;
-    const more = $('#smore'); if (more) more.onclick = async () => { offset += 50; await fetchPage(); remember({ soff: offset }); draw(); };
+    const more = $('#smore'); if (more) more.onclick = async () => { offset += 50; await fetchPage(); if (v.isConnected) { remember({ soff: offset }); draw(); } };
     if (!selecting) attachLongPress($('#slist'));
     $$('[data-k]', v).forEach((c) => { c.checked = sel.has(c.dataset.k); c.onchange = () => { c.checked ? sel.add(c.dataset.k) : sel.delete(c.dataset.k); drawBar(); }; });
     drawBar();
@@ -3191,6 +3200,7 @@ async function viewBoxes() {
   const v = shell({ title: t('보관함'), fab: false, right: `<a class="icon-btn" href="#/sessions" aria-label="${t('목록')}">${ICON.back}</a>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:120px"></div></div>';
   const d = await api('/api/boxes');
+  if (!v.isConnected) return;
   v.innerHTML = `
     <div class="section"><p class="small muted" style="margin:0 2px">${t('키워드로 세션을 모아 보는 곳이에요. 주기적으로 도는 작업이 언제 돌았고 결과가 어땠는지 가끔 확인할 때 좋아요.')}</p></div>
     <div class="section">${d.items.length ? `<div class="list">${d.items.map((b) => `
@@ -3210,6 +3220,7 @@ async function viewBox([id]) {
   const v = shell({ title: t('보관함'), fab: false, right: `<button class="icon-btn" id="bedit" aria-label="${t('편집')}">${glyph('edit')}</button><a class="icon-btn" href="#/boxes" aria-label="${t('목록')}">${ICON.back}</a>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:160px"></div></div>';
   const d = await api(`/api/boxes/${encodeURIComponent(id)}`);
+  if (!v.isConnected) return;
   $('.topbar h1').textContent = `🗂 ${d.box.name}`;
   $('#bedit').onclick = async () => {
     const r = await boxSheet(d.box);
@@ -4247,6 +4258,7 @@ function mountChatPane(root, opts = {}) {
   });
   let live = null, session = null, start = 0, busy = false, links = { from: [], to: [] };
   let loadVersion = 0, sending = false;
+  let loadedOlder = false;
   let outcome = null, lim = null;
   const msgsEl = $('[data-ref="msgs"]', root), scroll = $('[data-ref="scroll"]', root), alertsEl = $('[data-ref="calerts"]', root);
   const wsCtl = $('[data-ref="ws-ctl"]', root);
@@ -4309,9 +4321,14 @@ function mountChatPane(root, opts = {}) {
   const load = async ({ keepScroll = false, manual = false } = {}) => {
     if (manual && (busy || sending)) return;
     const version = ++loadVersion;
-    const d = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}`);
+    const keepOlder = manual && loadedOlder;
+    const query = keepOlder ? `?from=${start}` : '';
+    const d = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}${query}`);
     if (destroyed || !msgsEl.isConnected) return;
     if (manual && (version !== loadVersion || busy || sending)) return;
+    const oldScroll = scroll.scrollTop;
+    const stickToBottom = !keepScroll || (manual && scroll.scrollHeight - oldScroll - scroll.clientHeight < 80);
+    loadedOlder = keepOlder;
     session = d.session; start = d.start; links = d.links || links;
     $('[data-ref="ctitle"]', root).textContent = session.title;
     $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${esc(tool)}">${esc(toolOf(tool).name)}</span><span>${esc(projectName(session.project || session.cwd))}</span>${wsFlag(session.workspace)}${session.model ? `<span>· ${esc(session.model)}</span>` : ''}${session.notify < 0 ? `<span class="flag bell">${t('🔕 알림 꺼짐')}</span>` : ''}<span data-ref="cmcp"></span><span data-ref="cmem"></span>`;
@@ -4381,9 +4398,14 @@ function mountChatPane(root, opts = {}) {
       const older = $('[data-ref="older"]', msgsEl);
       if (!older) return;
       older.onclick = async () => {
+        older.disabled = true;
         const h0 = scroll.scrollHeight;
-        const o = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}?before=${start}&seen=0`);
-        if (destroyed) return;
+        const o = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}?before=${start}&seen=0`).catch((e) => {
+          if (older.isConnected) { older.disabled = false; toast(e.message, true); }
+        });
+        if (!o || destroyed || !older.isConnected) return;
+        loadVersion++;
+        loadedOlder = true;
         start = o.start; older.remove();
         const hb = $('[data-ref="hobanners"]', msgsEl);
         hb.insertAdjacentHTML('afterend', msgsHtml(o.messages));
@@ -4400,7 +4422,8 @@ function mountChatPane(root, opts = {}) {
       };
     };
     wireOlder();
-    if (!keepScroll) requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; });
+    if (stickToBottom) requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; });
+    else if (manual) scroll.scrollTop = oldScroll;
     if (d.run && !live) attachRun(d.run.id);
   };
 
@@ -5203,6 +5226,7 @@ async function viewSettings() {
   v.classList.add('settings-view');
   const s = await api('/api/settings');
   const ps = await pushStatus().catch(() => ({ supported: false }));
+  if (!v.isConnected) return;
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const isIOS = /iPhone|iPad/.test(navigator.userAgent);
   const sw = (k) => `<label class="switch"><input type="checkbox" data-k="${k}" ${s[k] ? 'checked' : ''}><i></i></label>`;
@@ -5369,9 +5393,10 @@ async function viewSettings() {
 async function viewInbox() {
   const v = shell({ title: t('알림'), fab: false });
   const d = await api('/api/events');
+  if (!v.isConnected) return;
   v.innerHTML = d.items.length ? `<div class="card" style="margin-top:8px">${d.items.map((e) => `<a class="ev ${e.read ? '' : 'unread'}" href="${esc(e.url || '#/')}"><div class="b"><div class="tt">${esc(e.title)}</div>${e.body ? `<div class="bd">${esc(e.body)}</div>` : ''}<div class="tm">${ago(e.ts)}</div></div></a>`).join('')}</div>`
     : `<div class="empty" style="padding-top:20vh"><b>${t('알림이 없어요')}</b>${t('세션 응답 완료나 시스템 알림이 여기에 쌓여요')}</div>`;
-  if (d.unread) { await api('/api/events/read', { method: 'POST' }); if (G.state) G.state.unread = 0; $('.badge-dot')?.remove(); }
+  if (d.unread) { await api('/api/events/read', { method: 'POST' }); if (G.state) G.state.unread = 0; if (v.isConnected) $('.badge-dot')?.remove(); }
 }
 
 // ---------------------------------------------------------------- USAGE
@@ -5523,6 +5548,7 @@ async function homeUsageCard() {
 // ---------------------------------------------------------------- TOOLS hub
 async function viewTools() {
   const v = shell({ title: t('도구'), fab: false });
+  const setCardSub = (id, text) => { const sub = $(`#${id}`, v); if (sub) sub.textContent = text; };
   const card = (href, icon, title, sub, id) => `<a class="card tool-card" href="${href}"><div class="ti">${icon}</div><div class="tb"><b>${title}</b><span id="${id}">${sub}</span></div><span class="muted">›</span></a>`;
   v.innerHTML = `<div class="section tool-grid">
     ${card('#/ports', TOOL_ICON.ports, t('서빙 중인 포트'), t('불러오는 중…'), 'tc-ports')}
@@ -5535,20 +5561,20 @@ async function viewTools() {
     ${card('#/cleanup', TOOL_ICON.clean, t('세션 정리'), t('테스트·자동 실행·"hi" 세션 한 번에 지우기'), 'tc-clean')}
     ${card('#/trash', TOOL_ICON.trash, t('휴지통'), t('지운 세션 되살리기 (30일 보관)'), 'tc-trash')}
   </div>`;
-  api('/api/ports').then((d) => { const sv = d.servers || [], on = sv.filter((s) => s.running).length, off = sv.length - on; $('#tc-ports') && ($('#tc-ports').textContent = t('개발 서버 {n}개 실행 중', { n: on }) + (off ? ` · ${t('꺼진 서버 {n}개', { n: off })}` : '')); }).catch(() => {});
+  api('/api/ports').then((d) => { const sv = d.servers || [], on = sv.filter((s) => s.running).length, off = sv.length - on; setCardSub('tc-ports', t('개발 서버 {n}개 실행 중', { n: on }) + (off ? ` · ${t('꺼진 서버 {n}개', { n: off })}` : '')); }).catch(() => {});
   api('/api/routines').then((d) => {
     const active = (d.runs || []).filter((x) => x.status === 'running' || x.status === 'paused' || x.status === 'interrupted').length;
     const mine = (d.routines || []).length;
     const starters = (d.starters || []).length;
-    $('#tc-routines') && ($('#tc-routines').textContent = active
+    setCardSub('tc-routines', active
       ? t('진행·확인 필요 {active}개 · 내 루틴 {mine}개', { active, mine })
       : t('내 루틴 {mine}개 · 기본 스타터 {starters}개', { mine, starters }));
   }).catch(() => {});
-  api('/api/skills').then((d) => { const mine = d.skills.filter(isMySkill).length, sys = d.skills.length - mine; $('#tc-skills') && ($('#tc-skills').textContent = t('내 스킬 {mine}개 · 자동 제공 {sys}개', { mine, sys })); }).catch(() => {});
-  api('/api/mcp').then((d) => { const mine = d.servers.filter(isMyMcp).length, sys = d.servers.length - mine; $('#tc-mcp') && ($('#tc-mcp').textContent = t('내 설정 {mine}개 · 자동 제공 {sys}개', { mine, sys })); }).catch(() => {});
-  api('/api/cleanup').then((d) => { $('#tc-clean') && ($('#tc-clean').textContent = t('정리 후보 {n}개', { n: d.items.length })); }).catch(() => {});
-  api('/api/scheduled').then((d) => { $('#tc-sched') && ($('#tc-sched').textContent = d.items.length ? t('{n}개 대기 중 · 다음: {when}', { n: d.items.length, when: whenFull(d.items[0].runAt) }) : t('대기 중인 예약 없음')); }).catch(() => {});
-  api('/api/trash').then((d) => { $('#tc-trash') && ($('#tc-trash').textContent = d.items.length ? t('{n}개 보관 중 · 30일 뒤 완전 삭제', { n: d.items.length }) : t('비어 있어요')); }).catch(() => {});
+  api('/api/skills').then((d) => { const mine = d.skills.filter(isMySkill).length, sys = d.skills.length - mine; setCardSub('tc-skills', t('내 스킬 {mine}개 · 자동 제공 {sys}개', { mine, sys })); }).catch(() => {});
+  api('/api/mcp').then((d) => { const mine = d.servers.filter(isMyMcp).length, sys = d.servers.length - mine; setCardSub('tc-mcp', t('내 설정 {mine}개 · 자동 제공 {sys}개', { mine, sys })); }).catch(() => {});
+  api('/api/cleanup').then((d) => { setCardSub('tc-clean', t('정리 후보 {n}개', { n: d.items.length })); }).catch(() => {});
+  api('/api/scheduled').then((d) => { setCardSub('tc-sched', d.items.length ? t('{n}개 대기 중 · 다음: {when}', { n: d.items.length, when: whenFull(d.items[0].runAt) }) : t('대기 중인 예약 없음')); }).catch(() => {});
+  api('/api/trash').then((d) => { setCardSub('tc-trash', d.items.length ? t('{n}개 보관 중 · 30일 뒤 완전 삭제', { n: d.items.length }) : t('비어 있어요')); }).catch(() => {});
 }
 
 // Every whitespace-separated term must appear somewhere in the fields (case-insensitive).
@@ -6203,6 +6229,7 @@ async function viewRepos() {
   const v = shell({ title: t('Git 저장소'), fab: false });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   const d = await api('/api/repos');
+  if (!v.isConnected) return;
   let q = sessionStorage.getItem('rq') || '';
   const kindOf = (host) => (/github/.test(host || '') ? 'github' : /gitlab/.test(host || '') ? 'gitlab' : /bitbucket/.test(host || '') ? 'bitbucket' : 'git');
   const badge = (r) => r.mine ? `<span class="flag run">${t('내 저장소')}</span>` : r.org ? `<span class="flag run">${t('내 조직')} · ${esc(r.owner)}</span>` : d.login ? `<span class="flag">${t('외부 저장소')}</span>` : '';
@@ -6321,6 +6348,7 @@ async function viewSkills(_, params) {
   const v = shell({ title: t('스킬'), fab: false, right: `<a class="icon-btn" href="#/skills/new" aria-label="${t('새 스킬 만들기')}">${ICON.plus}</a>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   const d = await api('/api/skills');
+  if (!v.isConnected) return;
   const f = store.get('skfilter', { tool: '', used: false });
   if (f.tool && !TOOL[f.tool]) f.tool = '';
   let q = sessionStorage.getItem('skq') || '';
@@ -7962,7 +7990,7 @@ async function mcpSessionSheet(session) {
 
 // ---------------------------------------------------------------- CLEANUP / TRASH
 async function viewCleanup() {
-  const v = shell({ title: t('세션 정리'), fab: false });
+  const v = shell({ title: t('세션 정리'), fab: false, refresh: false });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   const d = await api('/api/cleanup');
   const REASON = { '테스트 폴더': t('테스트용 폴더에서 만든 세션'), '짧은 한마디': t('"hi" 같은 한 줄로 끝난 대화'), '빈 대화': t('대화 내용이 거의 없음'), '테스트 메시지': t('AI가 테스트로 보낸 메시지'), '자동 실행': t('스크립트·다른 AI가 CLI로 호출한 세션') };
@@ -8007,6 +8035,7 @@ async function viewCleanup() {
 async function viewTrash() {
   const v = shell({ title: t('휴지통'), fab: false });
   const d = await api('/api/trash');
+  if (!v.isConnected) return;
   v.innerHTML = d.items.length ? `
     <p class="small muted" style="margin:4px 2px 12px">${t('지운 지 30일이 지나면 완전히 삭제돼요')}</p>
     <div class="card list">${d.items.map((s) => `<div class="srow"><div class="tool-avatar ${esc(s.tool)}">${esc(toolOf(s.tool).short)}</div>
