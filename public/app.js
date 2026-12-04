@@ -1,6 +1,6 @@
 // Baton — mobile-first PWA front-end (no build step).
 import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=4';
-import { createRoutinesUI } from './routines.js?v=1';
+import { createRoutinesUI } from './routines.js?v=2';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
 const $ = (s, el = document) => el.querySelector(s);
@@ -2285,6 +2285,9 @@ async function viewProject([id]) {
   let page = G.restore.ppage || 0; // survives reloads (memo save, archive toggle…) and Back from a chat
   let mtab = G.restore.pmtab || 'work';
   let stab = G.restore.pstab || 'memory';
+  // session search + branch filter: kept across reloads (memo save, server toggle…) and Back from a chat
+  let sq = G.restore.psq || '';
+  let sbranch = G.restore.pbranch ?? null; // null = every branch, '' = the original folder, else a work area's branch
   const sel = new Set();
   let gitSel = { area: '', git: null }; // work area picked in the Git tab
   G.cleanup = () => document.body.classList.remove('selecting');
@@ -2299,9 +2302,57 @@ async function viewProject([id]) {
     sub.textContent = p.path;
     head.querySelector('.icon-btn[href="#/inbox"]')?.replaceWith(Object.assign(document.createElement('button'), { className: 'icon-btn', id: 'pmore', innerHTML: ICON.more }));
     const human = d.sessions.filter((s) => !s.automated);
-    const pages = Math.max(1, Math.ceil(d.sessions.length / PAGE));
-    page = Math.min(page, pages - 1);
-    const listHtml = () => d.sessions.slice(page * PAGE, (page + 1) * PAGE).map((s) => (selecting ? selRow(s, { showProject: false }) : sessionRow(s, { showProject: false }))).join('') || `<div class="empty">${t('세션이 없어요')}</div>`;
+    // Branch filter: the original folder plus every work-area branch a session lives on (newest first).
+    // A work area switched to another branch outside Baton counts under both names, like its chip (a → b).
+    const branchesOf = (s) => {
+      const w = s.workspace;
+      if (!w) return [''];
+      return w.moved && !w.gone && w.current && w.current !== w.branch ? [w.branch, w.current] : [w.branch];
+    };
+    const branchOpts = new Map();
+    for (const s of d.sessions) {
+      for (const b of branchesOf(s)) {
+        const o = branchOpts.get(b) || { n: 0, gone: true };
+        o.n++;
+        if (b === '' || !s.workspace?.gone) o.gone = false;
+        branchOpts.set(b, o);
+      }
+    }
+    const hasBranches = [...branchOpts.keys()].some(Boolean);
+    if (sbranch !== null && (!hasBranches || !branchOpts.has(sbranch))) sbranch = null; // that branch has no sessions any more
+    const matchSession = (s, words) => {
+      if (!words.length) return true;
+      const w = s.workspace;
+      const hay = [s.title, s.firstPrompt, s.lastPrompt, s.lastReply, s.cwd, toolOf(s.tool).name, w?.name, w?.branch, w?.current].filter(Boolean).join('\n').toLowerCase();
+      return words.every((x) => hay.includes(x));
+    };
+    const filtering = () => Boolean(sq) || sbranch !== null;
+    let view = d.sessions, pages = 1;
+    const applyFilter = () => {
+      const words = sq.toLowerCase().split(/\s+/).filter(Boolean);
+      view = filtering() ? d.sessions.filter((s) => (sbranch === null || branchesOf(s).includes(sbranch)) && matchSession(s, words)) : d.sessions;
+      pages = Math.max(1, Math.ceil(view.length / PAGE));
+      page = Math.min(page, pages - 1);
+    };
+    applyFilter();
+    const countHtml = () => (filtering()
+      ? t('{n} / 전체 {total}', { n: view.length, total: d.sessions.length })
+      : `${d.sessions.length}${p.autoSessions ? ` · ${t('자동 {n}', { n: p.autoSessions })}` : ''}`);
+    const emptyHtml = () => (filtering()
+      ? `<div class="empty"><b>${t('찾는 세션이 없어요')}</b><button type="button" class="btn sm ghost" data-sclear>${t('검색 조건 지우기')}</button></div>`
+      : `<div class="empty">${t('세션이 없어요')}</div>`);
+    const listHtml = () => view.slice(page * PAGE, (page + 1) * PAGE).map((s) => (selecting ? selRow(s, { showProject: false }) : sessionRow(s, { showProject: false }))).join('') || emptyHtml();
+    // only worth the space once the list runs past one page (or a filter is already on)
+    const showFilter = d.sessions.length > PAGE || filtering();
+    const rootLabel = d.git?.branch ? `${t('원래 폴더')} · ${d.git.branch}` : t('원래 폴더');
+    const branchSelHtml = () => (hasBranches ? `<label class="psess-branch" title="${t('브랜치별 세션 보기')}">${glyph('branch', 'inl')}<select id="psbranch" aria-label="${t('브랜치별 세션 보기')}">
+        <option value="*"${sbranch === null ? ' selected' : ''}>${t('모든 브랜치')} · ${d.sessions.length}</option>
+        ${[...branchOpts].map(([b, o]) => `<option value="${esc(b)}"${sbranch === b ? ' selected' : ''}>${esc(b || rootLabel)}${o.gone ? ` (${t('정리됨')})` : ''} · ${o.n}</option>`).join('')}
+      </select></label>` : '');
+    const filterHtml = () => (showFilter ? `<div class="psess-filter">
+        <label class="search">${ICON.search}<input id="psq" type="search" placeholder="${t('제목·내용·브랜치 검색')}" aria-label="${t('이 프로젝트의 세션 검색')}" value="${esc(sq)}" autocomplete="off" enterkeyhint="search"></label>
+        ${branchSelHtml()}
+      </div>` : '');
     const pagerHtml = () => (pages > 1 ? `<button class="btn sm ghost" data-pg="-1" ${page ? '' : 'disabled'}>‹ ${t('이전')}</button><span class="pg-n">${page + 1} / ${pages}</span><button class="btn sm ghost" data-pg="1" ${page < pages - 1 ? '' : 'disabled'}>${t('다음')} ›</button>` : '');
     const latest = human[0] || d.sessions[0];
     const git = d.git;
@@ -2345,6 +2396,7 @@ async function viewProject([id]) {
     }
     const shownGit = gitSel.area && gitSel.git ? gitSel.git : git;
     const gitHtml = gitPanelHtml(shownGit, { attr: 'data-m="git" data-s="git"', repo, workAreas, activeArea: shownGit === git ? '' : gitSel.area, rootGit: git, repoSync: d.repoSync || null });
+    const refocusSearch = document.activeElement?.id === 'psq'; // a reload mid-typing must not drop the search box's focus
     v.innerHTML = `
       ${p.missing ? `<div class="section" style="margin-top:8px"><div class="banner">${t('이 폴더는 현재 디스크에 없어요. 이전 세션 기록만 볼 수 있어요')}</div></div>` : ''}
       ${p.archived ? `<div class="section"${p.missing ? '' : ' style="margin-top:8px"'}><div class="banner">${t('목록에서 숨겨둔 프로젝트예요')} <button class="btn sm" id="punarchive">${t('다시 보이기')}</button></div></div>` : ''}
@@ -2365,8 +2417,9 @@ async function viewProject([id]) {
       </div>
       <div class="project-bento" data-mtab="${mtab}" data-stab="${stab}">
         <div class="project-main">
-          <div class="section" id="psess" data-m="work"><div class="section-h"><h2>${t('세션')}</h2><span class="count">${d.sessions.length}${p.autoSessions ? ` · ${t('자동 {n}', { n: p.autoSessions })}` : ''}</span>
+          <div class="section" id="psess" data-m="work"><div class="section-h"><h2>${t('세션')}</h2><span class="count" id="pscount">${countHtml()}</span>
             ${d.sessions.length ? `<button class="more" id="pselbtn">${selecting ? t('완료') : t('선택')}</button>` : ''}</div>
+            ${filterHtml()}
             <div class="card list" id="plist">${listHtml()}</div>
             <div class="pager" id="ppager">${pagerHtml()}</div>
           </div>
@@ -2527,21 +2580,49 @@ async function viewProject([id]) {
     $('#punarchive') && ($('#punarchive').onclick = async () => { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { archived: false } }); toast(t('목록에 다시 보이게 했어요')); load(); });
     $('#punmute') && ($('#punmute').onclick = async () => { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { muted: false } }); toast(t('알림을 다시 켰어요')); load(); });
     // session list: ⋯ / long-press menu, or checkboxes for bulk trash
-    const shown = () => d.sessions.slice(page * PAGE, (page + 1) * PAGE);
+    const shown = () => view.slice(page * PAGE, (page + 1) * PAGE);
     const drawBar = () => { $('#pcount').textContent = sel.size; $('#ptrash').disabled = !sel.size; $('#phide').disabled = !sel.size; };
     if (!selecting) attachLongPress($('#plist'));
     const bindChecks = () => $$('#plist [data-k]', v).forEach((c) => { c.checked = sel.has(c.dataset.k); c.onchange = () => { c.checked ? sel.add(c.dataset.k) : sel.delete(c.dataset.k); drawBar(); }; });
     bindChecks();
     drawBar();
     // pages of 4; sessions picked while selecting stay picked across pages
+    const redrawList = () => {
+      $('#plist').innerHTML = listHtml();
+      $('#ppager').innerHTML = pagerHtml();
+      $('#pscount').innerHTML = countHtml();
+      bindChecks(); bindPager(); bindClear();
+    };
     const bindPager = () => $$('#ppager [data-pg]', v).forEach((b) => (b.onclick = () => {
       page = Math.max(0, Math.min(pages - 1, page + Number(b.dataset.pg)));
       remember({ ppage: page });
-      $('#plist').innerHTML = listHtml();
-      $('#ppager').innerHTML = pagerHtml();
-      bindChecks(); bindPager();
+      redrawList();
     }));
     bindPager();
+    // search / branch filter: redraw only the list, so the search box keeps focus while typing
+    const refilter = () => {
+      page = 0;
+      applyFilter();
+      remember({ psq: sq, pbranch: sbranch, ppage: page });
+      redrawList();
+    };
+    const sqIn = $('#psq'), bsel = $('#psbranch');
+    let sqTimer;
+    const clearFilter = () => {
+      clearTimeout(sqTimer);
+      sq = ''; sbranch = null;
+      if (sqIn) sqIn.value = '';
+      if (bsel) bsel.value = '*';
+      refilter();
+    };
+    const bindClear = () => { const b = $('#plist [data-sclear]', v); if (b) b.onclick = clearFilter; };
+    bindClear();
+    if (sqIn) {
+      sqIn.oninput = () => { clearTimeout(sqTimer); sqTimer = setTimeout(() => { if (sq !== sqIn.value.trim()) { sq = sqIn.value.trim(); refilter(); } }, 150); };
+      sqIn.onkeydown = (e) => { if (e.key === 'Escape' && sqIn.value) { e.preventDefault(); e.stopPropagation(); clearTimeout(sqTimer); sqIn.value = ''; sq = ''; refilter(); } };
+      if (refocusSearch) { sqIn.focus({ preventScroll: true }); const n = sqIn.value.length; sqIn.setSelectionRange(n, n); }
+    }
+    if (bsel) bsel.onchange = () => { sbranch = bsel.value === '*' ? null : bsel.value; refilter(); };
     $('#pselbtn') && ($('#pselbtn').onclick = () => { selecting = !selecting; sel.clear(); document.body.classList.toggle('selecting', selecting); load(); });
     $('#pall').onclick = () => {
       const ok = shown().filter((s) => !s.live);
