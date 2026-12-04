@@ -46,7 +46,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
-import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, listWorkspaceTargets, createWorkspace, openBranchWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, hasGitDir, inspectRepoSync, syncRepoFastForward, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, listWorkspaceTargets, createWorkspace, openBranchWorkspace, verifyExistingWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, hasGitDir, inspectRepoSync, syncRepoFastForward, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -378,10 +378,19 @@ route('POST', '/api/run', async (req) => {
       if (!TOOL_IDS.includes(b.tool)) return [400, { error: 'unknown tool' }];
       if (!String(b.prompt || '').trim()) return [400, { error: 'empty prompt' }];
       if (!binFor(b.tool)) return [400, { error: tr('{name}가 설치되어 있지 않아요. 설정 → 시작하기에서 설치할 수 있어요', { name: b.tool }) }];
-      // Work area (#137): either a brand-new branch/folder or opening an existing branch as a worktree.
+      // Work area (#137): verify an existing worktree, open an existing branch, or create a fresh worktree.
       // If that fails, stop — never silently fall back to the original folder.
       try {
-        if (b.workspace.mode === 'branch') {
+        if (b.workspace.mode === 'existing') {
+          let targetPath = '';
+          try { targetPath = resolveCwd(String(b.workspace.path || '')); } catch (e) { return [400, { error: e.message }]; }
+          created = await verifyExistingWorkspace({
+            cwd,
+            path: targetPath,
+            branch: String(b.workspace.branch || ''),
+            detached: Boolean(b.workspace.detached),
+          });
+        } else if (b.workspace.mode === 'branch') {
           created = await openBranchWorkspace({
             cwd,
             branch: String(b.workspace.branch || ''),
@@ -396,7 +405,10 @@ route('POST', '/api/run', async (req) => {
             copySettings: b.workspace.copySettings !== false,
           });
         }
-      } catch (e) { return [400, { error: e.message, code: e.code || 'WORKSPACE_FAILED' }]; }
+      } catch (e) {
+        const status = (e.code === 'WORKSPACE_CHANGED' || e.code === 'BRANCH_CONFLICT' || e.code === 'BRANCH_IN_USE' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+        return [status, { error: e.message, code: e.code || 'WORKSPACE_FAILED' }];
+      }
       cwd = created.cwd;
     }
     title = clip(b.prompt, 60);

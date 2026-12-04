@@ -4678,10 +4678,11 @@ function mountNewChatPane(root, opts = {}) {
   // join an active worktree / open an existing branch, or create a fresh work area.
   const area = {
     mode: 'here', name: '', prefix: 'auto', base: 'default', baseTouched: false,
-    info: null, for: null, seq: 0, creating: false, sending: false, loading: null,
+    info: null, inspectFailed: false, for: null, seq: 0, creating: false, sending: false, loading: null,
     targets: null, targetsFor: null, targetsSeq: 0, targetsLoading: false, targetsFetching: false,
     targetQuery: '', targetShowAll: false, target: null,
   };
+  const effectiveCwd = () => (area.mode === 'existing' && area.target?.kind === 'worktree' && area.target.path ? area.target.path : cwd);
   // The choice is part of the draft: after a reload the message comes back, and so must the chosen workspace mode.
   const areaKey = `${draftKey}:area`;
   const saveArea = () => {
@@ -4689,7 +4690,7 @@ function mountNewChatPane(root, opts = {}) {
       sessionStorage.setItem(areaKey, JSON.stringify({
         cwd, mode: area.mode, name: area.name, prefix: area.prefix, base: area.base, baseTouched: area.baseTouched,
         target: area.target ? (area.target.kind === 'worktree'
-          ? { kind: 'worktree', path: area.target.path, branch: area.target.branch, name: area.target.name, isMain: Boolean(area.target.isMain) }
+          ? { kind: 'worktree', path: area.target.path, branch: area.target.branch, detached: Boolean(area.target.detached), name: area.target.name, isMain: Boolean(area.target.isMain) }
           : { kind: 'branch', name: area.target.name, ref: area.target.ref, branchKind: area.target.branchKind, remote: area.target.remote || null }) : null,
       }));
     } catch { /* storage full / private mode */ }
@@ -4717,20 +4718,30 @@ function mountNewChatPane(root, opts = {}) {
     if (!area.target || !targets) return;
     if (area.target.kind === 'worktree') {
       const hit = (targets.worktrees || []).find((w) => w.path === area.target.path);
-      area.target = hit ? { kind: 'worktree', path: hit.path, branch: hit.branch, name: hit.name, isMain: hit.isMain, busy: hit.busy || [] } : null;
+      const branchStillMatches = hit && (!area.target.branch || hit.branch === area.target.branch)
+        && (area.target.detached === undefined || Boolean(hit.detached) === Boolean(area.target.detached));
+      area.target = branchStillMatches
+        ? { kind: 'worktree', path: hit.path, branch: hit.branch, detached: Boolean(hit.detached), name: hit.name, isMain: hit.isMain, busy: hit.busy || [] }
+        : null;
+      if (!area.target) saveArea();
     } else if (area.target.kind === 'branch') {
       const hit = (targets.branches || []).find((b) => b.name === area.target.name && (!area.target.ref || b.ref === area.target.ref));
       if (hit) {
         area.target = { kind: 'branch', name: hit.name, ref: hit.ref, branchKind: hit.kind, remote: hit.remote || null };
-      } else {
-        // Branch may have been checked out in a worktree since: follow it seamlessly.
+      } else if (area.target.branchKind !== 'remote') {
+        // Local branch may have been checked out in a worktree since: follow it seamlessly.
         const wt = (targets.worktrees || []).find((w) => !w.detached && w.branch === area.target.name);
-        area.target = wt ? { kind: 'worktree', path: wt.path, branch: wt.branch, name: wt.name, isMain: wt.isMain, busy: wt.busy || [] } : null;
+        area.target = wt ? { kind: 'worktree', path: wt.path, branch: wt.branch, detached: false, name: wt.name, isMain: wt.isMain, busy: wt.busy || [] } : null;
+        if (!area.target) saveArea();
+      } else {
+        // Explicit remote ref disappeared or collided with a local branch: require a fresh choice.
+        area.target = null;
+        saveArea();
       }
     }
   };
-  const loadTargets = ({ fetch = false } = {}) => {
-    if (!fetch && area.targetsFor === cwd && (area.targets || area.targetsLoading)) return;
+  const loadTargets = ({ fetch = false, force = false } = {}) => {
+    if (!fetch && !force && area.targetsFor === cwd && (area.targets || area.targetsLoading)) return;
     const isReload = area.targetsFor === cwd && Boolean(area.targets);
     const my = ++area.targetsSeq;
     area.targetsFor = cwd;
@@ -4761,28 +4772,43 @@ function mountNewChatPane(root, opts = {}) {
         renderExistingBody();
       });
   };
-  const loadArea = () => {
-    if (area.for === cwd) { renderArea(); return area.loading; }
+  const loadArea = ({ force = false } = {}) => {
+    if (!force && area.for === cwd && !area.inspectFailed) { renderArea(); return area.loading; }
     const my = ++area.seq;
-    area.for = cwd; area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'auto'; area.baseTouched = false;
-    area.targets = null; area.targetsFor = null; area.targetsLoading = false; area.targetsFetching = false; area.targetQuery = ''; area.targetShowAll = false; area.target = null;
-    const saved = savedArea();
-    if (saved && saved.cwd === cwd) {
-      const m = saved.mode === 'new' || saved.mode === 'existing' ? saved.mode : 'here';
-      Object.assign(area, {
-        mode: m,
-        name: String(saved.name || ''),
-        prefix: saved.prefix !== undefined && isValidWsPrefix(String(saved.prefix)) ? String(saved.prefix) : 'auto',
-        base: saved.base === 'current' ? 'current' : 'default',
-        baseTouched: Boolean(saved.baseTouched),
-        target: saved.target && (saved.target.kind === 'worktree' || saved.target.kind === 'branch') ? saved.target : null,
-      });
+    const isRetry = force && area.for === cwd;
+    area.for = cwd;
+    area.inspectFailed = false;
+    if (!isRetry) {
+      area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'auto'; area.baseTouched = false;
+      area.targets = null; area.targetsFor = null; area.targetsLoading = false; area.targetsFetching = false; area.targetQuery = ''; area.targetShowAll = false; area.target = null;
+      const saved = savedArea();
+      if (saved && saved.cwd === cwd) {
+        const m = saved.mode === 'new' || saved.mode === 'existing' ? saved.mode : 'here';
+        Object.assign(area, {
+          mode: m,
+          name: String(saved.name || ''),
+          prefix: saved.prefix !== undefined && isValidWsPrefix(String(saved.prefix)) ? String(saved.prefix) : 'auto',
+          base: saved.base === 'current' ? 'current' : 'default',
+          baseTouched: Boolean(saved.baseTouched),
+          target: saved.target && (saved.target.kind === 'worktree' || saved.target.kind === 'branch') ? saved.target : null,
+        });
+      }
     }
     renderArea();
     area.loading = (async () => {
       let info = null;
-      try { info = await api(`/api/workspaces/inspect?cwd=${encodeURIComponent(cwd)}`); } catch { /* not a git folder / offline */ }
+      let failed = false;
+      try { info = await api(`/api/workspaces/inspect?cwd=${encodeURIComponent(cwd)}`); }
+      catch { failed = true; }
       if (destroyed || my !== area.seq) return;
+      if (failed) {
+        // Keep the user's restored mode/selection intact on transient errors instead of silently falling back to "here".
+        area.inspectFailed = true;
+        area.info = null;
+        renderArea();
+        return;
+      }
+      area.inspectFailed = false;
       area.info = info;
       if (!info?.git || !info.eligible) area.mode = 'here';
       // the picked sub-folder only exists on the current branch: start there unless the user chose otherwise
@@ -4891,7 +4917,7 @@ function mountNewChatPane(root, opts = {}) {
         if (area.creating) return;
         const w = wts[Number(btn.dataset.wsWt)];
         if (!w) return;
-        area.target = { kind: 'worktree', path: w.path, branch: w.branch, name: w.name, isMain: w.isMain, busy: w.busy || [] };
+        area.target = { kind: 'worktree', path: w.path, branch: w.branch, detached: Boolean(w.detached), name: w.name, isMain: w.isMain, busy: w.busy || [] };
         saveArea();
         renderExistingBody();
       };
@@ -4914,6 +4940,18 @@ function mountNewChatPane(root, opts = {}) {
     const box = $('[data-ref="nws"]', root);
     if (!box) return;
     const info = area.info;
+    if (area.inspectFailed) {
+      box.hidden = false;
+      const keepNote = area.mode !== 'here'
+        ? t('작업 공간 상태를 확인하지 못했어요. 선택한 작업 공간 설정은 유지하고 있어요.')
+        : t('작업 공간 상태를 확인하지 못했어요.');
+      box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${keepNote}</span><button type="button" class="btn sm" data-ws-retry>${t('다시 확인')}</button>${area.mode !== 'here' ? `<button type="button" class="btn sm ghost" data-ws-here>${t('이 폴더에서 시작')}</button>` : ''}</div>`;
+      const retryBtn = $('[data-ws-retry]', box);
+      if (retryBtn) retryBtn.onclick = () => { if (!area.creating) loadArea({ force: true }); };
+      const hereBtn = $('[data-ws-here]', box);
+      if (hereBtn) hereBtn.onclick = () => { if (area.creating) return; area.mode = 'here'; area.target = null; saveArea(); renderArea(); };
+      return;
+    }
     if (info?.gone) {
       box.hidden = false;
       box.innerHTML = `<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 작업 공간({branch})은 정리돼서 새 대화를 열 수 없어요.', { branch: esc(info.branch || '') })}</span>${info.project ? `<button type="button" class="btn sm" data-ws-orig>${t('원래 프로젝트로')}</button>` : ''}</div>`;
@@ -5048,10 +5086,15 @@ function mountNewChatPane(root, opts = {}) {
   const sendOnce = async (text, prefs, imgs) => {
     // a restored work-area choice must not be dropped because the folder check hasn't answered yet
     if (area.for === cwd && area.loading) await area.loading;
+    if (area.mode !== 'here' && (area.inspectFailed || !area.info || area.for !== cwd)) {
+      toast(t('작업 공간 상태를 확인하지 못해 전송을 멈췄어요. 다시 확인 후 보내주세요'), true);
+      return false;
+    }
     let body = { tool, cwd, prompt: text, model: prefs.model, effort: prefs.effort, perm: prefs.perm, images: imgPayload(imgs) };
     const makingNew = area.mode === 'new' && area.info?.eligible && area.for === cwd;
     const usingExisting = area.mode === 'existing' && area.info?.eligible && area.for === cwd;
     let openingBranch = false;
+    let verifyingExisting = false;
     let chosenWorkspace = area.mode === 'here' ? (area.info?.workspace || null) : null;
     if (makingNew) {
       body.workspace = { name: area.name.trim(), prefix: area.prefix, base: area.base };
@@ -5063,7 +5106,13 @@ function mountNewChatPane(root, opts = {}) {
         return false;
       }
       if (area.target.kind === 'worktree') {
-        body.cwd = area.target.path;
+        verifyingExisting = true;
+        body.workspace = {
+          mode: 'existing',
+          path: area.target.path,
+          branch: area.target.branch || '',
+          detached: Boolean(area.target.detached),
+        };
         chosenWorkspace = area.target.isMain
           ? null
           : { branch: area.target.branch, name: area.target.name, path: area.target.path, repo: area.info?.project };
@@ -5078,7 +5127,15 @@ function mountNewChatPane(root, opts = {}) {
     try { r = await api('/api/run', { body }); }
     catch (e) {
       if (creatingWs) setCreating(false);
-      if (e.data?.code === 'NO_DIR') {
+      const code = e.data?.code;
+      if (usingExisting && (code === 'WORKSPACE_CHANGED' || code === 'WORKSPACE_GONE' || code === 'BRANCH_CONFLICT' || code === 'BRANCH_IN_USE')) {
+        toast(e.message, true);
+        area.target = null;
+        saveArea();
+        loadTargets({ force: true });
+        return false;
+      }
+      if (code === 'NO_DIR' && !usingExisting) {
         const ok = await pick(`${body.cwd} ${t('폴더가 없어요')}`, [{ value: true, label: t('새로 만들고 시작하기') }, { value: false, label: t('취소') }]);
         if (!ok) return false;
         r = await api('/api/run', { body: { ...body, mkdir: true } });
@@ -5086,7 +5143,7 @@ function mountNewChatPane(root, opts = {}) {
     }
     if (prefillCwdKey) sessionStorage.removeItem(prefillCwdKey);
     sessionStorage.removeItem(areaKey);
-    if (r.workspace) {
+    if (r.workspace && !verifyingExisting) {
       if (openingBranch) {
         toast(r.workspace.reused
           ? t('기존 작업 공간에서 시작했어요 · {branch}', { branch: r.workspace.branch })
@@ -5139,7 +5196,7 @@ function mountNewChatPane(root, opts = {}) {
     $('[data-ref="msgs"]', root).innerHTML = `<div class="empty" style="padding-top:12vh"><b>${t('무엇을 만들어볼까요? 🏃')}</b>${t('보낸 뒤에는 이 화면에서 바로 대화가 이어져요')}</div>`;
     $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { if (area.creating) return; tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
     $('[data-ref="ndir"]', root).onclick = () => { if (!area.creating) pickDir(); };
-    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd }), { sessionOnly: sessionDraft });
+    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd: effectiveCwd() }), { sessionOnly: sessionDraft });
     $('[data-ref="input"]', root)?.addEventListener('input', () => area.drawSlug?.());
     if (!opts.attach) loadArea();
   };
