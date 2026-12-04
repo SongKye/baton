@@ -971,7 +971,7 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
 
   try {
     const mem = await withMemory({ tool: step.tool, sessionId: targetSessionId, cwd, prompt: renderedPrompt });
-    const wsNote = !targetSessionId ? workspaceNote(cwd, {}) : '';
+    const wsNote = !targetSessionId ? workspaceNote(cwd, { existing: true, readOnly: permTier(step.tool, step.perm) === 'plan' }) : '';
     const wirePrompt = wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt;
     if (ARGV_PROMPT_TOOLS.has(step.tool) && Buffer.byteLength(wirePrompt, 'utf8') > ARGV_PROMPT_MAX_BYTES) {
       throw new Error(tr('{name}는 프롬프트를 명령줄로 받아서 이 단계의 프롬프트가 너무 길어요. 입력값을 줄이거나 이 단계를 다른 CLI로 바꿔 주세요', { name: TOOLS[step.tool]?.name || step.tool }));

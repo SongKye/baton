@@ -1241,7 +1241,271 @@ try {
     { code: 'ALREADY_WORKSPACE' },
   );
 
-  console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal & removed-area guard');
+  // ---------------- existing worktree / existing branch targeting (#193) ----------------
+  const targetRemote = path.join(ws, 'target-remote.git');
+  const targetSeed = path.join(ws, 'target-seed');
+  const targetRepo = path.join(ws, 'target-app');
+  fs.mkdirSync(targetRemote, { recursive: true });
+  git(targetRemote, 'init', '--bare', '-b', 'main');
+  fs.mkdirSync(targetSeed, { recursive: true });
+  git(targetSeed, 'init', '-b', 'main');
+  git(targetSeed, 'config', 'user.email', 'test@baton.local');
+  git(targetSeed, 'config', 'user.name', 'Test');
+  write(path.join(targetSeed, '.gitignore'), '.env\n');
+  write(path.join(targetSeed, 'README.md'), '# target app\n');
+  write(path.join(targetSeed, 'pkg', 'index.js'), 'export const v = 1;\n');
+  git(targetSeed, 'add', '.');
+  git(targetSeed, 'commit', '-qm', 'init');
+  git(targetSeed, 'remote', 'add', 'origin', targetRemote);
+  git(targetSeed, 'push', '-qu', 'origin', 'main');
+  // Create a remote-only branch on origin
+  git(targetSeed, 'checkout', '-qb', 'feat/remote-pr');
+  write(path.join(targetSeed, 'remote.txt'), 'remote pr change\n');
+  git(targetSeed, 'add', 'remote.txt');
+  git(targetSeed, 'commit', '-qm', 'add remote pr');
+  git(targetSeed, 'push', '-qu', 'origin', 'feat/remote-pr');
+  git(targetSeed, 'checkout', '-q', 'main');
+
+  git(ws, 'clone', '-q', targetRemote, targetRepo);
+  git(targetRepo, 'config', 'user.email', 'test@baton.local');
+  git(targetRepo, 'config', 'user.name', 'Test');
+  write(path.join(targetRepo, '.env'), 'SECRET=from-root\n');
+  // Local-only unchecked-out branch
+  git(targetRepo, 'checkout', '-qb', 'feat/local-existing');
+  write(path.join(targetRepo, 'local.txt'), 'local work\n');
+  git(targetRepo, 'add', 'local.txt');
+  git(targetRepo, 'commit', '-qm', 'local existing branch commit');
+  git(targetRepo, 'checkout', '-q', 'main');
+
+  // Create one Baton auto-named worktree AND one nested manual/Claude worktree inside targetRepo
+  const autoWt = await wt.createWorkspace({ cwd: targetRepo, name: '', prefix: 'auto', copySettings: false });
+  const nestedWtPath = path.join(targetRepo, '.claude', 'worktrees', 'manual-nested');
+  fs.mkdirSync(path.dirname(nestedWtPath), { recursive: true });
+  git(targetRepo, 'worktree', 'add', '-b', 'feat/manual-nested', nestedWtPath, 'main');
+
+  // 1. inspectFolder & listWorkspaceTargets: busy session in nested .claude worktree must NOT leak to main repo
+  const liveNested = [
+    { live: true, cwd: nestedWtPath, tool: 'claude', id: 'nested-1', title: 'nested task', running: true },
+    { live: true, cwd: autoWt.rawPath, tool: 'codex', id: 'auto-1', title: 'auto task', running: true },
+  ];
+  const targetInspect = await wt.inspectFolder(targetRepo, { liveSessions: liveNested });
+  assert.equal(targetInspect.workAreasCount, 2, 'counts both Baton and manually created linked worktrees');
+  assert.equal(targetInspect.busy.length, 0, 'nested .claude worktree session is not counted as busy in main checkout');
+
+  const targets = await wt.listWorkspaceTargets(targetRepo, { liveSessions: liveNested });
+  assert.equal(targets.git, true);
+  assert.equal(targets.worktrees.length, 3, 'lists main repo + Baton worktree + nested manual worktree');
+  assert.equal(targets.worktrees[0].isMain, true);
+  assert.equal(targets.worktrees[0].busy.length, 0, 'main checkout has no busy session');
+  const nestedEntry = targets.worktrees.find((w) => w.branch === 'feat/manual-nested');
+  assert.ok(nestedEntry && nestedEntry.managed === false && nestedEntry.busy.length === 1, 'nested manual worktree gets its own busy session');
+  const autoEntry = targets.worktrees.find((w) => w.branch === autoWt.branch);
+  assert.ok(autoEntry && autoEntry.managed === true && autoEntry.busy.length === 1, 'Baton worktree gets its own busy session');
+  // Checked-out branches (main, autoWt.branch, feat/manual-nested) must not appear in unchecked-out branches list
+  const brNames = new Set(targets.branches.map((b) => b.name));
+  assert.ok(brNames.has('feat/local-existing'), 'local unchecked-out branch is listed');
+  assert.ok(brNames.has('feat/remote-pr'), 'remote-only unchecked-out branch is listed');
+  assert.equal(brNames.has('main'), false, 'checked-out main branch is excluded from branches list');
+  assert.equal(brNames.has('feat/manual-nested'), false, 'checked-out linked branch is excluded from branches list');
+  assert.equal(targets.branches.find((b) => b.name === 'feat/local-existing').kind, 'local');
+  const remoteEntry = targets.branches.find((b) => b.name === 'feat/remote-pr');
+  assert.equal(remoteEntry.kind, 'remote');
+  assert.equal(remoteEntry.remote, 'origin');
+
+  // Remote fetch refresh discovers a newly pushed branch
+  git(targetSeed, 'checkout', '-qb', 'feat/remote-fresh');
+  write(path.join(targetSeed, 'fresh.txt'), 'fresh\n');
+  git(targetSeed, 'add', 'fresh.txt');
+  git(targetSeed, 'commit', '-qm', 'fresh remote branch');
+  git(targetSeed, 'push', '-qu', 'origin', 'feat/remote-fresh');
+  git(targetSeed, 'checkout', '-q', 'main');
+  const targetsFetched = await wt.listWorkspaceTargets(targetRepo, { fetch: true });
+  assert.equal(targetsFetched.fetched, true);
+  assert.ok(targetsFetched.branches.some((b) => b.name === 'feat/remote-fresh' && b.kind === 'remote'), 'fetch=true picks up new remote branch');
+
+  // 2. openBranchWorkspace: invalid inputs & missing branches/subdirs fail cleanly
+  await assert.rejects(wt.openBranchWorkspace({ cwd: targetRepo, branch: '-bad' }), { code: 'INVALID_BRANCH' });
+  await assert.rejects(wt.openBranchWorkspace({ cwd: targetRepo, branch: 'bad..branch' }), { code: 'INVALID_BRANCH' });
+  await assert.rejects(wt.openBranchWorkspace({ cwd: targetRepo, branch: 'feat/does-not-exist' }), { code: 'BRANCH_NOT_FOUND' });
+
+  // 3. openBranchWorkspace on existing local branch -> creates external_branch worktree & copies .env
+  const openedLocal = await wt.openBranchWorkspace({ cwd: path.join(targetRepo, 'pkg'), branch: 'feat/local-existing' });
+  assert.equal(openedLocal.reused, false);
+  assert.equal(openedLocal.externalBranch, true);
+  assert.equal(openedLocal.branch, 'feat/local-existing');
+  assert.equal(openedLocal.autoNamed, false);
+  assert.equal(git(openedLocal.rawPath, 'branch', '--show-current'), 'feat/local-existing');
+  assert.ok(openedLocal.cwd.endsWith(path.join(path.sep, 'pkg')), 'preserves monorepo subdir when opening existing branch');
+  assert.equal(fs.readFileSync(path.join(openedLocal.rawPath, '.env'), 'utf8'), 'SECRET=from-root\n', 'copies .env into opened branch worktree');
+
+  // 4. openBranchWorkspace on remote-only branch -> checks out with upstream tracking & externalBranch=true
+  const openedRemote = await wt.openBranchWorkspace({
+    cwd: targetRepo,
+    branch: 'feat/remote-pr',
+    ref: 'refs/remotes/origin/feat/remote-pr',
+    copySettings: false,
+  });
+  assert.equal(openedRemote.reused, false);
+  assert.equal(openedRemote.externalBranch, true);
+  assert.equal(git(openedRemote.rawPath, 'branch', '--show-current'), 'feat/remote-pr');
+  assert.equal(git(openedRemote.rawPath, 'config', '--get', 'branch.feat/remote-pr.remote'), 'origin', 'remote-only branch tracks origin');
+  assert.equal(fs.readFileSync(path.join(openedRemote.rawPath, 'remote.txt'), 'utf8'), 'remote pr change\n');
+
+  // 5. openBranchWorkspace on already checked-out branch -> seamlessly reuses existing checkout (no error, no duplicate)
+  const reusedLinked = await wt.openBranchWorkspace({ cwd: targetRepo, branch: 'feat/local-existing' });
+  assert.equal(reusedLinked.reused, true);
+  assert.equal(reusedLinked.rawPath, openedLocal.rawPath, 'reuses already checked-out linked worktree');
+  const packageBranch = { cwd: path.join(targetRepo, 'pkg'), branch: 'feat/local-existing' };
+  const reusedPkg = await wt.openBranchWorkspace(packageBranch);
+  assert.equal(reusedPkg.cwd, path.join(openedLocal.rawPath, 'pkg'), 'preserves the selected subdirectory when reusing a worktree');
+  git(openedLocal.rawPath, 'rm', '-r', 'pkg');
+  await assert.rejects(wt.openBranchWorkspace(packageBranch), { code: 'SUBDIR_MISSING' }, 'fails when the reused worktree lacks the selected subdirectory');
+  write(path.join(openedLocal.rawPath, 'pkg'), 'file in place of the package');
+  await assert.rejects(wt.openBranchWorkspace(packageBranch), { code: 'SUBDIR_MISSING' }, 'requires a directory at the selected path');
+  fs.unlinkSync(path.join(openedLocal.rawPath, 'pkg'));
+  git(openedLocal.rawPath, 'restore', '--source=HEAD', '--staged', '--worktree', 'pkg');
+  git(targetRepo, 'checkout', '-qb', 'feat/pkg-as-file');
+  git(targetRepo, 'rm', '-r', 'pkg');
+  write(path.join(targetRepo, 'pkg'), 'file in place of the package');
+  git(targetRepo, 'add', 'pkg');
+  git(targetRepo, 'commit', '-qm', 'replace package with a file');
+  git(targetRepo, 'checkout', '-q', 'main');
+  await assert.rejects(wt.openBranchWorkspace({ ...packageBranch, branch: 'feat/pkg-as-file' }), { code: 'SUBDIR_MISSING' });
+  assert.ok(!git(targetRepo, 'worktree', 'list', '--porcelain').includes('branch refs/heads/feat/pkg-as-file'), 'rejects a non-directory before creating a worktree');
+  const reusedMain = await wt.openBranchWorkspace({ cwd: targetRepo, branch: 'main' });
+  assert.equal(reusedMain.reused, true);
+  assert.equal(reusedMain.isMain, true);
+  assert.equal(reusedMain.rawPath, fs.realpathSync.native(targetRepo), 'reuses main checkout when main is already checked out there');
+
+  // 6. workspaceNote guards: joining existing auto-named worktree or read-only or external-branch never tells AI to rename
+  assert.match(wt.workspaceNote(autoWt.rawPath), /git branch -m/, 'primary writable session on auto-named worktree still gets rename note');
+  const joinNote = wt.workspaceNote(autoWt.rawPath, { existing: true });
+  assert.doesNotMatch(joinNote, /git branch -m/, 'joining an existing auto-named worktree must NOT tell second CLI to rename branch');
+  assert.match(joinNote, /joining an existing separate work area.*do not check out, switch, or rename/s, 'joining note warns not to rename/switch branch');
+  const roNote = wt.workspaceNote(autoWt.rawPath, { readOnly: true });
+  assert.doesNotMatch(roNote, /git branch -m/, 'read-only session must NOT be told to rename branch');
+  assert.doesNotMatch(roNote, /git push/, 'read-only session must NOT be told to push');
+  const extNote = wt.workspaceNote(openedLocal.rawPath);
+  assert.doesNotMatch(extNote, /git branch -m/, 'external-branch worktree must NOT tell AI to rename branch');
+  assert.match(extNote, /opened for existing branch `feat\/local-existing`.*do not check out, switch, or rename/s, 'external-branch note protects branch name');
+
+  // 7. Cleanup protection for external_branch worktree: canDeleteBranch=false and branch is NEVER deleted even if forced
+  const extCheck = await wt.inspectWorkspaceForRemoval(openedLocal.rawPath);
+  assert.equal(extCheck.externalBranch, true);
+  assert.equal(extCheck.canDeleteBranch, false, 'external branch cannot be auto-deleted on cleanup');
+  assert.equal(extCheck.branchDeleteSafe, false);
+  const extRm = await wt.removeWorkspace(openedLocal.rawPath, {
+    force: true, deleteBranch: true, forceDeleteBranch: true, confirmToken: extCheck.confirmToken,
+  });
+  assert.equal(extRm.ok, true);
+  assert.equal(extRm.branchDeleted, false, 'external branch is preserved even when deleteBranch+forceDeleteBranch are requested');
+  assert.equal(fs.existsSync(openedLocal.rawPath), false, 'worktree folder is removed');
+  assert.ok(git(targetRepo, 'rev-parse', '--verify', 'refs/heads/feat/local-existing'), 'pre-existing local branch still exists in git');
+
+  // 8. PR #195 review regressions:
+  // (a) verifyExistingWorkspace: rejects switched branch, detached mismatch, or deleted manual worktree
+  const manualVerifyPath = path.join(ws, 'target-app-manual-verify');
+  git(targetRepo, 'worktree', 'add', '-b', 'feat/verify-orig', manualVerifyPath, 'main');
+  const verifiedOk = await wt.verifyExistingWorkspace({ cwd: targetRepo, path: manualVerifyPath, branch: 'feat/verify-orig', detached: false });
+  assert.equal(verifiedOk.branch, 'feat/verify-orig');
+  assert.equal(verifiedOk.reused, true);
+  assert.equal(wt.workspaceView(manualVerifyPath).detached, false);
+  // Switch branch inside that manual worktree -> must reject with WORKSPACE_CHANGED
+  git(manualVerifyPath, 'checkout', '-qb', 'feat/verify-other');
+  await assert.rejects(
+    wt.verifyExistingWorkspace({ cwd: targetRepo, path: manualVerifyPath, branch: 'feat/verify-orig', detached: false }),
+    { code: 'WORKSPACE_CHANGED' },
+    'verifyExistingWorkspace rejects when selected worktree switched branches',
+  );
+  // Detach HEAD -> must reject with WORKSPACE_CHANGED
+  git(manualVerifyPath, 'checkout', '--detach', '-q', 'HEAD');
+  const detachedShortcut = wt.workspaceView(manualVerifyPath);
+  assert.equal(detachedShortcut.detached, true);
+  assert.equal(detachedShortcut.current, git(manualVerifyPath, 'rev-parse', 'HEAD').slice(0, 7));
+  assert.equal((await wt.verifyExistingWorkspace({
+    cwd: targetRepo, path: manualVerifyPath, branch: detachedShortcut.current, detached: true,
+  })).cwd, verifiedOk.cwd);
+  await assert.rejects(
+    wt.verifyExistingWorkspace({ cwd: targetRepo, path: manualVerifyPath, branch: 'feat/verify-other', detached: false }),
+    { code: 'WORKSPACE_CHANGED' },
+    'verifyExistingWorkspace rejects when selected worktree became detached',
+  );
+  // Remove manual worktree -> must reject with WORKSPACE_CHANGED (not NO_DIR)
+  git(targetRepo, 'worktree', 'remove', '--force', manualVerifyPath);
+  await assert.rejects(
+    wt.verifyExistingWorkspace({ cwd: targetRepo, path: manualVerifyPath, branch: 'feat/verify-orig', detached: false }),
+    { code: 'WORKSPACE_CHANGED' },
+    'verifyExistingWorkspace rejects when selected worktree was removed',
+  );
+
+  // (b) Multi-remote fetch (origin + upstream) & explicit remote ref conflict protection
+  const upstreamRemote = path.join(ws, 'target-upstream.git');
+  const upstreamSeed = path.join(ws, 'target-upstream-seed');
+  fs.mkdirSync(upstreamRemote, { recursive: true });
+  git(upstreamRemote, 'init', '--bare', '-b', 'main');
+  git(ws, 'clone', '-q', targetRemote, upstreamSeed);
+  git(upstreamSeed, 'config', 'user.email', 'test@baton.local');
+  git(upstreamSeed, 'config', 'user.name', 'Test');
+  git(upstreamSeed, 'remote', 'add', 'upstream', upstreamRemote);
+  git(upstreamSeed, 'push', '-qu', 'upstream', 'main');
+  git(targetRepo, 'remote', 'add', 'upstream', upstreamRemote);
+  git(targetRepo, 'fetch', '-q', 'upstream');
+
+  // Push a brand-new branch ONLY to upstream (not origin) -> fetch=true must discover it
+  git(upstreamSeed, 'checkout', '-qb', 'feat/upstream-only');
+  write(path.join(upstreamSeed, 'upstream.txt'), 'from upstream\n');
+  git(upstreamSeed, 'add', 'upstream.txt');
+  git(upstreamSeed, 'commit', '-qm', 'upstream only commit');
+  git(upstreamSeed, 'push', '-qu', 'upstream', 'feat/upstream-only');
+  const multiTargets = await wt.listWorkspaceTargets(targetRepo, { fetch: true });
+  assert.equal(multiTargets.fetched, true);
+  assert.equal(multiTargets.fetchWarning, null);
+  const upEntry = multiTargets.branches.find((b) => b.name === 'feat/upstream-only' && b.remote === 'upstream');
+  assert.ok(upEntry && upEntry.ref === 'refs/remotes/upstream/feat/upstream-only', 'fetch=true refreshes upstream remote in addition to origin');
+
+  // Create a local branch with the SAME name at a DIFFERENT commit -> explicit remote ref must fail with BRANCH_CONFLICT
+  git(targetRepo, 'branch', 'feat/upstream-only', 'main');
+  await assert.rejects(
+    wt.openBranchWorkspace({ cwd: targetRepo, branch: 'feat/upstream-only', ref: 'refs/remotes/upstream/feat/upstream-only', copySettings: false }),
+    { code: 'BRANCH_CONFLICT' },
+    'explicit remote ref does not silently open a colliding local branch at a different commit',
+  );
+  // Even when that colliding local branch is checked out in a worktree -> must STILL fail with BRANCH_CONFLICT (not reuse!)
+  const collideWtPath = path.join(ws, 'target-app-collide');
+  git(targetRepo, 'worktree', 'add', collideWtPath, 'feat/upstream-only');
+  await assert.rejects(
+    wt.openBranchWorkspace({ cwd: targetRepo, branch: 'feat/upstream-only', ref: 'refs/remotes/upstream/feat/upstream-only', copySettings: false }),
+    { code: 'BRANCH_CONFLICT' },
+    'explicit remote ref does not silently reuse a checked-out local branch at a different commit',
+  );
+  git(targetRepo, 'worktree', 'remove', '--force', collideWtPath);
+  git(targetRepo, 'branch', '-D', 'feat/upstream-only');
+  // Once local conflict is gone, opening the explicit upstream ref works and tracks upstream
+  const openedUp = await wt.openBranchWorkspace({ cwd: targetRepo, branch: 'feat/upstream-only', ref: 'refs/remotes/upstream/feat/upstream-only', copySettings: false });
+  assert.equal(openedUp.reused, false);
+  assert.equal(git(openedUp.rawPath, 'config', '--get', 'branch.feat/upstream-only.remote'), 'upstream');
+  assert.equal(fs.readFileSync(path.join(openedUp.rawPath, 'upstream.txt'), 'utf8'), 'from upstream\n');
+
+  // (c) Trailing-space worktree directory name (POSIX) is preserved by listGitWorktrees / verifyExistingWorkspace
+  if (process.platform !== 'win32') {
+    const trailingSpacePath = path.join(ws, 'worktree QA ');
+    git(targetRepo, 'worktree', 'add', '-b', 'feat/trailing-space', trailingSpacePath, 'main');
+    const spTargets = await wt.listWorkspaceTargets(targetRepo);
+    const spWt = spTargets.worktrees.find((w) => w.branch === 'feat/trailing-space');
+    assert.ok(spWt && spWt.rawPath.endsWith('worktree QA '), 'preserves trailing space in worktree path');
+    assert.equal(spTargets.branches.some((b) => b.name === 'feat/trailing-space'), false, 'trailing-space worktree branch is excluded from unchecked-out branches');
+    const spVerified = await wt.verifyExistingWorkspace({ cwd: targetRepo, path: spWt.rawPath, branch: 'feat/trailing-space', detached: false });
+    assert.equal(spVerified.rawPath, spWt.rawPath, 'verifyExistingWorkspace succeeds for trailing-space worktree path');
+    git(targetRepo, 'worktree', 'remove', '--force', trailingSpacePath);
+  }
+
+  const branchTip = git(targetRepo, 'rev-parse', 'HEAD');
+  const branchRefs = Array.from({ length: 205 }, (_, i) => `create refs/heads/search-fixture-${i} ${branchTip}\n`);
+  execFileSync('git', ['update-ref', '--stdin'], { cwd: targetRepo, input: branchRefs.join(''), env: GIT_ENV });
+  const largeTargets = await wt.listWorkspaceTargets(targetRepo);
+  assert.equal(largeTargets.branches.filter((b) => b.name.startsWith('search-fixture-')).length, 205, 'supplies all branch refs to the branch search');
+
+  console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal, removed-area guard & existing worktree/branch targeting');
 } finally {
   for (const target of owned.reverse()) rmInTestHome(target, import.meta.url);
 }

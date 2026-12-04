@@ -43,7 +43,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS worktrees (
   auto_named INTEGER NOT NULL DEFAULT 0, -- started on a temporary branch (or auto-prefix slug) the AI is asked to rename
   copied_paths TEXT,       -- JSON list of copied settings roots; NULL for older work areas
   placeholder TEXT,        -- that temporary branch, kept after the AI made its own one with checkout -b (removed on cleanup)
-  prefix_mode TEXT         -- 'auto' | 'fixed' | 'none' (NULL for legacy rows)
+  prefix_mode TEXT,        -- 'auto' | 'fixed' | 'none' (NULL for legacy rows)
+  external_branch INTEGER NOT NULL DEFAULT 0 -- 1 when opened from an existing local/remote branch (never auto-deleted on cleanup)
 )`);
 {
   const cols = new Set(db.prepare('PRAGMA table_info(worktrees)').all().map((c) => c.name));
@@ -51,6 +52,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS worktrees (
   if (!cols.has('copied_paths')) db.exec('ALTER TABLE worktrees ADD COLUMN copied_paths TEXT');
   if (!cols.has('placeholder')) db.exec('ALTER TABLE worktrees ADD COLUMN placeholder TEXT');
   if (!cols.has('prefix_mode')) db.exec('ALTER TABLE worktrees ADD COLUMN prefix_mode TEXT');
+  if (!cols.has('external_branch')) db.exec('ALTER TABLE worktrees ADD COLUMN external_branch INTEGER NOT NULL DEFAULT 0');
 }
 
 let cache = null;
@@ -402,10 +404,12 @@ export function workspaceView(cwd) {
   if (!w) {
     const inf = inferWorktree(cwd);
     if (!inf) return null;
+    const head = inf.gone ? null : headState(inf.path);
     return {
       name: inf.name,
-      branch: inf.branch,
-      current: inf.current,
+      branch: head?.branch || inf.branch,
+      current: head?.branch || null,
+      detached: Boolean(head?.detached),
       moved: false,
       autoNamed: false,
       path: shortHome(inf.path),
@@ -432,8 +436,10 @@ export function workspaceView(cwd) {
     name: w.name || w.branch,
     branch: w.branch,
     current,
+    detached: Boolean(hs?.detached),
     moved: Boolean(current && current !== w.branch),
     autoNamed: Boolean(w.auto_named),
+    externalBranch: Boolean(w.external_branch),
     path: shortHome(w.path),
     repo: w.repo,
     base: w.base || null,
@@ -536,11 +542,52 @@ const fail = (msg, code) => Object.assign(new Error(msg), { code });
 /** The git checkout containing `cwd` and the project it is grouped under. */
 async function repoOf(cwd) {
   let top;
-  try { top = (await git(cwd, ['rev-parse', '--show-toplevel'], { timeout: 5000 })).trim(); } catch { return null; }
+  try { top = (await git(cwd, ['rev-parse', '--show-toplevel'], { timeout: 5000 })).replace(/[\r\n]+$/, ''); } catch { return null; }
   if (!top) return null;
   top = realDir(path.resolve(top));
   const workspace = workspaceFor(top);
-  return { top, project: workspace ? workspace.repo : top, workspace };
+  const inf = workspace ? null : inferWorktree(top);
+  return { top, project: workspace ? workspace.repo : (inf ? inf.repo : top), workspace };
+}
+
+/** Active Git worktrees for this repository (main checkout + linked worktrees that still exist on disk). */
+async function listGitWorktrees(top) {
+  let out = '';
+  try { out = await git(top, ['worktree', 'list', '--porcelain'], { timeout: 5000 }); }
+  catch { return []; }
+  const list = [];
+  for (const block of out.split(/\r?\n\r?\n/)) {
+    if (!block.trim()) continue;
+    let wtPath = null, head = null, branch = null, detached = false, bare = false, prunable = false;
+    for (const rawLine of block.split('\n')) {
+      const line = rawLine.replace(/\r$/, '');
+      if (line.startsWith('worktree ')) wtPath = line.slice('worktree '.length);
+      else if (line.startsWith('HEAD ')) head = line.slice('HEAD '.length).trim();
+      else if (line.startsWith('branch refs/heads/')) branch = line.slice('branch refs/heads/'.length).trim();
+      else if (line === 'detached') detached = true;
+      else if (line === 'bare') bare = true;
+      else if (line === 'prunable' || line.startsWith('prunable ')) prunable = true;
+    }
+    if (!wtPath || bare || prunable || !fs.existsSync(wtPath)) continue;
+    list.push({ path: realDir(wtPath), head, branch, detached });
+  }
+  return list;
+}
+
+/** Assign each live session to the deepest (most specific) active worktree path containing it. */
+function busyByWorktree(worktrees, liveSessions) {
+  const byPath = new Map(worktrees.map((wt) => [wt.path, []]));
+  if (!liveSessions?.length || !worktrees.length) return byPath;
+  const ordered = [...worktrees].sort((a, b) => b.path.length - a.path.length);
+  for (const s of liveSessions) {
+    if (!s.live || !s.cwd) continue;
+    const sc = realDir(s.cwd);
+    const owner = ordered.find((wt) => isInside(sc, wt.path));
+    if (!owner) continue;
+    const arr = byPath.get(owner.path);
+    if (arr.length < 5) arr.push({ tool: s.tool, id: s.id, title: s.title || '', running: Boolean(s.running) });
+  }
+  return byPath;
 }
 
 /** Why a new work area can't be made for this project (null when it can). */
@@ -573,10 +620,13 @@ function subdirOf(top, cwd) {
   const rel = path.relative(top, realDir(path.resolve(cwd)));
   return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : '';
 }
-/** Does `rel` exist (tracked) in commit `sha`? */
-async function hasPath(top, sha, rel) {
+/** Does `rel` exist (tracked) in commit `sha`? Optionally require a Git object type. */
+async function hasPath(top, sha, rel, type = '') {
   if (!sha) return false;
-  try { await git(top, ['cat-file', '-e', `${sha}:${rel}`], { timeout: 5000 }); return true; } catch { return false; }
+  try {
+    const out = await git(top, ['cat-file', type ? '-t' : '-e', `${sha}:${rel}`], { timeout: 5000 });
+    return !type || out.trim() === type;
+  } catch { return false; }
 }
 
 async function currentBranch(top) {
@@ -678,6 +728,17 @@ function refCollides(taken, branch) {
   if (taken.has(branch)) return true;
   for (const r of taken) if (r.startsWith(`${branch}/`) || branch.startsWith(`${r}/`)) return true;
   return false;
+}
+
+/** Pick the first free folder under `container` for `slug` without colliding with disk or past DB rows. */
+function pickFolder(container, slug) {
+  for (let m = 1; m <= 99; m++) {
+    const folder = m === 1 ? slug : `${slug}-${m}`;
+    const dir = path.join(container, folder);
+    if (fs.existsSync(dir) || rows().some((w) => sameDir(w.path, dir))) continue;
+    return { slug: folder, dir };
+  }
+  throw fail(tr('비슷한 이름의 작업 공간이 너무 많아요. 다른 이름을 써주세요'), 'NAME_TAKEN');
 }
 
 /**
@@ -822,10 +883,11 @@ export async function inspectFolder(cwd, { liveSessions = [], includeDirty = fal
   const why = ineligible(info.project);
   if (why) return { git: true, eligible: false, reason: why };
   const settingsSrc = info.workspace && fs.existsSync(info.project) ? info.project : info.top;
-  const [cur, d, settings, statusOut] = await Promise.all([
+  const [cur, d, settings, wtList, statusOut] = await Promise.all([
     currentBranch(info.top),
     defaultBase(info.top),
     ignoredSettings(settingsSrc),
+    listGitWorktrees(info.top),
     includeDirty
       ? git(info.top, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 5000 }).catch(() => '')
       : Promise.resolve(null),
@@ -835,10 +897,12 @@ export async function inspectFolder(cwd, { liveSessions = [], includeDirty = fal
   const [headSha, baseSha] = await Promise.all([commitOf(info.top, 'HEAD'), commitOf(info.top, defaultRef(d))]);
   const sub = subdirOf(info.top, cwd);
   const [subInBase, subInCurrent] = sub ? await Promise.all([hasPath(info.top, baseSha, sub), hasPath(info.top, headSha, sub)]) : [true, true];
-  const busy = liveSessions
+  const busyMap = wtList.length ? busyByWorktree(wtList, liveSessions) : null;
+  const busy = busyMap?.get(info.top) ?? liveSessions
     .filter((s) => s.live && s.cwd && isInside(realDir(s.cwd), info.top))
     .slice(0, 5)
     .map((s) => ({ tool: s.tool, id: s.id, title: s.title || '', running: Boolean(s.running) }));
+  const workAreasCount = wtList.filter((wt) => !sameDir(wt.path, info.project)).length;
   return {
     git: true,
     eligible: true,
@@ -847,12 +911,351 @@ export async function inspectFolder(cwd, { liveSessions = [], includeDirty = fal
     base: { label: baseLabel(d) || cur.branch, remote: Boolean(d?.remote) },
     // the picked sub-folder (monorepo package): does it exist at each start point? (it must, or creation stops)
     subdir: sub ? { path: sub, inBase: subInBase, inCurrent: subInCurrent } : null,
-    workspace: info.workspace ? workspaceView(info.top) : null,
+    workspace: workspaceView(info.top),
+    workAreasCount,
     settings: settings.files,
     include: settings.include,
     ...(includeDirty ? { dirty } : {}),
     busy,
   };
+}
+
+/**
+ * List existing targets for a git project so a new session can join an active worktree (without creating a new
+ * folder) or open an existing unchecked-out local/remote branch as a worktree.
+ * Fast local reads by default; set `fetch: true` to refresh remote refs on user request.
+ */
+export async function listWorkspaceTargets(cwd, { liveSessions = [], fetch = false } = {}) {
+  const info = await repoOf(cwd);
+  if (!info) return { git: false, worktrees: [], branches: [] };
+  const why = ineligible(info.project);
+  if (why) return { git: true, eligible: false, reason: why, worktrees: [], branches: [] };
+  let fetched = false;
+  let fetchWarning = null;
+  const remotesOut = await git(info.top, ['remote'], { timeout: 5000 }).catch(() => '');
+  const remotes = remotesOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (fetch && remotes.length) {
+    const failedRemotes = [];
+    const results = await Promise.allSettled(
+      remotes.map((r) => git(info.top, ['fetch', '--quiet', '--prune', '--no-tags', r], { timeout: 15000 })),
+    );
+    results.forEach((res, idx) => {
+      if (res.status === 'fulfilled') fetched = true;
+      else failedRemotes.push(remotes[idx]);
+    });
+    if (failedRemotes.length === remotes.length) {
+      fetchWarning = tr('원격 브랜치 목록을 새로고침하지 못해 마지막으로 받아 둔 목록을 보여드려요');
+    } else if (failedRemotes.length) {
+      fetchWarning = tr('일부 원격({remotes})을 새로고침하지 못했어요', { remotes: failedRemotes.join(', ') });
+    }
+  }
+  const [wtList, d, refsOut] = await Promise.all([
+    listGitWorktrees(info.top),
+    defaultBase(info.top),
+    git(info.top, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(committerdate:unix)%00%(subject)', 'refs/heads/', 'refs/remotes/'], { timeout: 8000 }).catch(() => ''),
+  ]);
+  const busyMap = busyByWorktree(wtList, liveSessions);
+  const prCache = mergedPrCache.get(realDir(info.project))?.map || null;
+  const checkedOut = new Set();
+  const worktrees = wtList.map((wt) => {
+    const isMain = sameDir(wt.path, info.project);
+    const dbRow = isMain ? null : workspaceFor(wt.path);
+    const view = isMain ? null : workspaceView(wt.path);
+    const br = wt.branch || view?.current || view?.branch || (wt.head ? wt.head.slice(0, 7) : null);
+    if (wt.branch && !wt.detached) checkedOut.add(wt.branch);
+    const pr = (!isMain && br && prCache) ? prCache.get(br) : null;
+    const headSha = (!isMain && wt.head) ? wt.head.toLowerCase() : null;
+    const merged = Boolean(pr && headSha && pr.headRefOid && headSha === pr.headRefOid.toLowerCase());
+    return {
+      path: shortHome(wt.path),
+      rawPath: wt.path,
+      branch: br,
+      name: isMain ? path.basename(info.project) : (dbRow?.name || br || path.basename(wt.path)),
+      isMain,
+      current: sameDir(wt.path, info.top),
+      detached: Boolean(wt.detached),
+      managed: Boolean(dbRow),
+      externalBranch: Boolean(dbRow?.external_branch),
+      created: dbRow?.created || 0,
+      merged,
+      prNumber: pr?.number || null,
+      prUrl: pr?.url || null,
+      busy: busyMap.get(wt.path) || [],
+    };
+  });
+  // Main checkout first, then linked worktrees newest-created first.
+  worktrees.sort((a, b) => (a.isMain === b.isMain ? (b.created - a.created) : (a.isMain ? -1 : 1)));
+
+  const localMap = new Map();
+  const remoteMap = new Map();
+  const remoteNames = new Set();
+  for (const line of refsOut.split(/\r?\n/)) {
+    if (!line) continue;
+    const [ref, tsRaw, ...subjParts] = line.split('\0');
+    if (!ref) continue;
+    const updated = (Number.parseInt(tsRaw, 10) || 0) * 1000;
+    const subject = subjParts.join('\0').trim().slice(0, 120);
+    if (ref.startsWith('refs/heads/')) {
+      const name = ref.slice('refs/heads/'.length);
+      if (!name || checkedOut.has(name)) continue;
+      localMap.set(name, { name, ref, kind: 'local', remote: null, hasRemote: false, updated, subject });
+    } else if (ref.startsWith('refs/remotes/')) {
+      const tail = ref.slice('refs/remotes/'.length);
+      const remote = remotes.find((r) => tail.startsWith(`${r}/`));
+      if (!remote) continue;
+      const name = tail.slice(remote.length + 1);
+      if (!name || name === 'HEAD') continue;
+      remoteNames.add(name);
+      if (checkedOut.has(name)) continue;
+      const prev = remoteMap.get(name);
+      if (!prev || (remote === 'origin' && prev.remote !== 'origin')) {
+        remoteMap.set(name, { name, ref, kind: 'remote', remote, hasRemote: true, updated, subject });
+      }
+    }
+  }
+  const branches = [];
+  for (const [name, item] of localMap) {
+    if (remoteNames.has(name)) item.hasRemote = true;
+    branches.push(item);
+  }
+  for (const [name, item] of remoteMap) {
+    if (!localMap.has(name)) branches.push(item);
+  }
+  branches.sort((a, b) => b.updated - a.updated);
+  return {
+    git: true,
+    eligible: true,
+    project: shortHome(info.project),
+    currentPath: shortHome(info.top),
+    defaultBranch: d?.branch || null,
+    worktrees,
+    branches,
+    hasRemotes: remotes.length > 0,
+    fetched,
+    fetchWarning,
+  };
+}
+
+/**
+ * Verify that a previously selected open worktree still exists in this repository and still sits on the
+ * expected branch/HEAD before starting a run there. Throws `WORKSPACE_CHANGED` if it was deleted or switched.
+ */
+export async function verifyExistingWorkspace({ cwd, path: targetPath = '', branch = '', detached = false } = {}) {
+  const info = await repoOf(cwd);
+  if (!info) throw fail(tr('Git 저장소가 아니라서 작업 공간을 확인할 수 없어요'), 'NOT_GIT');
+  const why = ineligible(info.project);
+  if (why) throw fail(why, 'NOT_ELIGIBLE');
+  if (!targetPath) throw fail(tr('선택한 작업 공간이 사라졌어요. 목록을 새로고침해 다시 골라주세요'), 'WORKSPACE_CHANGED');
+  const resolved = realDir(path.resolve(String(targetPath)));
+  const wtList = await listGitWorktrees(info.top);
+  const wt = wtList.find((w) => sameDir(w.path, resolved));
+  if (!wt) {
+    throw fail(tr('선택한 작업 공간이 사라졌어요. 목록을 새로고침해 다시 골라주세요'), 'WORKSPACE_CHANGED');
+  }
+  assertWorkspaceUsable(wt.path);
+  const expectedBranch = String(branch || '').trim();
+  const expectedDetached = Boolean(detached);
+  const actualBranch = wt.branch || (wt.head ? wt.head.slice(0, 7) : 'HEAD');
+  if (expectedDetached !== Boolean(wt.detached)) {
+    throw fail(tr('선택한 작업 공간의 브랜치가 {branch}로 바뀌었어요. 목록을 새로고침해 다시 골라주세요', { branch: actualBranch }), 'WORKSPACE_CHANGED');
+  }
+  if (expectedBranch) {
+    const match = wt.detached
+      ? Boolean(wt.head && wt.head.toLowerCase().startsWith(expectedBranch.toLowerCase())) || actualBranch === expectedBranch
+      : wt.branch === expectedBranch;
+    if (!match) {
+      throw fail(tr('선택한 작업 공간의 브랜치가 {branch}로 바뀌었어요. 목록을 새로고침해 다시 골라주세요', { branch: actualBranch }), 'WORKSPACE_CHANGED');
+    }
+  }
+  const isMain = sameDir(wt.path, info.project);
+  const view = isMain ? null : workspaceView(wt.path);
+  return {
+    ...(view || {
+      name: path.basename(info.project),
+      branch: actualBranch,
+      current: actualBranch,
+      moved: false,
+      autoNamed: false,
+      externalBranch: false,
+      path: shortHome(wt.path),
+      repo: info.project,
+      base: null,
+      gone: false,
+    }),
+    cwd: wt.path,
+    rawPath: wt.path,
+    reused: true,
+    isMain,
+    copied: [],
+    skipped: [],
+    warnings: [],
+  };
+}
+
+/**
+ * Open an existing local or remote branch as a work area:
+ * - When an explicit remote ref (`refs/remotes/<remote>/<branch>`) is selected, verifies that a local branch
+ *   with the same name does not point to a different commit (`BRANCH_CONFLICT`), rather than silently opening
+ *   the local commit.
+ * - If the matching branch/commit is already checked out in an active worktree (or the main folder), reuses that
+ *   checkout directly (Git forbids checking out the same branch in two worktrees).
+ * - Otherwise, creates a linked worktree for the existing branch and marks `external_branch = 1` so cleanup never
+ *   deletes the pre-existing branch.
+ */
+export async function openBranchWorkspace({ cwd, branch = '', ref = '', copySettings: copy = true } = {}) {
+  const info = await repoOf(cwd);
+  if (!info) throw fail(tr('Git 저장소가 아니라서 작업 공간을 열 수 없어요'), 'NOT_GIT');
+  const { top, project } = info;
+  const why = ineligible(project);
+  if (why) throw fail(why, 'NOT_ELIGIBLE');
+  const br = String(branch || '').trim();
+  if (!br || br.startsWith('-')) throw fail(tr('올바른 브랜치 이름이 아니에요'), 'INVALID_BRANCH');
+  try { await git(top, ['check-ref-format', '--branch', br], { timeout: 5000 }); }
+  catch { throw fail(tr('올바른 브랜치 이름이 아니에요'), 'INVALID_BRANCH'); }
+  const cleanRef = String(ref || '').trim();
+  const explicitRemote = cleanRef.startsWith('refs/remotes/');
+  const explicitLocal = cleanRef.startsWith('refs/heads/');
+  if (cleanRef) {
+    if (cleanRef.startsWith('-') || (!explicitLocal && !explicitRemote)) {
+      throw fail(tr('올바른 브랜치 참조가 아니에요'), 'INVALID_BRANCH');
+    }
+    if (explicitLocal && cleanRef !== `refs/heads/${br}`) {
+      throw fail(tr('올바른 브랜치 참조가 아니에요'), 'INVALID_BRANCH');
+    }
+    try { await git(top, ['check-ref-format', cleanRef], { timeout: 5000 }); }
+    catch { throw fail(tr('올바른 브랜치 참조가 아니에요'), 'INVALID_BRANCH'); }
+  }
+  return serialize(project, async () => {
+    const warnings = [];
+    const sub = subdirOf(top, cwd);
+    const missingSubdir = () => fail(tr('고른 폴더({dir})가 {base}에는 없어요. 프로젝트 최상위 폴더를 골라주세요', { dir: sub, base: br }), 'SUBDIR_MISSING');
+    const runFolder = (root) => {
+      if (!sub) return root;
+      const dir = path.join(root, sub);
+      if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() || !isInside(realDir(dir), root)) throw missingSubdir();
+      return dir;
+    };
+    const wtList = await listGitWorktrees(top);
+    const existingWt = wtList.find((wt) => !wt.detached && wt.branch === br);
+    const reuseCheckout = (wt) => {
+      const runCwd = runFolder(wt.path);
+      const isMain = sameDir(wt.path, project);
+      const view = isMain ? null : workspaceView(wt.path);
+      return {
+        ...(view || { name: br, branch: br, current: br, moved: false, autoNamed: false, externalBranch: true, path: shortHome(wt.path), repo: project, base: null, gone: false }),
+        cwd: runCwd,
+        rawPath: wt.path,
+        reused: true,
+        isMain,
+        copied: [],
+        skipped: [],
+        warnings,
+      };
+    };
+
+    let isRemoteOnly = false;
+    let targetRef = `refs/heads/${br}`;
+    let sha = '';
+
+    if (explicitRemote) {
+      const remotesOut = await git(top, ['remote'], { timeout: 5000 }).catch(() => '');
+      const remotes = remotesOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      if (!remotes.some((r) => cleanRef === `refs/remotes/${r}/${br}`)) {
+        throw fail(tr('올바른 브랜치 참조가 아니에요'), 'INVALID_BRANCH');
+      }
+      const remoteSha = await commitOf(top, cleanRef);
+      if (!remoteSha) throw fail(tr('브랜치({branch})를 찾을 수 없어요', { branch: br }), 'BRANCH_NOT_FOUND');
+      const localSha = await commitOf(top, `refs/heads/${br}`);
+      if (localSha) {
+        if (localSha.toLowerCase() !== remoteSha.toLowerCase()) {
+          throw fail(tr('같은 이름의 로컬 브랜치({branch})가 다른 커밋에 이미 있어요. 목록을 새로고침해 다시 골라주세요', { branch: br }), 'BRANCH_CONFLICT');
+        }
+        if (existingWt) {
+          if (!existingWt.head || existingWt.head.toLowerCase() !== remoteSha.toLowerCase()) {
+            throw fail(tr('같은 이름의 로컬 브랜치({branch})가 다른 커밋에 이미 있어요. 목록을 새로고침해 다시 골라주세요', { branch: br }), 'BRANCH_CONFLICT');
+          }
+          return reuseCheckout(existingWt);
+        }
+        if (branchInProgress(project, br)) {
+          throw fail(tr('브랜치({branch})가 다른 작업 공간에서 rebase/bisect 중이에요', { branch: br }), 'BRANCH_IN_USE');
+        }
+        isRemoteOnly = false;
+        targetRef = `refs/heads/${br}`;
+        sha = localSha;
+      } else {
+        if (existingWt) {
+          if (!existingWt.head || existingWt.head.toLowerCase() !== remoteSha.toLowerCase()) {
+            throw fail(tr('같은 이름의 로컬 브랜치({branch})가 다른 커밋에 이미 있어요. 목록을 새로고침해 다시 골라주세요', { branch: br }), 'BRANCH_CONFLICT');
+          }
+          return reuseCheckout(existingWt);
+        }
+        if (branchInProgress(project, br)) {
+          throw fail(tr('브랜치({branch})가 다른 작업 공간에서 rebase/bisect 중이에요', { branch: br }), 'BRANCH_IN_USE');
+        }
+        isRemoteOnly = true;
+        targetRef = cleanRef;
+        sha = remoteSha;
+      }
+    } else {
+      // Local branch or bare branch name: reuse active checkout if already checked out.
+      if (existingWt) return reuseCheckout(existingWt);
+      if (branchInProgress(project, br)) {
+        throw fail(tr('브랜치({branch})가 다른 작업 공간에서 rebase/bisect 중이에요', { branch: br }), 'BRANCH_IN_USE');
+      }
+      const localSha = await commitOf(top, `refs/heads/${br}`);
+      if (localSha) {
+        sha = localSha;
+      } else if (explicitLocal) {
+        throw fail(tr('브랜치({branch})를 찾을 수 없어요', { branch: br }), 'BRANCH_NOT_FOUND');
+      } else {
+        const candidateRef = `refs/remotes/origin/${br}`;
+        sha = await commitOf(top, candidateRef);
+        if (!sha) throw fail(tr('브랜치({branch})를 찾을 수 없어요', { branch: br }), 'BRANCH_NOT_FOUND');
+        isRemoteOnly = true;
+        targetRef = candidateRef;
+      }
+    }
+    if (sub && !(await hasPath(top, sha, sub, 'tree'))) {
+      throw missingSubdir();
+    }
+
+    const container = path.join(path.dirname(project), `${path.basename(project)}-worktrees`);
+    const rawLeaf = br.includes('/') ? br.slice(br.lastIndexOf('/') + 1) : br;
+    const slug = notReserved(slugify(rawLeaf) || slugify(br) || 'branch');
+    const pick = pickFolder(container, slug);
+    await fsp.mkdir(container, { recursive: true });
+    const d = await defaultBase(top);
+    const defaultSha = d ? await commitOf(top, defaultRef(d)) : '';
+    try {
+      if (!isRemoteOnly) {
+        await git(top, ['worktree', 'add', pick.dir, br], { timeout: 180000 });
+      } else if (isDefaultBranchName(br, baseLabel(d))) {
+        await git(top, ['worktree', 'add', '--no-track', '-b', br, pick.dir, targetRef], { timeout: 180000 });
+      } else {
+        await git(top, ['worktree', 'add', '--track', '-b', br, pick.dir, targetRef], { timeout: 180000 });
+      }
+    } catch (e) {
+      throw fail(tr('작업 공간을 열지 못했어요: {msg}', { msg: gitErr(e) }), 'CREATE_FAILED');
+    }
+    const real = realDir(pick.dir);
+    db.prepare('INSERT OR REPLACE INTO worktrees (path, repo, branch, name, base, base_sha, created, auto_named, prefix_mode, external_branch) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, 1)')
+      .run(real, project, br, null, baseLabel(d) || null, defaultSha || sha, Date.now());
+    cache = null;
+
+    const settingsSrc = fs.existsSync(project) ? project : top;
+    const settings = await ignoredSettings(settingsSrc).catch(() => ({ files: [] }));
+    let copied = [];
+    if (copy && settings.files.length) {
+      const r = await copySettings(settingsSrc, real, settings.files);
+      copied = r.copied;
+      warnings.push(...r.warnings);
+    }
+    db.prepare('UPDATE worktrees SET copied_paths = ? WHERE path = ?').run(JSON.stringify(copied), real);
+    cache = null;
+    const skipped = settings.files.filter((f) => !copied.includes(f));
+    const runCwd = runFolder(real);
+    return { ...workspaceView(real), cwd: runCwd, rawPath: real, reused: false, externalBranch: true, copied, skipped, warnings };
+  });
 }
 
 /**
@@ -1158,6 +1561,7 @@ function computeConfirmToken(s) {
     moved: Boolean(s.moved),
     detached: Boolean(s.detached),
     ambiguousOwner: Boolean(s.ambiguousOwner),
+    externalBranch: Boolean(s.externalBranch),
     dirty: s.dirty,
     dirtyDigest: s.dirtyDigest || null,
     unmergedCommits: s.unmergedCommits,
@@ -1257,6 +1661,7 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
   const branch = hs?.branch || w.branch;
   const moved = Boolean(branch && branch !== w.branch);
   const ambiguousOwner = Boolean(w.placeholder);
+  const externalBranch = Boolean(w.external_branch);
   const running = collectRunningIn(w.path, liveSessions, activeRuns);
   const servers = runningServers
     .filter((s) => s.running && s.rawCwd && isInside(realDir(s.rawCwd), w.path))
@@ -1264,7 +1669,7 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
   if (gone) {
     const out = {
       path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, ownedBranch: w.branch,
-      moved: false, detached: false, ambiguousOwner: false, placeholder: null, gone: true,
+      moved: false, detached: false, ambiguousOwner: false, externalBranch, placeholder: null, gone: true,
       dirty: 0, unmergedCommits: 0, pushed: null, commitsAfterMerge: 0,
       gitCheckFailed: false, pr: null, prMergedCurrent: false, uniqueEnvFiles: [], envScanIncomplete: false,
       canDeleteBranch: false, branchDeleteSafe: false, runningSessions: running, runningServers: servers, safe: true,
@@ -1306,10 +1711,10 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
   const commitsKept = !gitCheckFailed && (prMergedCurrent || unmergedCommits === 0 || pushed === true);
   const safe = commitsKept && running.length === 0 && !moved && dirty === 0 && envRes.files.length === 0 && !envRes.incomplete;
   const detached = Boolean(hs?.detached);
-  const canDeleteBranch = Boolean(!gitCheckFailed && !moved && !detached && !ambiguousOwner && branch && !isDefaultBranchName(branch, w.base));
+  const canDeleteBranch = Boolean(!gitCheckFailed && !moved && !detached && !ambiguousOwner && !externalBranch && branch && !isDefaultBranchName(branch, w.base));
   const result = {
     path: shortHome(w.path), rawPath: w.path, name: w.name || branch, branch, ownedBranch: w.branch,
-    moved, detached, ambiguousOwner, placeholder: w.placeholder || null, gone: false,
+    moved, detached, ambiguousOwner, externalBranch, placeholder: w.placeholder || null, gone: false,
     headSha, dirty, dirtyDigest, unmergedCommits, pushed, commitsAfterMerge,
     gitCheckFailed, pr, prMergedCurrent, uniqueEnvFiles: envRes.files, envScanIncomplete: envRes.incomplete,
     canDeleteBranch, branchDeleteSafe: canDeleteBranch && commitsKept,
@@ -1482,15 +1887,19 @@ export async function removeWorkspace(areaPath, {
  * Told to the AI on the first turn of a new session in a work area (appended after the user's message, like the
  * shared-memory block, and hidden from the chat by cleanPrompt()).
  */
-export function workspaceNote(cwd, { copied = [], skipped = [] } = {}) {
+export function workspaceNote(cwd, { copied = [], skipped = [], existing = false, readOnly = false } = {}) {
   const w = workspaceFor(cwd);
   if (!w) return '';
+  const view = workspaceView(w.path); // adopts an AI rename before we render the note
+  const curBranch = (!view?.gone && view?.current) || w.branch;
   const code = (s) => `\`${s}\``;
-  const lines = [
-    '<baton-workspace>',
-    `You are in a separate work area Baton made for this task: folder ${code(w.path)}, branch ${code(w.branch)}${w.base ? ` (started from ${w.base})` : ''}. Other AI sessions may be changing this project in other folders at the same time, so keep your work here:`,
-  ];
-  if (w.auto_named) {
+  const header = existing
+    ? `You are joining an existing separate work area: folder ${code(w.path)}, branch ${code(curBranch)}. Other AI sessions may also be using this work area or other folders of this project, so keep your work here:`
+    : w.external_branch
+      ? `You are in a separate work area Baton opened for existing branch ${code(curBranch)}: folder ${code(w.path)}. Other AI sessions may be changing this project in other folders at the same time, so keep your work here:`
+      : `You are in a separate work area Baton made for this task: folder ${code(w.path)}, branch ${code(w.branch)}${w.base ? ` (started from ${w.base})` : ''}. Other AI sessions may be changing this project in other folders at the same time, so keep your work here:`;
+  const lines = ['<baton-workspace>', header];
+  if (w.auto_named && !existing && !readOnly) {
     const prefixList = CONVENTIONAL_PREFIXES.map((p) => code(`${p}/`)).join(', ');
     const mode = w.prefix_mode || 'auto';
     const isTaskTemp = /^(?:[^/]+\/)?task-\d{4}(?:-\d+)?$/.test(w.branch);
@@ -1509,11 +1918,24 @@ export function workspaceNote(cwd, { copied = [], skipped = [] } = {}) {
       renameLine,
       `- Do not check out or switch to another branch, never push to the default branch, and do not edit files in the original project folder ${code(w.repo)}.`,
     );
+  } else if (existing || w.external_branch) {
+    lines.push(
+      `- Stay on ${code(curBranch)}: do not check out, switch, or rename the branch, and do not edit files in the original project folder ${code(w.repo)}.`,
+    );
+    if (!readOnly) {
+      if (isDefaultBranchName(curBranch, w.base)) {
+        lines.push(`- Never push directly to the default branch (${code(curBranch)}) without explicit user confirmation.`);
+      } else {
+        lines.push(`- Push only this branch (${code(curBranch)}). Never push to the default branch.`);
+      }
+    }
   } else {
     lines.push(
-      `- Stay on ${code(w.branch)}: do not check out or switch to another branch, and do not edit files in the original project folder ${code(w.repo)}.`,
-      `- Push only this branch. The first push: ${code(`git push -u origin ${w.branch}`)}. Never push to the default branch.`,
+      `- Stay on ${code(curBranch)}: do not check out or switch to another branch, and do not edit files in the original project folder ${code(w.repo)}.`,
     );
+    if (!readOnly) {
+      lines.push(`- Push only this branch. The first push: ${code(`git push -u origin ${curBranch}`)}. Never push to the default branch.`);
+    }
   }
   lines.push(
     '- Git-ignored files (.env, node_modules, build output) are not here unless listed as copied below. If dependencies are missing, ask the user before installing them.',
