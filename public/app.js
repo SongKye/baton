@@ -162,7 +162,14 @@ function fmtDur(ms) { const s = Math.floor(ms / 1000); return s < 60 ? t('{s}초
 const md = (text) => {
   try {
     const html = window.marked.parse(String(text || ''), { breaks: true, gfm: true });
-    return window.DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
+    const body = window.DOMPurify.sanitize(html, { RETURN_DOM: true });
+    for (const link of body.querySelectorAll('a[href]')) {
+      const href = link.getAttribute('href').trim();
+      if (!href || href.startsWith('#') || /^(mailto|tel|sms):/i.test(href)) continue;
+      link.setAttribute('target', '_blank');
+      link.setAttribute('rel', 'noopener noreferrer');
+    }
+    return body.innerHTML;
   } catch { return esc(text); }
 };
 
@@ -1248,7 +1255,7 @@ async function updateSheet({ check = false } = {}) {
       <div class="card md-card msg-ai update-notes">${d.notes ? md(d.notes) : `<p>${t('바뀐 점은 릴리스 페이지에서 볼 수 있어요')}</p>`}</div>${how}<div class="jobbox" hidden></div></div>`,
     footer: `<a class="btn ghost" href="${esc(d.url)}" target="_blank" rel="noopener">${t('릴리스 페이지')} ↗</a>${mode === 'update' ? `<button class="btn primary" data-up>${t('지금 업데이트')}</button>`
       : mode === 'restart' || mode === 'manual' ? `<button class="btn primary" data-restart>${t('다시 켜기')}</button>`
-      : d.zip ? `<a class="btn primary" href="${esc(d.zip)}">${t('zip 받기')}</a>` : ''}`,
+      : d.zip ? `<a class="btn primary" href="${esc(d.zip)}" target="_blank" rel="noopener">${t('zip 받기')}</a>` : ''}`,
     onMount: (el) => {
       $$('code.copy', el).forEach((c) => (c.onclick = () => { navigator.clipboard?.writeText(c.dataset.copy); toast(t('복사했어요')); }));
       const r = $('[data-restart]', el);
