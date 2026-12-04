@@ -7,7 +7,7 @@
 //   {t:'tool', name, summary}    tool call started
 //   {t:'tool_done', error}       tool call finished
 //   {t:'mcp', servers}           MCP servers the CLI loaded for this run ([{name, status}], Claude only)
-//   {t:'done', ok, error, result, cost, usage, durationMs}
+//   {t:'done', ok, error, result, cost, usage, durationMs, perm}
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -261,7 +261,10 @@ function claudeParser(run) {
         bus.emit('run_ask', run);
       } else if (r.subtype === 'can_use_tool') {
         // same as before the control protocol: anything that needs an approval prompt is declined
-        run.control({ behavior: 'deny', message: 'Baton cannot show approval prompts for this tool. Continue without it, or ask the user to change the permission mode.' }, e.request_id);
+        const message = run.perm === 'full'
+          ? 'Claude Code requested separate approval even though this turn already has full access. Baton cannot show this approval prompt. Continue with another permitted tool, or explain what is still blocked.'
+          : 'Baton cannot show approval prompts for this tool. Continue without it, or ask the user to change the permission mode.';
+        run.control({ behavior: 'deny', message }, e.request_id);
       } else run.control(null, e.request_id, 'unsupported control request');
     } else if (e.type === 'result') {
       if (e.session_id) run.setSession(e.session_id);
@@ -512,7 +515,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
     }
     const denied = [...new Set(res.denied || [])];
     run.denied = denied;
-    run.emit({ t: 'done', ok, error, denied, limited: run.limited, hasMcpAsk: Boolean(run.deferredAsk), result: res.result ? clip(res.result, 4000) : null, cost: res.cost ?? null, usage: res.usage ?? null, durationMs: run.endedAt - run.startedAt });
+    run.emit({ t: 'done', ok, error, denied, perm: validPerm, limited: run.limited, hasMcpAsk: Boolean(run.deferredAsk), result: res.result ? clip(res.result, 4000) : null, cost: res.cost ?? null, usage: res.usage ?? null, durationMs: run.endedAt - run.startedAt });
     if (run.askToken) runByAskToken.delete(run.askToken);
     if (run.askTokenFile) fs.unlink(run.askTokenFile, () => {});
     if (run.sessionId) activeByKey.delete(`${tool}:${run.sessionId}`);

@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Search a project's sessions and narrow them to one branch.** The project page's session list has a search box (title, chat text, branch) and a branch picker listing the original folder and every work-area branch with its session count, so a session from a past work area is easy to find again. The search and branch stay set when you come back from a chat.
 
 ### Fixed
+- **Permission alerts explain blocks in Full access.** When a CLI still blocks a tool in this mode, Baton shows which tool was blocked and explains that Full access was already active.
 - **Mobile rename dialog stays above the keyboard.** The name field and Save and Cancel buttons stay visible when iOS moves the viewport to open the keyboard.
 
 ## [0.16.0] - 2026-12-02
