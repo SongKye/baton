@@ -947,6 +947,119 @@ try {
   git(syncClone, 'reset', '--hard', 'HEAD~1');
   await wt.syncRepoFastForward(syncClone);
 
+  // 2b. listSwitchBranches & switchRepoBranch: the original folder only switches when nothing could be mid-work there
+  git(other, 'switch', '-q', '-c', 'feature-remote');
+  git(other, 'commit', '--allow-empty', '-qm', 'remote feature');
+  git(other, 'push', '-q', 'origin', 'feature-remote');
+  git(other, 'switch', '-q', 'main');
+  git(syncClone, 'fetch', '-q', 'origin');
+  git(syncClone, 'branch', 'local-only');
+  let sw = await wt.listSwitchBranches(syncClone);
+  assert.equal(sw.current, 'main');
+  assert.equal(sw.blocker, null, 'clean original folder can switch');
+  assert.equal(sw.branches[0].name, 'main', 'current branch first');
+  assert.equal(sw.branches[0].current, true);
+  assert.equal(sw.branches.find((b) => b.name === 'feature-remote')?.remote, true, 'remote-only branch listed');
+  assert.equal(sw.branches.find((b) => b.name === 'local-only')?.remote, false);
+  assert.equal(sw.branches.filter((b) => b.name === 'main').length, 1, 'origin/main is not listed twice');
+  // a running AI session in the original folder blocks the switch (and its re-check right before switching)
+  const liveHere = { liveSessions: [{ live: true, cwd: path.join(syncClone, 'sub'), tool: 'claude', id: 's2' }] };
+  assert.equal((await wt.listSwitchBranches(syncClone, liveHere)).blocker.code, 'RUNNING');
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'local-only', liveHere), { code: 'RUNNING' });
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'local-only', { activeRuns: [{ status: 'running', cwd: syncClone }] }), { code: 'RUNNING' });
+  // same running session present in liveSessions + activeRuns + routine step counts once (not 2x/3x)
+  const dupRun = {
+    liveSessions: [{ live: true, running: true, cwd: syncClone, tool: 'claude', id: 's-dup', key: 'claude:s-dup' }],
+    activeRuns: [
+      { status: 'running', cwd: syncClone, tool: 'claude', sessionId: 's-dup', id: 'run-1' },
+      { status: 'running', cwd: syncClone, id: 'routine:r1', sessionKey: 'claude:s-dup' },
+    ],
+  };
+  const dupBlocker = (await wt.listSwitchBranches(syncClone, dupRun)).blocker;
+  assert.equal(dupBlocker.code, 'RUNNING');
+  assert.ok(dupBlocker.message.includes('1'), `duplicate active run should count as 1, got: ${dupBlocker.message}`);
+  // getActivity callback is evaluated inside serialize right before switching
+  let actCalls = 0;
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'local-only', {
+    getActivity: async () => { actCalls++; return liveHere; },
+  }), { code: 'RUNNING' });
+  assert.equal(actCalls, 1, 'getActivity callback invoked inside switchRepoBranch');
+  // any change blocks it: an untracked file too, not only tracked edits
+  write(path.join(syncClone, 'scratch.txt'), 'wip\n');
+  sw = await wt.listSwitchBranches(syncClone);
+  assert.equal(sw.blocker.code, 'DIRTY');
+  assert.equal(sw.blocker.untracked, 1);
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'local-only'), { code: 'DIRTY' });
+  assert.equal(fs.readFileSync(path.join(syncClone, 'scratch.txt'), 'utf8'), 'wip\n', 'refused switch leaves files alone');
+  fs.unlinkSync(path.join(syncClone, 'scratch.txt'));
+  const readmeNow = fs.readFileSync(path.join(syncClone, 'README.md'), 'utf8');
+  write(path.join(syncClone, 'README.md'), `${readmeNow}edit\n`);
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'local-only'), { code: 'DIRTY' });
+  write(path.join(syncClone, 'README.md'), readmeNow);
+  // a merge/rebase in progress blocks it
+  const mergeHead = path.join(syncClone, '.git', 'MERGE_HEAD');
+  fs.writeFileSync(mergeHead, `${git(syncClone, 'rev-parse', 'HEAD')}\n`);
+  assert.equal((await wt.listSwitchBranches(syncClone)).blocker.code, 'GIT_BUSY');
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'local-only'), { code: 'GIT_BUSY' });
+  fs.unlinkSync(mergeHead);
+  // unknown / option-looking / HEAD names never reach git switch
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'no-such-branch'), { code: 'NO_BRANCH' });
+  await assert.rejects(wt.switchRepoBranch(syncClone, '--orphan'), { code: 'NO_BRANCH' });
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'HEAD'), { code: 'NO_BRANCH' });
+  // a branch checked out in another worktree can't be taken, and non-DB linked worktrees are also refused as WORKSPACE
+  const busyWt = path.join(ws, 'sync-clone-busy');
+  git(syncClone, 'worktree', 'add', '-q', '-b', 'busy-elsewhere', busyWt);
+  sw = await wt.listSwitchBranches(syncClone);
+  assert.ok(sw.branches.find((b) => b.name === 'busy-elsewhere')?.usedBy, 'branch used by another worktree is marked');
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'busy-elsewhere'), { code: 'IN_USE' });
+  await assert.rejects(wt.listSwitchBranches(busyWt), { code: 'WORKSPACE' });
+  await assert.rejects(wt.switchRepoBranch(busyWt, 'main'), { code: 'WORKSPACE' });
+  git(syncClone, 'worktree', 'remove', busyWt);
+  // a session inside an inferred nested worktree (e.g. .claude/worktrees/<slug>) does not block switching the original folder
+  const claudeWt = path.join(syncClone, '.claude', 'worktrees', 'nested-wt');
+  fs.mkdirSync(path.dirname(claudeWt), { recursive: true });
+  git(syncClone, 'worktree', 'add', '-q', '-b', 'nested-wt-br', claudeWt);
+  // ignore .claude/ so the original folder stays clean for this blocker check
+  const gitExclude = path.join(syncClone, '.git', 'info', 'exclude');
+  const prevExclude = fs.existsSync(gitExclude) ? fs.readFileSync(gitExclude, 'utf8') : '';
+  fs.writeFileSync(gitExclude, `${prevExclude}\n.claude/\n`);
+  assert.equal((await wt.listSwitchBranches(syncClone, { liveSessions: [{ live: true, cwd: claudeWt, tool: 'claude', id: 's-wt' }] })).blocker, null, 'inferred nested worktree session does not block original folder');
+  git(syncClone, 'worktree', 'remove', claudeWt);
+  fs.rmSync(path.join(syncClone, '.claude'), { recursive: true, force: true });
+  fs.writeFileSync(gitExclude, prevExclude);
+  // query filtering & explicit remote fetch
+  const filtered = await wt.listSwitchBranches(syncClone, { query: 'REMOTE' });
+  assert.deepEqual(filtered.branches.map((b) => b.name), ['feature-remote'], 'query filters case-insensitively');
+  assert.equal(filtered.hasRemote, true);
+  git(other, 'switch', '-q', '-c', 'feature-fetched');
+  git(other, 'commit', '--allow-empty', '-qm', 'fetched feature');
+  git(other, 'push', '-q', 'origin', 'feature-fetched');
+  git(other, 'switch', '-q', 'main');
+  assert.equal((await wt.listSwitchBranches(syncClone)).branches.some((b) => b.name === 'feature-fetched'), false, 'no implicit fetch on list');
+  const fetched = await wt.listSwitchBranches(syncClone, { fetch: true });
+  assert.equal(fetched.fetchError, null);
+  assert.equal(fetched.branches.find((b) => b.name === 'feature-fetched')?.remote, true, 'explicit fetch discovers new remote branch');
+  // switching: local branch, remote-only branch (makes a tracking branch), already-current branch
+  assert.deepEqual(await wt.switchRepoBranch(syncClone, 'local-only'), { ok: true, branch: 'local-only', from: 'main', created: false });
+  assert.equal(git(syncClone, 'branch', '--show-current'), 'local-only');
+  const sr = await wt.switchRepoBranch(syncClone, 'feature-remote');
+  assert.equal(sr.created, true);
+  assert.equal(git(syncClone, 'branch', '--show-current'), 'feature-remote');
+  assert.equal(git(syncClone, 'rev-parse', '--abbrev-ref', 'feature-remote@{upstream}'), 'origin/feature-remote', 'remote branch is tracked');
+  assert.equal((await wt.switchRepoBranch(syncClone, 'feature-remote')).unchanged, true);
+  // a detached commit no branch holds would be stranded: refused
+  git(syncClone, 'switch', '-q', '--detach');
+  assert.equal((await wt.listSwitchBranches(syncClone)).blocker, null, 'detached on a branch commit is fine');
+  git(syncClone, 'commit', '--allow-empty', '-qm', 'stray detached commit');
+  assert.equal((await wt.listSwitchBranches(syncClone)).blocker.code, 'DETACHED_COMMITS');
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'main'), { code: 'DETACHED_COMMITS' });
+  git(syncClone, 'switch', '-q', 'main');
+  // a Baton work area keeps its own branch
+  const swWs = await wt.createWorkspace({ cwd: appDir, name: 'switch-guard', copySettings: false });
+  await assert.rejects(wt.listSwitchBranches(swWs.rawPath), { code: 'WORKSPACE' });
+  await assert.rejects(wt.switchRepoBranch(swWs.rawPath, 'main'), { code: 'WORKSPACE' });
+  await wt.removeWorkspace(swWs.rawPath, { force: true });
+
   // 3. legacy/manual node_modules symlink protection on removal (original node_modules stays untouched, restored on failed removal)
   assert.equal((await wt.inspectFolder(appDir)).hasNodeModules, undefined);
   const depWs = await wt.createWorkspace({ cwd: appDir, name: 'linked-deps', copySettings: false });
@@ -1271,6 +1384,96 @@ try {
   assert.equal(extRm.branchDeleted, false, 'external branch is preserved even when deleteBranch+forceDeleteBranch are requested');
   assert.equal(fs.existsSync(openedLocal.rawPath), false, 'worktree folder is removed');
   assert.ok(git(targetRepo, 'rev-parse', '--verify', 'refs/heads/feat/local-existing'), 'pre-existing local branch still exists in git');
+
+  // 8. PR #195 review regressions:
+  // (a) verifyExistingWorkspace: rejects switched branch, detached mismatch, or deleted manual worktree
+  const manualVerifyPath = path.join(ws, 'target-app-manual-verify');
+  git(targetRepo, 'worktree', 'add', '-b', 'feat/verify-orig', manualVerifyPath, 'main');
+  const verifiedOk = await wt.verifyExistingWorkspace({ cwd: targetRepo, path: manualVerifyPath, branch: 'feat/verify-orig', detached: false });
+  assert.equal(verifiedOk.branch, 'feat/verify-orig');
+  assert.equal(verifiedOk.reused, true);
+  // Switch branch inside that manual worktree -> must reject with WORKSPACE_CHANGED
+  git(manualVerifyPath, 'checkout', '-qb', 'feat/verify-other');
+  await assert.rejects(
+    wt.verifyExistingWorkspace({ cwd: targetRepo, path: manualVerifyPath, branch: 'feat/verify-orig', detached: false }),
+    { code: 'WORKSPACE_CHANGED' },
+    'verifyExistingWorkspace rejects when selected worktree switched branches',
+  );
+  // Detach HEAD -> must reject with WORKSPACE_CHANGED
+  git(manualVerifyPath, 'checkout', '--detach', '-q', 'HEAD');
+  await assert.rejects(
+    wt.verifyExistingWorkspace({ cwd: targetRepo, path: manualVerifyPath, branch: 'feat/verify-other', detached: false }),
+    { code: 'WORKSPACE_CHANGED' },
+    'verifyExistingWorkspace rejects when selected worktree became detached',
+  );
+  // Remove manual worktree -> must reject with WORKSPACE_CHANGED (not NO_DIR)
+  git(targetRepo, 'worktree', 'remove', '--force', manualVerifyPath);
+  await assert.rejects(
+    wt.verifyExistingWorkspace({ cwd: targetRepo, path: manualVerifyPath, branch: 'feat/verify-orig', detached: false }),
+    { code: 'WORKSPACE_CHANGED' },
+    'verifyExistingWorkspace rejects when selected worktree was removed',
+  );
+
+  // (b) Multi-remote fetch (origin + upstream) & explicit remote ref conflict protection
+  const upstreamRemote = path.join(ws, 'target-upstream.git');
+  const upstreamSeed = path.join(ws, 'target-upstream-seed');
+  fs.mkdirSync(upstreamRemote, { recursive: true });
+  git(upstreamRemote, 'init', '--bare', '-b', 'main');
+  git(ws, 'clone', '-q', targetRemote, upstreamSeed);
+  git(upstreamSeed, 'config', 'user.email', 'test@baton.local');
+  git(upstreamSeed, 'config', 'user.name', 'Test');
+  git(upstreamSeed, 'remote', 'add', 'upstream', upstreamRemote);
+  git(upstreamSeed, 'push', '-qu', 'upstream', 'main');
+  git(targetRepo, 'remote', 'add', 'upstream', upstreamRemote);
+  git(targetRepo, 'fetch', '-q', 'upstream');
+
+  // Push a brand-new branch ONLY to upstream (not origin) -> fetch=true must discover it
+  git(upstreamSeed, 'checkout', '-qb', 'feat/upstream-only');
+  write(path.join(upstreamSeed, 'upstream.txt'), 'from upstream\n');
+  git(upstreamSeed, 'add', 'upstream.txt');
+  git(upstreamSeed, 'commit', '-qm', 'upstream only commit');
+  git(upstreamSeed, 'push', '-qu', 'upstream', 'feat/upstream-only');
+  const multiTargets = await wt.listWorkspaceTargets(targetRepo, { fetch: true });
+  assert.equal(multiTargets.fetched, true);
+  assert.equal(multiTargets.fetchWarning, null);
+  const upEntry = multiTargets.branches.find((b) => b.name === 'feat/upstream-only' && b.remote === 'upstream');
+  assert.ok(upEntry && upEntry.ref === 'refs/remotes/upstream/feat/upstream-only', 'fetch=true refreshes upstream remote in addition to origin');
+
+  // Create a local branch with the SAME name at a DIFFERENT commit -> explicit remote ref must fail with BRANCH_CONFLICT
+  git(targetRepo, 'branch', 'feat/upstream-only', 'main');
+  await assert.rejects(
+    wt.openBranchWorkspace({ cwd: targetRepo, branch: 'feat/upstream-only', ref: 'refs/remotes/upstream/feat/upstream-only', copySettings: false }),
+    { code: 'BRANCH_CONFLICT' },
+    'explicit remote ref does not silently open a colliding local branch at a different commit',
+  );
+  // Even when that colliding local branch is checked out in a worktree -> must STILL fail with BRANCH_CONFLICT (not reuse!)
+  const collideWtPath = path.join(ws, 'target-app-collide');
+  git(targetRepo, 'worktree', 'add', collideWtPath, 'feat/upstream-only');
+  await assert.rejects(
+    wt.openBranchWorkspace({ cwd: targetRepo, branch: 'feat/upstream-only', ref: 'refs/remotes/upstream/feat/upstream-only', copySettings: false }),
+    { code: 'BRANCH_CONFLICT' },
+    'explicit remote ref does not silently reuse a checked-out local branch at a different commit',
+  );
+  git(targetRepo, 'worktree', 'remove', '--force', collideWtPath);
+  git(targetRepo, 'branch', '-D', 'feat/upstream-only');
+  // Once local conflict is gone, opening the explicit upstream ref works and tracks upstream
+  const openedUp = await wt.openBranchWorkspace({ cwd: targetRepo, branch: 'feat/upstream-only', ref: 'refs/remotes/upstream/feat/upstream-only', copySettings: false });
+  assert.equal(openedUp.reused, false);
+  assert.equal(git(openedUp.rawPath, 'config', '--get', 'branch.feat/upstream-only.remote'), 'upstream');
+  assert.equal(fs.readFileSync(path.join(openedUp.rawPath, 'upstream.txt'), 'utf8'), 'from upstream\n');
+
+  // (c) Trailing-space worktree directory name (POSIX) is preserved by listGitWorktrees / verifyExistingWorkspace
+  if (process.platform !== 'win32') {
+    const trailingSpacePath = path.join(ws, 'worktree QA ');
+    git(targetRepo, 'worktree', 'add', '-b', 'feat/trailing-space', trailingSpacePath, 'main');
+    const spTargets = await wt.listWorkspaceTargets(targetRepo);
+    const spWt = spTargets.worktrees.find((w) => w.branch === 'feat/trailing-space');
+    assert.ok(spWt && spWt.rawPath.endsWith('worktree QA '), 'preserves trailing space in worktree path');
+    assert.equal(spTargets.branches.some((b) => b.name === 'feat/trailing-space'), false, 'trailing-space worktree branch is excluded from unchecked-out branches');
+    const spVerified = await wt.verifyExistingWorkspace({ cwd: targetRepo, path: spWt.rawPath, branch: 'feat/trailing-space', detached: false });
+    assert.equal(spVerified.rawPath, spWt.rawPath, 'verifyExistingWorkspace succeeds for trailing-space worktree path');
+    git(targetRepo, 'worktree', 'remove', '--force', trailingSpacePath);
+  }
 
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal, removed-area guard & existing worktree/branch targeting');
 } finally {
