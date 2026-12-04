@@ -149,6 +149,21 @@ export async function forceRefresh() {
   return refreshing;
 }
 
+function sessionLiveState(s, lv, run) {
+  const terminal = lv && !run && !childPids.has(lv.pid) ? lv : null; // Baton's own child processes are shown as runs instead
+  return {
+    terminal: terminal?.status || null,
+    background: Boolean(s.background || terminal?.background),
+    running: run?.id || null,
+  };
+}
+
+export async function getSessionLiveState(s) {
+  const snap = await getSnapshot();
+  const liveMap = await liveSessions(snap.byFile);
+  return sessionLiveState(s, liveMap.get(s.key), activeRunFor(s.key));
+}
+
 /** Sessions decorated with user meta, live/terminal state and running Baton runs. */
 export async function decoratedSessions({ includeHidden } = {}) {
   const snap = await getSnapshot();
@@ -165,9 +180,8 @@ export async function decoratedSessions({ includeHidden } = {}) {
     if (hidden && !includeHidden) continue;
     // Automated sessions (scripts, `codex exec`, another tool's `claude -p`) are listed like any other, tagged
     // "Auto"; the user hides the ones they don't want (one by one or in bulk).
-    const lv = liveMap.get(s.key);
     const run = activeRunFor(s.key);
-    const terminal = lv && !run && !childPids.has(lv.pid) ? lv : null; // Baton's own child processes are shown as runs instead
+    const state = sessionLiveState(s, liveMap.get(s.key), run);
     const attention = !hidden ? attentionOf(s, {
       run,
       pendingAsk: asks.get(s.key) || null,
@@ -185,10 +199,8 @@ export async function decoratedSessions({ includeHidden } = {}) {
       lastSeen: m?.last_seen || null,
       lastPerm: m?.last_perm || null,
       notify: m?.notify || 0,
-      terminal: terminal ? terminal.status : null,
-      background: Boolean(s.background || terminal?.background), // run by another tool with no terminal of its own
-      running: run ? run.id : null,
-      live: Boolean(terminal || run || (s.tool === 'agy' && s.busy && Date.now() - s.updated < 10 * 60_000)),
+      ...state,
+      live: Boolean(state.terminal || run || (s.tool === 'agy' && s.busy && Date.now() - s.updated < 10 * 60_000)),
       unseen: Boolean(m?.last_seen && s.updated > m.last_seen + 2000),
       attention,
     });

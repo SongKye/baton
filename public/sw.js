@@ -1,5 +1,5 @@
 // Baton service worker: app-shell cache + web push.
-const CACHE = 'baton-v50';
+const CACHE = 'baton-v51';
 const SHELL = ['/', '/style.css?v=43', '/app.js?v=68', '/routines.js?v=2', '/workspace.js?v=4', '/choice-parser.js?v=3', '/server-card-parser.js?v=1', '/theme.js?v=5', '/palettes.css?v=5', '/studio.css?v=12', '/studio.js?v=8', '/vendor/marked.js', '/vendor/purify.js', '/icon.svg?v=2', '/baton-mark.svg', '/icon-handoff-180-v1.png', '/icon-handoff-192-v1.png', '/icon-handoff-512-v1.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {

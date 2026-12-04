@@ -152,7 +152,7 @@ export async function opencodeUsage(file) {
 
 /**
  * Sessions with a run in progress (time_busy after the last time_idle), from opencode.db:
- * Map id -> { directory, activity } where activity is the last time the db was touched for it. OpenCode writes at
+ * Map id -> { directory, busy, activity } where busy is when this run started and activity is the last time the db was touched for it. OpenCode writes at
  * step boundaries, so a quiet db is normal mid-reply; callers pair this with a process check and only use
  * `activity` as a fallback. A run whose process was killed hard never writes its idle entry, hence the window.
  */
@@ -163,7 +163,7 @@ export function opencodeInflight(windowMs = 12 * 3600_000) {
         (SELECT MAX(time_updated) FROM session_message WHERE session_id = s.id) AS mu
       FROM session_v2 s
       WHERE s.time_archived IS NULL AND s.time_busy IS NOT NULL AND s.time_busy > COALESCE(s.time_idle, 0) AND s.time_busy >= ?`).all(Date.now() - windowMs);
-    for (const r of rows) out.set(r.id, { directory: r.directory, activity: Math.max(r.su || 0, r.sb || 0, r.mu || 0) });
+    for (const r of rows) out.set(r.id, { directory: r.directory, busy: r.sb, activity: Math.max(r.su || 0, r.sb || 0, r.mu || 0) });
     return out;
   }, new Map());
 }
