@@ -46,7 +46,7 @@ try {
       stale: ['d_old', { busy: 13 * 3600_000, idle: null, updated: 13 * 3600_000 }], // older than the 12 h window
       // #190: Baton's own `opencode run --standalone` starts a `serve --stdio` child that isn't Baton's direct child
       helper_only: ['d_helper', { busy: 90_000, idle: null, updated: 90_000 }],      // only an `opencode serve` in the folder
-      baton_run: ['d_baton', { busy: 5_000, idle: null, updated: 5_000 }],           // Baton's own run, session id not known yet
+      baton_run: ['d_srv', { busy: 5_000, idle: null, updated: 5_000 }],             // Baton's own run alongside a service run
       pinned: ['d_elsewhere', { busy: 90_000, idle: null, updated: 90_000 }],         // continued by `opencode -s pinned` from d_pin
       pin_neighbor: ['d_pin', { busy: 90_000, idle: null, updated: 90_000 }],         // same folder as that TUI, another session
       leftover: ['d_left', { busy: 5_000, idle: null, updated: 5_000 }],              // Baton's run was killed before its idle entry
@@ -75,6 +75,13 @@ try {
     assert.equal(rows.get('scratch').automated, true, 'a session run from /tmp is tagged automated, like Claude / Codex / Antigravity');
     assert.deepEqual([...inflight.keys()].sort(), ['abandoned', 'after_baton', 'baton_run', 'helper_only', 'late', 'leftover', 'pin_neighbor', 'pinned', 'run_working', 'service_run', 'tui_working'], 'only runs still in progress count');
 
+    const { liveSessions, opencodeCommand } = await import('../server/live.js');
+    assert.deepEqual(opencodeCommand(['--log-level', 'error', 'serve', '--stdio']), { kind: 'helper', session: null });
+    assert.deepEqual(opencodeCommand(['--log-level=error', '--standalone', 'run', '-s=pinned']), { kind: 'run', session: 'pinned' });
+    assert.deepEqual(opencodeCommand(['--server', 'http://localhost:4096', '--session=pinned']), { kind: 'tui', session: 'pinned' });
+    assert.deepEqual(opencodeCommand(['-s', 'pinned', '--prompt', '--session=prompt-text']), { kind: 'tui', session: 'pinned' });
+    assert.deepEqual(opencodeCommand(['run', '--', '--session=prompt-text']), { kind: 'run', session: null });
+
     if (process.platform !== 'linux') { console.log('PASS: OpenCode in-progress run detection (process matching is Linux-only)'); process.exit(0); }
 
     // Fake `opencode` processes: bash under that name (node renames its main thread, bash keeps comm = "opencode"),
@@ -99,15 +106,16 @@ try {
     await startOutside(dirs.tui_working, ['tui']);
     await startOutside(dirs.helper_only, ['serve', '--stdio', '--port', '0']);
     const pinPid = await startOutside(dirs.pin_neighbor, ['tui', '-s', 'pinned']);
-    await script(dirs.baton_run, 'run');
-    inside.push(spawn(fake, ['run', '--format', 'json'], { cwd: dirs.baton_run, stdio: 'ignore' })); // a descendant of "Baton"
+    await script(dirs.service_run, 'run');
+    inside.push(spawn(fake, ['run', '--session', 'baton_run'], { cwd: dirs.baton_run, stdio: 'ignore' }));
+    inside.push(spawn(fake, ['run', '--format', 'json'], { cwd: dirs.service_run, stdio: 'ignore' })); // a Baton run whose session ID is not known yet
     await new Promise((r) => setTimeout(r, 600));
     let failure = null;
     try {
       const { rememberRunSpan, bus } = await import('../server/runner.js');
       rememberRunSpan('opencode:leftover', now - 20_000, now - 1_000);   // its busy (5 s ago) falls inside this run
       rememberRunSpan('opencode:after_baton', now - 60_000, now - 30_000); // ended before the session went busy again
-      const { liveSessions } = await import('../server/live.js');
+      rememberRunSpan('opencode:pinned', now - 120_000, now - 60_000);   // overlapping busy, but a live external TUI explicitly claims the session
       const live = await liveSessions(new Map());
       const st = (id) => live.get(`opencode:${id}`);
       assert.equal(st('run_working')?.status, 'busy', '`opencode run` is working');
@@ -116,7 +124,7 @@ try {
       assert.equal(st('tui_working')?.status, 'busy');
       assert.equal(st('tui_working').background, false, 'a terminal UI is not a background run');
       assert.equal(st('abandoned'), undefined, 'a run with no process and a quiet db is not live');
-      assert.equal(st('service_run')?.background, true, 'no process of its own but a fresh db: treated as background');
+      assert.deepEqual(st('service_run'), { pid: 0, status: 'busy', background: true }, 'another Baton run in the same folder does not hide a service run');
       for (const id of ['finished', 'failed', 'archived', 'stale']) assert.equal(st(id), undefined, `${id} is not working`);
       assert.equal(st('helper_only'), undefined, 'an `opencode serve` helper is not someone working in a terminal');
       assert.equal(st('baton_run'), undefined, "Baton's own run (and its children) is never shown as a terminal or background run");
