@@ -46,7 +46,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
-import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, hasGitDir, inspectRepoSync, syncRepoFastForward, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, hasGitDir, inspectRepoSync, syncRepoFastForward, listSwitchBranches, switchRepoBranch, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -608,6 +608,41 @@ route('POST', '/api/projects/:pid/git/sync', async (req, url, { pid }) => {
   } catch (e) {
     const status = (e.code === 'RUNNING' || e.code === 'DIRTY' || e.code === 'DIVERGED') ? 409 : 400;
     return [status, { error: e.message, code: e.code || null }];
+  }
+});
+
+// The original folder's branch switcher: everything that could be mid-work there (an AI session or routine
+// running in it, the user's own CLI open on this PC) blocks the switch.
+async function originalFolderActivity() {
+  const activeRuns = [
+    ...listRuns().filter((r) => r.status === 'running'),
+    ...listRoutineRuns({ status: 'running', limit: 100 }).map((r) => ({ status: 'running', cwd: r.cwd })),
+  ];
+  const liveSessions = (await decoratedSessions({ includeHidden: true })).filter((s) => s.live || s.running);
+  return { liveSessions, activeRuns };
+}
+route('GET', '/api/projects/:pid/git/branches', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  const p = projects.find((x) => x.id === id);
+  if (!p || p.missing) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  try { return await listSwitchBranches(id, await originalFolderActivity()); }
+  catch (e) { return [400, { error: e.message, code: e.code || null }]; }
+});
+route('POST', '/api/projects/:pid/git/switch', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  const p = projects.find((x) => x.id === id);
+  if (!p || p.missing) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const b = await body(req);
+  try {
+    const r = await switchRepoBranch(id, b.branch, await originalFolderActivity());
+    await gitInfo(id, { fresh: true }).catch(() => null);
+    await forceRefresh();
+    return r;
+  } catch (e) {
+    const conflict = ['RUNNING', 'DIRTY', 'GIT_BUSY', 'DETACHED_COMMITS', 'IN_USE'].includes(e.code);
+    return [conflict ? 409 : 400, { error: e.message, code: e.code || null }];
   }
 });
 

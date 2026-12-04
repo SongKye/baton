@@ -1570,6 +1570,97 @@ function openGitDiffSheet(ctx, initialFile = null) {
   });
 }
 
+/**
+ * Switch the project's original folder to another branch without a terminal. The server refuses (and says why) while
+ * anything could be mid-work there: a running AI session or routine, any uncommitted or untracked file, a merge or
+ * rebase, or a detached commit no branch holds. Work areas keep their own branches and aren't touched.
+ */
+function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
+  const base = `/api/projects/${encodeURIComponent(project.id)}/git`;
+  return sheet({
+    title: t('브랜치 바꾸기'),
+    className: 'sheet-brsw',
+    closable: true,
+    body: `<p class="small muted brsw-lead">${esc(t('원래 폴더({path})를 다른 브랜치로 바꿔요. 작업 공간은 그대로예요.', { path: project.path }))}</p>
+      <div data-brsw-note></div>
+      <input type="text" data-brsw-q placeholder="${t('브랜치 검색')}" aria-label="${t('브랜치 검색')}" autocomplete="off" hidden>
+      <div class="brsw-list" data-brsw-list><div class="skeleton" style="height:180px"></div></div>`,
+    footer: `<button type="button" class="btn ghost" data-brsw-git>${t('Git 탭 보기')}</button><button type="button" class="btn primary" data-brsw-go disabled>${t('브랜치를 골라주세요')}</button>`,
+    onMount: (el, close) => {
+      const note = $('[data-brsw-note]', el), list = $('[data-brsw-list]', el), q = $('[data-brsw-q]', el), go = $('[data-brsw-go]', el);
+      let info = null, picked = null, busy = false;
+      $('[data-brsw-git]', el).onclick = () => { close(); onShowGit?.(); };
+      const canPick = (b) => !b.current && !b.usedBy && !info?.blocker;
+      const sync = () => {
+        go.disabled = busy || !picked || !info || Boolean(info.blocker);
+        go.textContent = busy ? t('바꾸는 중…') : picked ? t('{branch} 브랜치로 바꾸기', { branch: picked }) : t('브랜치를 골라주세요');
+      };
+      const noteHtml = () => {
+        const parts = [];
+        const bl = info.blocker;
+        if (bl) {
+          const extra = bl.code === 'DIRTY' && bl.untracked ? ` ${t('(추적 안 된 새 파일 {n}개 포함)', { n: bl.untracked })}` : '';
+          parts.push(`<div class="banner warn"><span class="bt">${esc(bl.message + extra)}</span>${bl.code === 'DIRTY' ? `<button type="button" class="btn sm" data-brsw-changes>${t('변경 보기')}</button>` : ''}</div>`);
+        }
+        if (info.selfHosted) {
+          parts.push(`<div class="banner"><span class="bt">${esc(t('Baton이 이 폴더에서 실행 중이에요. 화면 파일은 바로 바뀌고, 서버 코드는 Baton을 다시 시작해야 바뀐 브랜치 기준으로 돌아요.'))}</span></div>`);
+        }
+        return parts.join('');
+      };
+      const rowHtml = (b) => {
+        const tags = [];
+        if (b.current) tags.push(`<em class="brsw-tag on">${t('지금')}</em>`);
+        if (b.name === info.defaultBranch) tags.push(`<em class="brsw-tag">${t('기본')}</em>`);
+        if (b.remote) tags.push(`<em class="brsw-tag">${t('원격에만 있음')}</em>`);
+        const sub = b.usedBy
+          ? (b.usedBy.workspace ? t('작업 공간 {name}에서 쓰는 중', { name: b.usedBy.name || b.usedBy.path }) : t('다른 폴더({path})에서 쓰는 중', { path: b.usedBy.path }))
+          : [b.subject, b.when ? ago(b.when * 1000) : ''].filter(Boolean).join(' · ');
+        const off = !canPick(b);
+        return `<button type="button" class="opt-row brsw-row${b.name === picked ? ' sel' : ''}${b.current ? ' cur' : ''}" data-br="${esc(b.name)}"${off ? ' disabled' : ''} aria-pressed="${b.name === picked}">
+          <span class="oi">${glyph('branch')}</span><div class="l"><b><span class="brsw-name">${esc(b.name)}</span>${tags.join('')}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>${b.current ? `<span class="check">${ICON.check}</span>` : ''}</button>`;
+      };
+      const draw = () => {
+        const term = q.value.trim().toLowerCase();
+        const rows = info.branches.filter((b) => !term || b.name.toLowerCase().includes(term));
+        list.innerHTML = rows.map(rowHtml).join('') || `<p class="small muted">${t('검색 결과가 없어요')}</p>`;
+        if (info.truncated && !term) list.insertAdjacentHTML('beforeend', `<p class="small muted">${t('최근 브랜치만 보여요. 검색해서 찾아주세요')}</p>`);
+        $$('[data-br]', list).forEach((btn) => (btn.onclick = () => {
+          picked = picked === btn.dataset.br ? null : btn.dataset.br;
+          draw(); sync();
+        }));
+      };
+      const load = async () => {
+        try { info = await api(`${base}/branches`); }
+        catch (e) { list.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+        if (picked && !info.branches.some((b) => b.name === picked && canPick(b))) picked = null;
+        note.innerHTML = noteHtml();
+        $('[data-brsw-changes]', note)?.addEventListener('click', () => { close(); onShowGit?.(); });
+        q.hidden = info.branches.length <= 8;
+        draw(); sync();
+      };
+      q.oninput = () => info && draw();
+      go.onclick = async () => {
+        if (!picked || busy) return;
+        busy = true; sync();
+        try {
+          const r = await api(`${base}/switch`, { body: { branch: picked } });
+          toast(r.unchanged ? t('이미 {branch} 브랜치예요', { branch: r.branch })
+            : r.created ? t('원격 브랜치를 가져와 {branch} 브랜치로 바꿨어요', { branch: r.branch })
+              : t('{branch} 브랜치로 바꿨어요', { branch: r.branch }));
+          close(r);
+          onSwitched?.(r);
+        } catch (e) {
+          toast(e.message, true);
+          busy = false;
+          await load(); // show the new reason (a session that just started, a file that just changed…)
+          sync();
+        }
+      };
+      load();
+    },
+  });
+}
+
 function openGitCommitSheet(ctx, commit) {
   sheet({
     title: `${commit.hash} · ${commit.subject || ''}`,
@@ -2375,7 +2466,7 @@ async function viewProject([id]) {
       liveChip = `<button type="button" class="pchip is-live" data-jump="srv"><i class="pchip-dot"></i>${t('실행 중')} ${runningSrv}</button>`;
     }
     const gitChip = git
-      ? `<button type="button" class="pchip" data-jump="git">${glyph('branch')}${esc(git.branch || 'HEAD')}${git.dirty ? ` <em>· ${t('변경 {n}', { n: git.dirty })}</em>` : ''}${git.ahead ? ` <em>· ↑${git.ahead}</em>` : ''}</button>`
+      ? `<button type="button" class="pchip pchip-branch" data-branch-switch title="${t('브랜치 바꾸기')}" aria-haspopup="dialog">${glyph('branch')}${esc(git.branch || 'HEAD')}${git.dirty ? ` <em>· ${t('변경 {n}', { n: git.dirty })}</em>` : ''}${git.ahead ? ` <em>· ↑${git.ahead}</em>` : ''}<svg class="i pchip-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>`
       : '';
     const siteChip = liveSite
       ? `<a class="pchip" href="${esc(liveSite.site || liveSite.url)}" target="_blank" rel="noopener">${glyph('globe')}${esc(liveSite.custom ? liveSite.name : t('운영 사이트'))} ↗</a>`
@@ -2466,6 +2557,14 @@ async function viewProject([id]) {
     };
     $$('[data-mtab]', v).forEach((b) => (b.onclick = () => setMtab(b.dataset.mtab)));
     $$('[data-stab]', v).forEach((b) => (b.onclick = () => setStab(b.dataset.stab)));
+    $('[data-branch-switch]', v)?.addEventListener('click', () => openBranchSwitchSheet(p, {
+      onSwitched: () => { gitSel = { area: '', git: null }; load({ fresh: true }); },
+      onShowGit: () => {
+        setMtab('git');
+        setStab('git');
+        $('#pgit')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      },
+    }));
     $$('[data-jump]', v).forEach((b) => (b.onclick = () => {
       const target = b.dataset.jump;
       if (target === 'git') {
