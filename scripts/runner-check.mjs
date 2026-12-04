@@ -167,9 +167,32 @@ if (!process.argv.includes('--child')) {
     assert((await ended).ok);
     assert.equal((await indexer.attentionList()).some((s) => s.key === `claude:${run.sessionId}`), false, 'answered run leaves the list');
   }
-  const denied = start('claude', 'deny');
-  assert((await finished(denied)).ok);
-  assert(denied.events.some((e) => e.t === 'text' && e.text.includes('deny')));
+  {
+    const app = await fs.readFile(path.join(root, 'public/app.js'), 'utf8');
+    const render = vm.runInNewContext(`${app.slice(app.indexOf('function outcomeCard('), app.indexOf('// ---------------------------------------------------------------- CONNECT'))}\noutcomeCard;`, {
+      TOOL: { claude: { name: 'Claude Code' } }, ago: () => 'just now', t: s => s, esc: s => s,
+    });
+    for (const perm of ['plan', 'full']) {
+      const run = start('claude', 'deny', {}, { perm });
+      const end = await finished(run);
+      assert(end.ok);
+      assert.deepEqual(end.denied, ['Bash']);
+      assert.equal(end.perm, perm);
+      const reply = JSON.parse(run.events.find((e) => e.t === 'text').text).response;
+      assert.equal(reply.behavior, 'deny');
+      const full = perm === 'full';
+      assert.equal(reply.message.includes('already has full access'), full);
+      assert.equal(reply.message.includes('change the permission mode'), !full);
+      const outcome = { kind: 'denied', denied: end.denied };
+      const liveCard = render({ tool: 'claude', lastPerm: full ? 'plan' : 'full' }, { ...outcome, perm: end.perm });
+      const savedCard = render({ tool: 'claude', lastPerm: perm }, outcome);
+      for (const card of [liveCard, savedCard]) {
+        assert.match(card, /<b>Bash<\/b>/);
+        assert.equal(card.includes('data-retryfull'), !full);
+        assert.equal(card.includes('이미 전체 허용'), full);
+      }
+    }
+  }
   const pidFile = path.join(os.homedir(), 'child.pid');
   const stopped = start('codex', 'hang', { pidFile }, { sessionId: 'busy' });
   assert.throws(() => start('codex', 'tools', {}, { sessionId: 'busy' }), (e) => e.code === 'BUSY');

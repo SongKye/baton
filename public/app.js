@@ -4164,7 +4164,7 @@ function mountChatPane(root, opts = {}) {
         if (destroyed) return;
         await load({ keepScroll: true });
         const kind = ev.limited ? 'limited' : ev.denied?.length ? 'denied' : ev.ok === false && ev.error ? 'error' : null;
-        if (!outcome && kind) { outcome = { kind, error: ev.error || null, denied: ev.denied || [], at: Date.now() }; renderAlerts(); }
+        if (!outcome && kind) { outcome = { kind, error: ev.error || null, denied: ev.denied || [], perm: ev.perm, at: Date.now() }; renderAlerts(); }
         scroll.scrollTop = scroll.scrollHeight;
         loadState();
       },
@@ -8217,8 +8217,11 @@ function outcomeCard(session, o, lim) {
       <div class="row"><button class="btn sm primary" data-sched-now>${t('⏰ 한도 풀리면 보내기')}</button>${others ? `<button class="btn sm" data-handoff>${t('다른 CLI로 이어가기')}</button>` : ''}</div></div>`;
   }
   if (o.kind === 'denied') {
-    return `<div class="done-card denied oc">${close}<div>${t('🔒 권한이 없어 실행하지 못한 작업이 있어요:')} <b>${esc((o.denied || []).join(', '))}</b>${when}</div>
-      <div class="row"><button class="btn sm primary" data-retryfull>${t('다음 한 턴 전체 허용으로 「계속해」 보내기')}</button></div></div>`;
+    const detail = (o.perm || session.lastPerm) === 'full'
+      ? `<div>${t('이 응답은 이미 전체 허용으로 실행됐어요. {name}의 일부 권한 제한은 이 모드에서도 적용돼요.', { name })}</div>`
+      : `<div class="row"><button class="btn sm primary" data-retryfull>${t('다음 한 턴 전체 허용으로 「계속해」 보내기')}</button></div>`;
+    return `<div class="done-card denied oc">${close}<div>${t('🔒 권한 제한으로 실행하지 못한 작업이 있어요')} · <b>${esc((o.denied || []).join(', '))}</b>${when}</div>
+      ${detail}</div>`;
   }
   return `<div class="done-card err oc">${close}<div class="oc-err">⚠️ ${esc(o.error || t('실패했어요'))}</div>${when}</div>`;
 }

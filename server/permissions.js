@@ -453,7 +453,7 @@ export function permissionCatalog(tool, { t = defaultT } = {}) {
         id: 'full', tier: 'full', simple: true, danger: true,
         simpleLabel: t('전체 허용'), label: t('권한 검사 해제'),
         native: '--dangerously-skip-permissions', boundary: t('제한 해제'),
-        desc: t('승인 확인 없이 모든 도구와 명령을 실행해요. 명시적 deny·관리자 정책만 남아요. 주의!'),
+        desc: t('일반 권한 확인을 건너뛰어요. Claude Code의 별도 승인, 명시적 차단 규칙, 관리자 정책은 계속 적용돼요.'),
       },
     ];
   }

@@ -14,7 +14,7 @@ const text = (value) => emit(tool === 'claude' ? { type: 'stream_event', event: 
     : tool === 'agy' ? { event: 'step_update', step_update: { step_type: 'agent_response', text_delta: value, state: 'DONE' } }
       : { type: 'text', sessionID: sid, part: { text: value } });
 function done(ok = true, newline = true) {
-  const e = tool === 'claude' ? { type: 'result', session_id: sid, is_error: !ok, result: ok ? 'OK' : 'rate limit exceeded', usage: { input_tokens: 1, output_tokens: 2 } }
+  const e = tool === 'claude' ? { type: 'result', session_id: sid, is_error: !ok, result: ok ? 'OK' : 'rate limit exceeded', usage: { input_tokens: 1, output_tokens: 2 }, permission_denials: scenario?.name === 'deny' ? [{ tool_name: 'Bash' }] : [] }
     : tool === 'codex' ? { type: ok ? 'turn.completed' : 'turn.failed', usage: { input_tokens: 1, output_tokens: 2 }, error: { message: 'rate limit exceeded' } }
       : tool === 'agy' ? { event: 'result', result: { status: ok ? 'SUCCESS' : 'ERROR', response: 'OK', error: ok ? null : 'rate limit exceeded' } }
         : ok ? { type: 'step_finish', part: { tokens: { input: 1, output: 2 } } } : { type: 'error', error: { message: 'rate limit exceeded' } };
