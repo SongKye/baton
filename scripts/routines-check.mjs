@@ -556,6 +556,7 @@ if (tool === 'claude' && args.includes('--input-format')) {
   // Finish loop completes cleanly (no post-loop steps)
   const exhFinished = await routines.continueRoutineRun(exhRun.id, { mode: 'finish_loop' });
   assert.equal(exhFinished.status, 'completed');
+  assert.equal(exhFinished.loopBypassed, true, 'leaving a loop without PASS is not a plain success');
   routines.deleteRoutine(exhPipe.id);
 
   // 9f. Missing PR comment artifact -> artifact_posted continues without re-running step
@@ -632,7 +633,8 @@ if (tool === 'claude' && args.includes('--input-format')) {
     steps: [reviewStep('__REVIEW_DELAY__', 'pr_comment'), gateStep()],
   });
   const movingRun = await startPr(movingHead);
-  assert(movingRun.steps[0].renderedPrompt.includes(oldHead));
+  assert.equal(movingRun.steps[0].renderedPrompt, undefined, 'action responses stay lite');
+  assert(routines.getRoutineRun(movingRun.id).steps[0].renderedPrompt.includes(oldHead));
   await setPr({ sha: newHead });
   const moved = await waitPaused(movingRun);
   assert.equal(moved.pauseReason, 'approval_stale');
@@ -658,6 +660,8 @@ if (tool === 'claude' && args.includes('--input-format')) {
   await setPr({ unavailable: true });
   const unavailable = await startPr(prGate);
   assert.equal(unavailable.pauseReason, 'commit_unavailable');
+  assert.equal(unavailable.pauseDetail.cause, 'pr_lookup');
+  assert.equal(unavailable.pauseDetail.prNumber, '198');
   assert.equal(unavailable.steps.length, 0);
   await assert.rejects(routines.continueRoutineRun(unavailable.id, { mode: 'approve' }));
   await setPr({ sha: oldHead });
@@ -672,7 +676,7 @@ if (tool === 'claude' && args.includes('--input-format')) {
   assert.equal(rechecked.pauseReason, 'awaiting_approval');
   const verified = await routines.continueRoutineRun(ready.id, { mode: 'approve', expectedSha: oldHead });
   assert.equal(verified.steps[0].approval.sha, oldHead);
-  assert(verified.steps[0].renderedPrompt.includes('https://github.com/test/target/pull/198'));
+  assert(routines.getRoutineRun(ready.id).steps[0].renderedPrompt.includes('https://github.com/test/target/pull/198'));
   assert.equal((await settle(ready.id)).status, 'completed');
 
   const cancelApproval = await startPr(prGate);
@@ -706,6 +710,8 @@ if (tool === 'claude' && args.includes('--input-format')) {
   const exitedLoop = await routines.continueRoutineRun(unresolvedRun.id, { mode: 'finish_loop' });
   assert.equal(exitedLoop.pauseReason, 'awaiting_approval');
   assert.equal(exitedLoop.pauseDetail.loopBypassed, true);
+  assert.equal(exitedLoop.pauseDetail.unresolved.verdict, 'RETRY');
+  assert(exitedLoop.pauseDetail.unresolved.summary.includes('still broken'));
   assert(!exitedLoop.steps.some((s) => s.stepIndex === 1));
   routines.stopRoutineRun(unresolvedRun.id);
 
@@ -726,6 +732,72 @@ if (tool === 'claude' && args.includes('--input-format')) {
   });
   assert.equal(disabledGuard.steps[0].approval.autoApprove, false);
   assert.deepEqual(disabledGuard.autoApproveResetSteps, [0]);
+
+  // PR input accepts a number, #number or a pasted PR URL.
+  assert.equal(routines.prNumberOf('189'), '189');
+  assert.equal(routines.prNumberOf('#0189'), '189');
+  assert.equal(routines.prNumberOf('https://github.com/SongKye/baton/pull/189/files'), '189');
+  assert.equal(routines.prNumberOf('abc'), '');
+
+  // A plain "post a PR comment" step is not blocked by a failed head lookup; its link is matched by PR number.
+  await setPr({ unavailable: true });
+  const plainComment = routines.createRoutine({ name: 'Plain PR comment', inputs: prInputs, steps: [reviewStep('__LOOP_PR_REVIEW__ ROUND=2', 'pr_comment')] });
+  const plainRun = await routines.startRoutineRun(plainComment.id, { cwd: repoDir, inputs: { pr: 'https://github.com/SongKye/baton/pull/189' } });
+  assert.equal((await settle(plainRun.id)).status, 'completed');
+  const otherPrRun = await routines.startRoutineRun(plainComment.id, { cwd: repoDir, inputs: { pr: '198' } });
+  assert.equal((await waitPaused(otherPrRun)).pauseReason, 'missing_artifact', 'a comment on another PR does not count');
+  routines.stopRoutineRun(otherPrRun.id);
+  await assert.rejects(routines.startRoutineRun(prGate.id, { cwd: repoDir, inputs: { pr: 'not-a-pr' } }), /PR/);
+  const optionalPr = routines.createRoutine({ name: 'Optional PR gate', inputs: [{ key: 'pr', kind: 'pr', required: false }], steps: [gateStep()] });
+  const emptyPr = await routines.startRoutineRun(optionalPr.id, { cwd: repoDir, inputs: { pr: '' } });
+  assert.equal(emptyPr.pauseReason, 'commit_unavailable');
+  assert.equal(emptyPr.pauseDetail.cause, 'pr_invalid');
+  routines.stopRoutineRun(emptyPr.id);
+  routines.deleteRoutine(optionalPr.id);
+  await setPr({ sha: oldHead });
+
+  // `reuse` continues this step's own session in later rounds, never a later step's (fix) session.
+  const sameCli = routines.createRoutine({
+    name: 'Same CLI loop keeps sessions apart',
+    loop: { enabled: true, fromStep: 0, toStep: 1, checkStep: 0, maxRounds: 2, useAiFallback: false },
+    steps: [
+      { name: 'Check', tool: 'claude', perm: 'plan', sessionMode: 'reuse', prompt: '__LOOP_PR_REVIEW__ ROUND={{round}}' },
+      { name: 'Fix', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ fix' },
+    ],
+  });
+  const sameCliRun = await routines.startRoutineRun(sameCli.id, { cwd: repoDir });
+  const sameCliDone = await settle(sameCliRun.id);
+  assert.equal(sameCliDone.status, 'completed');
+  const checkR1 = sameCliDone.steps.find((st) => st.round === 1 && st.stepIndex === 0);
+  const fixR1 = sameCliDone.steps.find((st) => st.round === 1 && st.stepIndex === 1);
+  const checkR2 = sameCliDone.steps.find((st) => st.round === 2 && st.stepIndex === 0);
+  assert.equal(checkR2.sessionKey, checkR1.sessionKey);
+  assert.notEqual(checkR2.sessionKey, fixR1.sessionKey);
+  routines.deleteRoutine(sameCli.id);
+
+  // "Review new commit" goes back to the pinning review step, not to the setup step before it.
+  const setupFirst = routines.createRoutine({
+    name: 'Setup, review, gated action',
+    steps: [
+      { name: 'Setup', tool: 'claude', perm: 'plan', prompt: '__ECHO_PROMPT__ setup' },
+      { name: 'Review', tool: 'codex', perm: 'plan', prompt: '__ECHO_PROMPT__ review' },
+      gateStep(),
+    ],
+  });
+  const setupRun = await routines.startRoutineRun(setupFirst.id, { cwd: repoDir });
+  const setupGate = await waitPaused(setupRun);
+  assert.equal(setupGate.pauseReason, 'awaiting_approval');
+  await fs.writeFile(path.join(repoDir, 'app.txt'), 'commit after review\n');
+  execFileSync('git', ['add', 'app.txt'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'after review'], { cwd: repoDir, stdio: 'ignore' });
+  const setupStale = await routines.continueRoutineRun(setupRun.id, { mode: 'approve', expectedSha: setupGate.pauseDetail.commit.sha });
+  assert.equal(setupStale.pauseReason, 'approval_stale');
+  await routines.continueRoutineRun(setupRun.id, { mode: 'review_new_commit' });
+  const reReviewed = await waitForRun(setupRun.id, (r) => r.status === 'paused' && r.currentRound === 2);
+  assert.equal(reReviewed.pauseReason, 'awaiting_approval');
+  assert.deepEqual(reReviewed.steps.map((st) => `${st.round}:${st.stepIndex}`), ['1:0', '1:1', '2:1']);
+  routines.stopRoutineRun(setupRun.id);
+  routines.deleteRoutine(setupFirst.id);
 
   routines.deleteRoutine(updated.id);
   assert.equal(routines.getRoutine(updated.id), null);

@@ -37,6 +37,10 @@ export function createRoutinesUI(ctx) {
     if (run?.status === 'paused' && run.pauseReason && PAUSE_PILL_LABELS[run.pauseReason]) {
       return `<span class="rt-pill warn">${esc(PAUSE_PILL_LABELS[run.pauseReason]())}</span>`;
     }
+    // Leaving a loop without a PASS is not a plain success: keep that visible in lists and history.
+    if (run?.status === 'completed' && run.loopBypassed) {
+      return `<span class="rt-pill warn">${esc(t('통과 판정 없이 완료'))}</span>`;
+    }
     return statusPill(run?.status || 'pending');
   };
 
@@ -64,7 +68,7 @@ export function createRoutinesUI(ctx) {
   const SESSION_MODE_OPTS = () => [
     { value: 'new', label: t('새 세션에서 시작'), desc: t('독립된 새 세션에서 깔끔하게 실행해요') },
     { value: 'current', label: t('실행한 채팅 세션 이어가기'), desc: t('채팅 화면에서 실행했을 때 그 세션의 맥락을 이어받아요 (같은 CLI일 때)') },
-    { value: 'reuse', label: t('루틴 내 같은 CLI 세션 유지'), desc: t('앞 단계에서 같은 CLI가 만든 세션을 이어서 실행해요') },
+    { value: 'reuse', label: t('루틴 내 같은 CLI 세션 유지'), desc: t('반복할 때는 이 단계가 이전 라운드에 쓴 세션을, 처음에는 앞 단계에서 같은 CLI가 쓴 세션을 이어서 실행해요') },
   ];
 
   const sessionModeLabel = (mode) => (mode === 'current' ? t('현재 세션 이어가기') : mode === 'reuse' ? t('루틴 내 세션 유지') : t('새 세션'));
@@ -1067,6 +1071,10 @@ export function createRoutinesUI(ctx) {
             <b>${glyph('lock', 'inl')}${t('실행 전 승인이 필요해요')}</b>
             <p class="small">${t('「{step}」 단계({tool} · {perm})를 실행할까요?', { step: det.stepName || t('{n}단계', { n: run.currentStep + 1 }), tool: toolOf(det.tool).name, perm: permChipLabel(det.tool, det.perm) })}</p>
             ${det.loopBypassed ? `<p class="small">${t('통과 판정 없이 반복을 종료했어요. 미해결 항목을 확인한 뒤 승인해 주세요.')}</p>` : ''}
+            ${det.loopBypassed && det.unresolved ? `<div class="rt-summary-box">
+                <div class="small muted">${esc(t('{round}라운드 마지막 판정 · {verdict}', { round: det.unresolved.round, verdict: det.unresolved.verdict === 'NEEDS_USER' ? t('판단 필요') : t('수정 요청') }))}${det.unresolved.sessionKey ? ` · <a href="${sessHref(det.unresolved.sessionKey)}">${t('세션 열기')}</a>` : ''}</div>
+                ${det.unresolved.summary ? `<pre class="rt-code-mini">${esc(det.unresolved.summary)}</pre>` : ''}
+              </div>` : ''}
             ${commitRow}
             ${det.guardCommit !== false && c?.sha ? `<p class="small muted">${t('승인을 누르는 시점에 최신 커밋이 {sha}와 같을 때만 실행해요.', { sha: c.short || c.sha.slice(0, 7) })}</p>` : ''}
             <div class="rt-banner-acts">
@@ -1084,19 +1092,27 @@ export function createRoutinesUI(ctx) {
               ${det.prNumber ? `<div><b>PR #${esc(det.prNumber)}</b>${det.prTitle ? ` ${esc(det.prTitle)}` : ''}${det.prUrl ? ` <a href="${esc(det.prUrl)}" target="_blank" rel="noopener">${t('PR 열기')} ↗</a>` : ''}</div>` : ''}
               <div class="small"><span>${t('검토한 커밋')}</span> <code>${esc(expShort)}</code> <span class="rt-arrow">→</span> <span>${t('최신 커밋')}</span> <code>${esc(curShort)}</code>${det.currentSubject ? ` <span class="muted">${esc(det.currentSubject)}</span>` : ''}</div>
             </div>
+            ${det.hasReview && det.currentSha ? `<p class="small muted">${t('새 커밋은 아직 리뷰를 거치지 않았어요. 「새 커밋 리뷰하기」로 다시 검토하는 것을 권장해요.')}</p>` : ''}
             <div class="rt-banner-acts">
               ${det.hasReview ? `<button type="button" class="btn sm primary" data-act="review_new_commit">${glyph('refresh', 'inl')}${t('새 커밋 리뷰하기')}</button>` : ''}
-              ${det.currentSha ? `<button type="button" class="btn sm ghost" data-act="approve_current">${t('최신 커밋({sha})으로 승인', { sha: curShort })}</button>` : ''}
+              ${det.currentSha ? `<button type="button" class="btn sm ghost" data-act="approve_current">${det.hasReview ? t('검토 없이 최신 커밋({sha}) 승인', { sha: curShort }) : t('최신 커밋({sha})으로 승인', { sha: curShort })}</button>` : ''}
               <button type="button" class="btn sm ghost danger" data-act="stop">${t('중단')}</button>
             </div>
           </div>`;
         } else if (run.pauseReason === 'commit_unavailable') {
           bannerHtml = `<div class="card rt-banner warn">
             <b>${glyph('alert', 'inl')}${t('대상 커밋 확인 필요')}</b>
-            <p class="small">${t('대상 커밋을 확인할 수 없어 「{step}」 실행을 멈췄어요', { step: esc(det.stepName) })}</p>
+            <p class="small">${det.cause === 'pr_invalid'
+              ? t('PR 입력값({value})에서 PR 번호를 찾지 못했어요. 이 실행을 중단하고 번호(예: 189)나 PR 주소를 넣어 다시 실행해 주세요.', { value: esc(det.prInput || t('비어 있음')) })
+              : det.cause === 'pr_lookup'
+                ? t('GitHub에서 PR #{n}의 최신 커밋을 가져오지 못해 「{step}」 실행을 멈췄어요. gh 로그인 상태와, 작업 폴더가 이 PR의 저장소인지 확인해 주세요.', { n: esc(det.prNumber || ''), step: esc(det.stepName) })
+                : det.cause === 'git_head'
+                  ? t('작업 폴더에서 Git 커밋을 찾지 못해 「{step}」 실행을 멈췄어요. Git 저장소이고 커밋이 하나 이상 있는지 확인해 주세요.', { step: esc(det.stepName) })
+                  : t('대상 커밋을 확인할 수 없어 「{step}」 실행을 멈췄어요', { step: esc(det.stepName) })}</p>
+            ${det.message && det.cause !== 'pr_invalid' ? `<pre class="rt-code-mini">${esc(det.message)}</pre>` : ''}
             <div class="rt-banner-acts">
-              <button type="button" class="btn sm primary" data-act="continue">${t('지금 다시 확인')}</button>
-              <button type="button" class="btn sm ghost danger" data-act="stop">${t('중단')}</button>
+              ${det.cause === 'pr_invalid' ? '' : `<button type="button" class="btn sm primary" data-act="continue">${t('지금 다시 확인')}</button>`}
+              <button type="button" class="btn sm ${det.cause === 'pr_invalid' ? 'primary' : 'ghost'} danger" data-act="stop">${t('중단')}</button>
             </div>
           </div>`;
         } else if (run.pauseReason === 'loop_exhausted') {
@@ -1309,6 +1325,8 @@ export function createRoutinesUI(ctx) {
             if (!atts.length && i > loop.checkStep) {
               if (checkVerdict === 'PASS') overrideStatus = 'skipped';
               else if (isExhaustedRound) overrideStatus = 'unexecuted';
+            } else if (!atts.length && i < loop.checkStep && checkAttempts.length) {
+              overrideStatus = 'skipped'; // "Review new commit" re-enters a round at its check step
             }
             roundCards.push(renderStepCard(def, i, atts, { overrideStatus }));
           }
