@@ -1,6 +1,6 @@
 // Baton — mobile-first PWA front-end (no build step).
 import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=4';
-import { createRoutinesUI } from './routines.js?v=2';
+import { createRoutinesUI } from './routines.js?v=3';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
 const $ = (s, el = document) => el.querySelector(s);
@@ -837,6 +837,9 @@ const routes = [
   [/^#\/routines\/run\/(.+)$/, ([id]) => ROUTINES.viewRoutineRun(id), 'tools'],
 ];
 
+let readyNav = 0, refreshingNav = 0;
+const PAGE_REFRESH = '.topbar [data-view-refresh]';
+
 async function render() {
   const raw = location.hash || '#/';
   // skipHash is a one-shot: the URL we just rewrote ourselves (new chat got its session id). It must never
@@ -871,12 +874,53 @@ async function render() {
     try { await fn(m.slice(1).map(decodeURIComponent), params); drawRunPill(); }
     catch (e) { console.error(e); if (navCount === G.navCount) app.innerHTML = `<div class="empty" style="padding-top:30vh"><b>${t('불러오지 못했어요')}</b>${esc(e.message)}<br><br><button class="btn" onclick="location.reload()">${t('다시 시도')}</button></div>`; }
     const unlock = () => { if (navCount === G.navCount) app.style.minHeight = ''; };
-    if (navCount === G.navCount) { if (tab !== null && G.restore.y > 0) restoreScroll(G.restore.y, unlock); else unlock(); repaint(); }
+    if (navCount === G.navCount) {
+      readyNav = navCount;
+      const refreshBtn = $(PAGE_REFRESH);
+      if (refreshBtn && refreshingNav !== navCount) refreshBtn.disabled = false;
+      if (tab !== null && G.restore.y > 0) restoreScroll(G.restore.y, unlock); else unlock();
+      repaint();
+    }
     return;
   }
   location.hash = '#/';
 }
 window.addEventListener('hashchange', render);
+
+const refreshScreen = () => Promise.all([render(), loadState()]);
+
+function refreshButton({ disabled = false, loading = false } = {}) {
+  const label = esc(t('새로고침'));
+  return `<button type="button" class="icon-btn" data-view-refresh title="${label}" aria-label="${label}"${disabled ? ' disabled' : ''}${loading ? ' aria-busy="true"' : ''}>${ICON.refresh}</button>`;
+}
+
+function bindRefreshButton(button, refresh) {
+  button.onclick = async () => {
+    if (button.hasAttribute('aria-busy')) return;
+    button.setAttribute('aria-busy', 'true');
+    try { await refresh(); }
+    catch (e) { if (button.isConnected) toast(e.message, true); }
+    finally { button.removeAttribute('aria-busy'); }
+  };
+}
+
+async function refreshPage() {
+  const restoreFocus = document.activeElement === $(PAGE_REFRESH);
+  const nav = G.navCount + 1;
+  refreshingNav = nav;
+  try { await refreshScreen(); }
+  finally {
+    if (refreshingNav === nav) refreshingNav = 0;
+    if (G.navCount === nav) {
+      const button = $(PAGE_REFRESH);
+      if (button) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        if (restoreFocus && document.activeElement === document.body) button.focus({ preventScroll: true });
+      }
+    }
+  }
+}
 
 // ---------------------------------------------------------------- pull to refresh (touch only)
 // List screens don't poll, and the installed app has no browser pull-to-refresh (body has overscroll-behavior: none).
@@ -930,22 +974,24 @@ window.addEventListener('hashchange', render);
     const el = indicator();
     el.style.transition = ''; el.style.opacity = '1'; el.style.transform = 'translate(-50%, 42px)';
     el.classList.add('busy');
-    try { await Promise.all([render(), loadState()]); } finally { busy = false; hide(); }
+    try { await refreshScreen(); } finally { busy = false; hide(); }
   };
   document.addEventListener('touchend', end);
   document.addEventListener('touchcancel', () => { unlisten(); y0 = null; pulling = false; dy = 0; hide(); });
 })();
 
-function shell({ title, sub = '', right = '', fab = true }) {
+function shell({ title, sub = '', right = '', fab = true, refresh = refreshPage }) {
   const unread = G.state?.unread || 0;
   app.innerHTML = `
     <header class="topbar">
       <div style="flex:1;min-width:0"><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
       ${right}
+      ${refresh ? refreshButton({ disabled: readyNav !== G.navCount, loading: refreshingNav === G.navCount }) : ''}
       <a class="icon-btn" href="#/inbox" aria-label="${t('알림')}">${ICON.bell}${unread ? `<span class="badge-dot">${unread > 9 ? '9+' : unread}</span>` : ''}</a>
     </header>
     <main class="view" id="view"></main>
     ${fab ? `<a class="fab" href="#/new">${ICON.plus}${t('새 세션')}</a>` : ''}`;
+  if (refresh) bindRefreshButton($(PAGE_REFRESH), refresh);
   return $('#view');
 }
 
@@ -1151,6 +1197,7 @@ async function viewHome(_, params) {
   $('.topbar h1').insertAdjacentHTML('afterbegin', '<span class="baton-mark" aria-hidden="true"></span>');
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:70px"></div></div><div class="section"><div class="skeleton" style="height:200px"></div></div>';
   const d = await api('/api/home');
+  if (!v.isConnected) return;
   G.homeAttnPolled = null;
   drawHome(v, d);
   if (params?.get('update')) updateSheet();
@@ -2452,7 +2499,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
 }
 
 async function viewProject([id]) {
-  const v = shell({ title: '…', fab: false });
+  const v = shell({ title: '…', fab: false, refresh: () => Promise.all([load(), loadState()]) });
   const head = $('.topbar');
   head.insertAdjacentHTML('afterbegin', `<a class="icon-btn" href="#/projects" style="margin-left:-10px">${ICON.back}</a>`);
   v.innerHTML = '<div class="skeleton" style="height:160px;margin-top:10px"></div>';
@@ -2470,6 +2517,8 @@ async function viewProject([id]) {
   const load = async ({ fresh = false } = {}) => {
     if (noteEditing) { reloadAfterNote = true; return; } // don't wipe a memo that's being typed
     const d = await api(`/api/projects/${encodeURIComponent(id)}${fresh ? '?fresh=1' : ''}`);
+    if (!v.isConnected) return;
+    if (noteEditing) { reloadAfterNote = true; return; }
     const p = d.project;
     $('.topbar h1').textContent = p.name;
     // load() re-runs after every edit — update the header in place instead of appending again.
@@ -2569,6 +2618,8 @@ async function viewProject([id]) {
     if (gitSel.area) {
       try { gitSel.git = (await api(`/api/projects/${encodeURIComponent(id)}/git?area=${encodeURIComponent(gitSel.area)}${fresh ? '&fresh=1' : ''}`)).git; }
       catch { gitSel = { area: '', git: null }; }
+      if (!v.isConnected) return;
+      if (noteEditing) { reloadAfterNote = true; return; }
     }
     const shownGit = gitSel.area && gitSel.git ? gitSel.git : git;
     const gitHtml = gitPanelHtml(shownGit, { attr: 'data-m="git" data-s="git"', repo, workAreas, activeArea: shownGit === git ? '' : gitSel.area, rootGit: git, repoSync: d.repoSync || null });
@@ -3038,6 +3089,7 @@ async function viewSessions(_, params) {
     for (const s of d.items) seenTools.add(s.tool); // history from a CLI that's since been uninstalled still gets a chip
   };
   const draw = () => {
+    if (!v.isConnected) return;
     $('#slist').innerHTML = items.length
       ? `<div class="small muted" style="margin:0 2px 8px">${t('{n}개', { n: total })}</div><div class="card list">${items.map((s) => (selecting ? selRow(s) : sessionRow(s))).join('')}</div>
          ${items.length < total ? `<button class="btn block ghost" id="smore" style="margin-top:10px">${t('더 보기')}</button>` : ''}`
@@ -3058,17 +3110,26 @@ async function viewSessions(_, params) {
     if (!(await hideMany([...sel], !f.hidden))) return;
     sel.clear(); await reload();
   };
-  G.cleanup = () => document.body.classList.remove('selecting');
+  let searchTimer;
+  G.cleanup = () => {
+    clearTimeout(searchTimer);
+    document.body.classList.remove('selecting');
+  };
   let reach = G.restore.soff || 0; // Back from a chat: load as far as you had scrolled with 더 보기
   const reload = async () => {
     store.set('sfilter', f); drawChips(); offset = 0; await fetchPage();
     while (offset < reach && items.length < total) { offset += 50; await fetchPage(); }
+    if (!v.isConnected) return;
     if (!reach) remember({ soff: 0 });
     reach = 0;
     drawChips(); draw();
   };
-  let searchTimer;
-  $('#sq').oninput = (e) => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { q = e.target.value.trim(); sessionStorage.setItem('sq', q); reload(); }, 220); };
+  $('#sq').oninput = (e) => {
+    clearTimeout(searchTimer);
+    const query = e.target.value.trim();
+    sessionStorage.setItem('sq', query);
+    searchTimer = setTimeout(() => { q = query; reload(); }, 220);
+  };
   await reload();
 }
 
@@ -4182,9 +4243,10 @@ function mountChatPane(root, opts = {}) {
     subHtml: `<span class="tool-badge ${esc(tool)}">${esc(toolOf(tool).name)}</span>`,
     tool,
     showBack: !meta.splitMode,
-    extraHead: `<button class="icon-btn" data-ref="cmore" aria-label="${t('세션 메뉴')}">${ICON.more}</button>`,
+    extraHead: `${refreshButton({ disabled: true })}<button class="icon-btn" data-ref="cmore" aria-label="${t('세션 메뉴')}">${ICON.more}</button>`,
   });
   let live = null, session = null, start = 0, busy = false, links = { from: [], to: [] };
+  let loadVersion = 0, sending = false;
   let outcome = null, lim = null;
   const msgsEl = $('[data-ref="msgs"]', root), scroll = $('[data-ref="scroll"]', root), alertsEl = $('[data-ref="calerts"]', root);
   const wsCtl = $('[data-ref="ws-ctl"]', root);
@@ -4244,9 +4306,12 @@ function mountChatPane(root, opts = {}) {
     if (stick) scroll.scrollTop = scroll.scrollHeight;
   };
 
-  const load = async ({ keepScroll = false } = {}) => {
+  const load = async ({ keepScroll = false, manual = false } = {}) => {
+    if (manual && (busy || sending)) return;
+    const version = ++loadVersion;
     const d = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}`);
     if (destroyed || !msgsEl.isConnected) return;
+    if (manual && (version !== loadVersion || busy || sending)) return;
     session = d.session; start = d.start; links = d.links || links;
     $('[data-ref="ctitle"]', root).textContent = session.title;
     $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${esc(tool)}">${esc(toolOf(tool).name)}</span><span>${esc(projectName(session.project || session.cwd))}</span>${wsFlag(session.workspace)}${session.model ? `<span>· ${esc(session.model)}</span>` : ''}${session.notify < 0 ? `<span class="flag bell">${t('🔕 알림 꺼짐')}</span>` : ''}<span data-ref="cmcp"></span><span data-ref="cmem"></span>`;
@@ -4358,6 +4423,8 @@ function mountChatPane(root, opts = {}) {
 
   const send = async (text, prefs, imgs, askRequestId = null) => {
     if (busy) { toast(t('아직 응답 중이에요'), true); return false; }
+    sending = true;
+    loadVersion++;
     try {
       const body = { tool, sessionId: id, prompt: text, model: prefs.model, effort: prefs.effort, perm: prefs.perm, images: imgPayload(imgs) };
       if (askRequestId) body.askRequestId = askRequestId;
@@ -4371,7 +4438,7 @@ function mountChatPane(root, opts = {}) {
       toast(e.message, true);
       if (e.data?.code === 'STALE_ASK') load({ keepScroll: true });
       return false;
-    }
+    } finally { sending = false; }
   };
   const comp = wireComposer(root, tool, send, `draft:${key}`, () => ({ session: id }));
   $('[data-ref="cmore"]', root).onclick = () => session && sessionMenu(session, () => load({ keepScroll: true }), {
@@ -4382,9 +4449,11 @@ function mountChatPane(root, opts = {}) {
     },
   });
 
+  const refreshBtn = $('[data-view-refresh]', root);
+  bindRefreshButton(refreshBtn, () => Promise.all([load({ keepScroll: true, manual: true }), loadState()]));
   const ready = load().catch((e) => {
     if (!destroyed && msgsEl.isConnected) msgsEl.innerHTML = `<div class="empty"><b>${t('불러오지 못했어요')}</b>${esc(e.message)}</div>`;
-  });
+  }).finally(() => { refreshBtn.disabled = false; });
   const onVis = () => { if (!destroyed && document.visibilityState === 'visible' && !live) load({ keepScroll: true }); };
   document.addEventListener('visibilitychange', onVis);
   let following = false;
@@ -5323,7 +5392,7 @@ function modelName(tool, id) {
 }
 async function viewUsage(_, params) {
   const period = params.get('p') || 'd7';
-  const v = shell({ title: t('사용량'), fab: false, right: `<button class="icon-btn" id="ulrefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
+  const v = shell({ title: t('사용량'), fab: false, refresh: false, right: `<button class="icon-btn" id="ulrefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:220px"></div></div><div class="section"><div class="skeleton" style="height:260px"></div></div>';
   const [lim, d] = await Promise.all([api('/api/limits').catch(() => ({})), api('/api/usage')]);
   window.dispatchEvent(new CustomEvent('baton:usage', { detail: { limits: lim, usage: d } }));
@@ -6164,7 +6233,7 @@ async function viewRepos() {
 // ---------------------------------------------------------------- PORTS
 const ON_THIS_PC = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname);
 async function viewPorts() {
-  const v = shell({ title: t('서빙 중인 포트'), fab: false, right: `<button class="icon-btn" id="prefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
+  const v = shell({ title: t('서빙 중인 포트'), fab: false, refresh: false, right: `<button class="icon-btn" id="prefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   const d = await api('/api/ports');
   const servers = d.servers || [];
@@ -6408,7 +6477,7 @@ async function viewSkillNew(_, params) {
   // opened from a project page (?project=<root>): the skill goes into that project, and back leads there
   const fromProject = params.get('project') || '';
   const backHref = editId ? `#/skill/${editId}` : fromProject ? `#/p/${encodeURIComponent(fromProject)}` : '#/skills';
-  const v = shell({ title: editId ? t('스킬 고치기') : t('새 스킬 만들기'), fab: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
+  const v = shell({ title: editId ? t('스킬 고치기') : t('새 스킬 만들기'), fab: false, refresh: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
   const installed = INSTALLED().filter((x) => TOOL[x]);
   let S = null;
   try { S = JSON.parse(sessionStorage.getItem(SK_KEY) || 'null'); } catch { S = null; }
@@ -6739,7 +6808,7 @@ function mcpRow(s, { session = false, here = false, showTool = false, showOrigin
 }
 
 async function viewMcps() {
-  const v = shell({ title: t('MCP 서버'), fab: false, right: `<button class="icon-btn" id="madd" aria-label="${t('추가')}">${ICON.plus}</button><button class="icon-btn" id="mcheck" aria-label="${t('연결 확인')}">${ICON.refresh}</button>` });
+  const v = shell({ title: t('MCP 서버'), fab: false, refresh: false, right: `<button class="icon-btn" id="madd" aria-label="${t('추가')}">${ICON.plus}</button><button class="icon-btn" id="mcheck" aria-label="${t('연결 확인')}">${ICON.refresh}</button>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   $('#madd').onclick = () => { location.hash = '#/mcp/new'; };
   let d = await api('/api/mcp');
@@ -7038,7 +7107,7 @@ async function viewMcpNew(_, params) {
   const paramTab = params.get('tab') || '';
   const origin = ['edit', 'project', 'preset', 'manual', 'tab'].map((k) => params.get(k) || '').join('|');
   const backHref = editId ? `#/mcp/${encodeURIComponent(editId)}` : fromProject ? `#/p/${encodeURIComponent(fromProject)}` : fromSetup ? '#/setup' : '#/mcp';
-  const v = shell({ title: editId ? t('MCP 설정 편집') : t('MCP 추가'), fab: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
+  const v = shell({ title: editId ? t('MCP 설정 편집') : t('MCP 추가'), fab: false, refresh: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
   const installed = INSTALLED().filter((x) => TOOL[x]);
   let S = null;
   try { S = JSON.parse(sessionStorage.getItem(MCP_KEY) || 'null'); } catch { S = null; }
@@ -7967,7 +8036,7 @@ async function trashOne(s, after) {
 const OS_LABEL = { windows: 'Windows', macos: 'macOS', linux: 'Linux', wsl: 'WSL (Windows Subsystem for Linux)' };
 
 async function viewSetup() {
-  const v = shell({ title: t('시작하기'), fab: false, right: `<button class="icon-btn" id="surefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
+  const v = shell({ title: t('시작하기'), fab: false, refresh: false, right: `<button class="icon-btn" id="surefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
   v.classList.add('setup-view');
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:120px"></div></div><div class="section"><div class="skeleton" style="height:320px"></div></div>';
   const st = await api('/api/setup?fresh=1');

@@ -365,6 +365,7 @@ export function createRoutinesUI(ctx) {
     const v = shell({
       title: isEdit ? t('루틴 편집') : t('새 루틴 만들기'),
       fab: false,
+      refresh: false,
       right: `<a class="icon-btn" href="#/routines" aria-label="${t('목록')}">${ICON.back}</a>`,
     });
 
