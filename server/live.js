@@ -6,7 +6,7 @@ import path from 'node:path';
 import { liveClaude } from './sources/claude.js';
 import { CODEX_HOME } from './env.js';
 import { opencodeInflight } from './sources/opencode.js';
-import { activeRunFor, childPids, batonRunSpan, bus } from './runner.js';
+import { activeRunFor, childPids, batonRunSpan, pendingNewRuns, bus } from './runner.js';
 import { pidAlive } from './util.js';
 
 let cached = { at: 0, value: null };
@@ -64,7 +64,9 @@ async function opencodeProcs() {
   for (const pid of pids) {
     try {
       if (!/^\.?opencode/i.test((await fsp.readFile(`/proc/${pid}/comm`, 'utf8')).trim())) continue;
-      const args = (await fsp.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0').slice(1, -1);
+      const argv = (await fsp.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0');
+      if (argv.at(-1) === '') argv.pop(); // the usual trailing NUL; a rewritten cmdline may lack it
+      const args = argv.slice(1);
       const cwd = await fsp.readlink(`/proc/${pid}/cwd`);
       out.push({ pid: Number(pid), cwd, ...opencodeCommand(args), baton: await startedByBaton(Number(pid)) });
     } catch { /* gone, or not ours */ }
@@ -83,11 +85,15 @@ async function liveOpencode() {
   const procs = await opencodeProcs();
   const outside = procs.filter((p) => !p.baton && p.kind !== 'helper');
   const batonSessions = new Set(procs.filter((p) => p.baton && p.kind === 'run' && p.session).map((p) => p.session));
+  const pending = pendingNewRuns('opencode').map((r) => ({ ...r, cwd: path.resolve(r.cwd) }));
   for (const [id, s] of inflight) {
     const key = `opencode:${id}`;
     const exact = outside.find((p) => p.session === id);
     if (!exact) {
       if (activeRunFor(key) || batonSessions.has(id)) continue;
+      // a new session Baton started in this folder, before OpenCode reported its id (a service run that was already
+      // busy before that run started stays visible)
+      if (pending.some((r) => r.cwd === path.resolve(s.directory) && s.busy >= r.startedAt - 1000)) continue;
       // Without an external match by ID, an unfinished busy record in a Baton run's time span can be left over from that run.
       const span = batonRunSpan(key);
       if (span && s.busy >= span.startedAt - 1000 && s.busy <= span.endedAt) continue;

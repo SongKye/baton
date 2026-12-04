@@ -64,6 +64,11 @@ export function childEnv(extra = {}) {
 }
 
 export function getRun(id) { return runs.get(id) || null; }
+/** Baton runs of `tool` starting a new session whose id hasn't arrived yet: [{ cwd, startedAt }]. */
+export function pendingNewRuns(tool) {
+  return [...runs.values()].filter((r) => r.tool === tool && r.status === 'running' && !r.sessionId && r.cwd)
+    .map((r) => ({ cwd: r.cwd, startedAt: r.startedAt }));
+}
 export function activeRunFor(key) {
   const id = activeByKey.get(key);
   const r = id && runs.get(id);
