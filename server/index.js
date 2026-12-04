@@ -10,7 +10,7 @@ import * as store from './store.js';
 import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, getSessionLiveState, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
 import { gitInfo, gitDirtyCount, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
 import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, runTitle, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
-import { permissionCatalogs, isValidPerm, normalizePerm } from './permissions.js';
+import { permissionCatalogs, isValidPerm, normalizePerm, permTier } from './permissions.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
 import { vapidPublicKey, notify, setPublicOrigin } from './push.js';
@@ -45,7 +45,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
-import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, createWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, hasGitDir, inspectRepoSync, syncRepoFastForward, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, listWorkspaceTargets, createWorkspace, openBranchWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, hasGitDir, inspectRepoSync, syncRepoFastForward, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -377,14 +377,24 @@ route('POST', '/api/run', async (req) => {
       if (!TOOL_IDS.includes(b.tool)) return [400, { error: 'unknown tool' }];
       if (!String(b.prompt || '').trim()) return [400, { error: 'empty prompt' }];
       if (!binFor(b.tool)) return [400, { error: tr('{name}가 설치되어 있지 않아요. 설정 → 시작하기에서 설치할 수 있어요', { name: b.tool }) }];
-      // New work area (#137): its own folder and branch. If that fails, stop — never start in the original folder.
+      // Work area (#137): either a brand-new branch/folder or opening an existing branch as a worktree.
+      // If that fails, stop — never silently fall back to the original folder.
       try {
-        created = await createWorkspace({
-          cwd, name: String(b.workspace.name || ''), prompt: String(b.prompt || ''),
-          base: b.workspace.base === 'current' ? 'current' : 'default',
-          prefix: b.workspace.prefix !== undefined ? String(b.workspace.prefix) : undefined,
-          copySettings: b.workspace.copySettings !== false,
-        });
+        if (b.workspace.mode === 'branch') {
+          created = await openBranchWorkspace({
+            cwd,
+            branch: String(b.workspace.branch || ''),
+            ref: b.workspace.ref ? String(b.workspace.ref) : '',
+            copySettings: b.workspace.copySettings !== false,
+          });
+        } else {
+          created = await createWorkspace({
+            cwd, name: String(b.workspace.name || ''), prompt: String(b.prompt || ''),
+            base: b.workspace.base === 'current' ? 'current' : 'default',
+            prefix: b.workspace.prefix !== undefined ? String(b.workspace.prefix) : undefined,
+            copySettings: b.workspace.copySettings !== false,
+          });
+        }
       } catch (e) { return [400, { error: e.message, code: e.code || 'WORKSPACE_FAILED' }]; }
       cwd = created.cwd;
     }
@@ -411,7 +421,11 @@ route('POST', '/api/run', async (req) => {
     const mem = await memory.withMemory({ tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt1 });
     assertWorkspaceUsable(cwd);
     // First turn of a new or newly-split session in a work area: which folder/branch it owns and how to push (hidden from the chat).
-    const wsNote = (!b.sessionId || splitMeta) ? workspaceNote(cwd, created || splitMeta || {}) : '';
+    const readOnly = permTier(b.tool, runPerm) === 'plan';
+    const joiningExisting = !b.sessionId && !splitMeta && (!created || Boolean(created.reused));
+    const wsNote = (!b.sessionId || splitMeta)
+      ? workspaceNote(cwd, { ...(created || splitMeta || {}), existing: joiningExisting, readOnly })
+      : '';
     const run = startRun({
       tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
       model: b.model || null, effort: b.effort || null, perm: runPerm,
@@ -427,7 +441,21 @@ route('POST', '/api/run', async (req) => {
       const listener = (ev) => { if (ev.t === 'session') { mem.markSeen(ev.id); run.listeners.delete(listener); } };
       run.listeners.add(listener);
     }
-    const workspace = created ? { name: created.name, branch: created.branch, path: created.path, repo: created.repo, project: shortHome(created.repo), base: created.base, copied: created.copied, warnings: created.warnings } : undefined;
+    const workspace = created
+      ? {
+          name: created.name,
+          branch: created.branch,
+          path: created.path,
+          repo: created.repo,
+          project: shortHome(created.repo),
+          base: created.base,
+          copied: created.copied,
+          warnings: created.warnings,
+          reused: Boolean(created.reused),
+          isMain: Boolean(created.isMain),
+          externalBranch: Boolean(created.externalBranch),
+        }
+      : undefined;
     return { run: publicRun(run), workspace };
   } catch (e) {
     const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
@@ -447,6 +475,19 @@ route('GET', '/api/workspaces/inspect', async (req, url) => {
   const live = (await decoratedSessions()).filter((s) => s.live);
   const includeDirty = url.searchParams.get('includeDirty') === '1';
   try { return await inspectFolder(cwd, { liveSessions: live, includeDirty }); } catch { return { git: false }; }
+});
+
+// New-chat screen: active worktrees + unchecked-out local/remote branches of this project.
+route('GET', '/api/workspaces/targets', async (req, url) => {
+  let cwd;
+  try { cwd = resolveCwd(url.searchParams.get('cwd') || defaultCwd()); } catch { return { git: false, worktrees: [], branches: [] }; }
+  const w = workspaceFor(cwd);
+  if (w && isGone(w)) cwd = w.repo;
+  if (!fs.existsSync(cwd)) return { git: false, worktrees: [], branches: [] };
+  const live = (await decoratedSessions()).filter((s) => s.live);
+  const fetch = url.searchParams.get('fetch') === '1';
+  try { return await listWorkspaceTargets(cwd, { liveSessions: live, fetch }); }
+  catch { return { git: false, worktrees: [], branches: [] }; }
 });
 
 // Phase 2 (#137): check merge/dirty/.env/running status before removing a Baton work area.
