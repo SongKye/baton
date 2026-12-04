@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 - **Search a project's sessions and narrow them to one branch.** The project page's session list has a search box (title, chat text, branch) and a branch picker listing the original folder and every work-area branch with its session count, so a session from a past work area is easy to find again. The search and branch stay set when you come back from a chat.
+- **Switch the original folder's branch from the project page.** Tap the branch chip (e.g. `main`) at the top left of a project to pick another branch, including one that only exists on the remote, and switch without a terminal. Baton refuses while anything could be mid-work there: a running AI session, routine or terminal CLI in that folder, any uncommitted change (new untracked files too), a merge or rebase in progress, a detached commit no branch holds, or a branch another work area already uses.
 
 ### Fixed
 - **Links in chat replies open in a new tab.** A regular click keeps your Baton conversation open, including when you follow a link from a reply that is still streaming.
