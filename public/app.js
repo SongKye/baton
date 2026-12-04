@@ -4194,11 +4194,20 @@ function mountChatPane(root, opts = {}) {
   const onVis = () => { if (!destroyed && document.visibilityState === 'visible' && !live) load({ keepScroll: true }); };
   document.addEventListener('visibilitychange', onVis);
   let following = false;
+  // Another tool's background run: follow its progress. Open in a PC terminal: only re-check that it still is (a full
+  // reload every 5s would disturb reading), so the banner goes away once the terminal is closed or was a false alarm.
   const follow = setInterval(async () => {
-    if (destroyed || following || live || document.visibilityState !== 'visible' || !session?.terminal || !session.background) return;
+    if (destroyed || following || live || document.visibilityState !== 'visible' || !session?.terminal) return;
     following = true;
     const atBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-    try { await load({ keepScroll: true }); if (atBottom) scroll.scrollTop = scroll.scrollHeight; } catch { /* next tick */ } finally { following = false; }
+    try {
+      if (!session.background) {
+        const m = (await api(`/api/sessions/${tool}/${encodeURIComponent(id)}?meta=1`)).session || {};
+        if (destroyed || (m.terminal && !m.background && !m.running)) return;
+      }
+      await load({ keepScroll: true });
+      if (atBottom) scroll.scrollTop = scroll.scrollHeight;
+    } catch { /* next tick */ } finally { following = false; }
   }, 5000);
 
   return {

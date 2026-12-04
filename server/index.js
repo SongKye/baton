@@ -255,6 +255,10 @@ route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
     if (!row) return [404, { error: tr('세션을 찾을 수 없어요') }];
     return { session: { ...sessionView(row), inGit: hasGitDir(row.cwd) }, ...pageMessages([], null, 80), messages: [], run: publicRun(run), outcome: null, pendingAsk: null, askMcpStrict: false, links: { from: [], to: [] } };
   }
+  if (url.searchParams.get('meta') === '1') { // live state only: an open chat re-checks its "open in a PC terminal" banner
+    const v = (await decoratedSessions({ includeHidden: true })).find((x) => x.key === s.key) || s;
+    return { session: { terminal: v.terminal || null, background: Boolean(v.background), running: v.running || null } };
+  }
   const before = url.searchParams.has('before') ? Number(url.searchParams.get('before')) : null;
   const msgs = await readMessages(s);
   const page = pageMessages(msgs, before, Number(url.searchParams.get('limit') || 80));
