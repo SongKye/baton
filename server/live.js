@@ -6,13 +6,57 @@ import path from 'node:path';
 import { liveClaude } from './sources/claude.js';
 import { CODEX_HOME } from './env.js';
 import { opencodeInflight } from './sources/opencode.js';
-import { childPids } from './runner.js';
+import { activeRunFor, childPids, batonRunSpan, pendingNewRuns, bus } from './runner.js';
 import { pidAlive } from './util.js';
 
 let cached = { at: 0, value: null };
 const OPENCODE_FRESH_MS = 60_000; // no process to match (a run inside OpenCode's background service): trust a db touched this recently
 
-/** Running OpenCode processes: [{ pid, cwd, run }]. `run` = `opencode run ...` (a one-shot, as scripts use), not the TUI. */
+// A Baton run that just ended must not be judged from a scan taken while it was still running. Hooked on first use:
+// runner.js imports this module indirectly (runner -> mcp -> indexer -> live), so `bus` isn't ready at load time.
+let hooked = false;
+let generation = 0; // bumped when a run ends: a scan started before that is not cached
+
+// `opencode` subcommands that never hold a conversation: OpenCode's own helpers (`opencode run --standalone` starts a
+// `serve --stdio` child), model lists, auth, MCP management… Anything else is the TUI (`opencode [dir]`, `opencode -s <id>`,
+// `opencode mini`) or a one-shot `opencode run`.
+const OPENCODE_HELPERS = new Set(['serve', 'web', 'api', 'acp', 'models', 'auth', 'mcp', 'plugin', 'debug', 'stats',
+  'session', 'service', 'reload', 'pair', 'upgrade', 'update', 'uninstall', 'export', 'import', 'github', 'agent']);
+const OPENCODE_VALUE_FLAGS = new Set(['--log-level', '--completions', '--server', '--prompt', '--model', '-m',
+  '--agent', '--format', '--file', '-f', '--title', '--replay-limit']);
+
+/** What an `opencode` command line is: { kind: 'run' | 'tui' | 'helper', session: the --session it continues, or null }. */
+export function opencodeCommand(args) {
+  let sub;
+  let session = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') break;
+    if (arg === '--session' || arg === '-s') session = args[++i];
+    else if (arg.startsWith('--session=') || arg.startsWith('-s=')) session = arg.slice(arg.indexOf('=') + 1);
+    else if (OPENCODE_VALUE_FLAGS.has(arg)) i++;
+    else if (sub === undefined && !arg.startsWith('-')) sub = arg;
+  }
+  const kind = sub === 'run' ? 'run' : OPENCODE_HELPERS.has(sub) ? 'helper' : 'tui';
+  return { kind, session: session || null };
+}
+
+async function ppidOf(pid) {
+  const stat = await fsp.readFile(`/proc/${pid}/stat`, 'utf8');
+  return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]); // "pid (comm) state ppid …"; comm may hold spaces
+}
+
+/** Started by Baton, directly or further down (a run's own helpers, the real binary behind an npm wrapper)? */
+async function startedByBaton(pid) {
+  let p = pid;
+  for (let depth = 0; p > 1 && depth < 16; depth++) {
+    if (p === process.pid || childPids.has(p)) return true;
+    try { p = await ppidOf(p); } catch { return false; }
+  }
+  return false;
+}
+
+/** Running OpenCode processes: [{ pid, cwd, kind, session, baton }]. */
 async function opencodeProcs() {
   const out = [];
   let pids = [];
@@ -20,24 +64,44 @@ async function opencodeProcs() {
   for (const pid of pids) {
     try {
       if (!/^\.?opencode/i.test((await fsp.readFile(`/proc/${pid}/comm`, 'utf8')).trim())) continue;
-      const args = (await fsp.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0').slice(1).filter(Boolean);
-      out.push({ pid: Number(pid), cwd: await fsp.readlink(`/proc/${pid}/cwd`), run: args[0] === 'run' });
+      const argv = (await fsp.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0');
+      if (argv.at(-1) === '') argv.pop(); // the usual trailing NUL; a rewritten cmdline may lack it
+      const args = argv.slice(1);
+      const cwd = await fsp.readlink(`/proc/${pid}/cwd`);
+      out.push({ pid: Number(pid), cwd, ...opencodeCommand(args), baton: await startedByBaton(Number(pid)) });
     } catch { /* gone, or not ours */ }
   }
   return out;
 }
 
-/** OpenCode keeps no per-session registry: a run still in progress in the db is "working" if a process is there to finish it. */
+/**
+ * OpenCode keeps no per-session registry: a run still in progress in the db is "working" if a process outside Baton is
+ * there to finish it. Baton's own runs (and every process under them) are shown as runs instead, so they never count.
+ */
 async function liveOpencode() {
   const out = new Map();
   const inflight = opencodeInflight();
   if (!inflight.size) return out;
   const procs = await opencodeProcs();
+  const outside = procs.filter((p) => !p.baton && p.kind !== 'helper');
+  const batonSessions = new Set(procs.filter((p) => p.baton && p.kind === 'run' && p.session).map((p) => p.session));
+  const pending = pendingNewRuns('opencode').map((r) => ({ ...r, cwd: path.resolve(r.cwd) }));
   for (const [id, s] of inflight) {
-    const here = procs.filter((p) => p.cwd === s.directory);
-    const p = here.find((x) => !childPids.has(x.pid)) || here[0]; // Baton's own run is shown as a run, not as someone else's
-    if (!p && Date.now() - s.activity > OPENCODE_FRESH_MS) continue; // abandoned: nothing left to finish it
-    out.set(id, { pid: p?.pid ?? 0, status: 'busy', background: p ? p.run : true });
+    const key = `opencode:${id}`;
+    const exact = outside.find((p) => p.session === id);
+    if (!exact) {
+      if (activeRunFor(key) || batonSessions.has(id)) continue;
+      // a new session Baton started in this folder, before OpenCode reported its id (a service run that was already
+      // busy before that run started stays visible)
+      if (pending.some((r) => r.cwd === path.resolve(s.directory) && s.busy >= r.startedAt - 1000)) continue;
+      // Without an external match by ID, an unfinished busy record in a Baton run's time span can be left over from that run.
+      const span = batonRunSpan(key);
+      if (span && s.busy >= span.startedAt - 1000 && s.busy <= span.endedAt) continue;
+    }
+    const p = exact || outside.find((p) => !p.session && p.cwd === s.directory);
+    // Service runs may only have a fresh DB entry, even while Baton is running a different session in the same folder.
+    if (!p && Date.now() - s.activity > OPENCODE_FRESH_MS) continue;
+    out.set(id, { pid: p?.pid ?? 0, status: 'busy', background: p ? p.kind === 'run' : true });
   }
   return out;
 }
@@ -67,6 +131,7 @@ async function procScan() {
 
 /** Map "<tool>:<id>" -> { pid, status } for sessions open in a terminal. Cached for 4s. */
 export async function liveSessions(sessionsByFile) {
+  if (!hooked) { hooked = true; bus.on('run_end', () => { cached.at = 0; generation++; }); }
   if (cached.value && Date.now() - cached.at < 4000) {
     // A process that has exited since the scan (a Baton run that just ended is no longer in childPids) must not
     // linger as "open in a terminal" until the cache expires.
@@ -74,6 +139,7 @@ export async function liveSessions(sessionsByFile) {
     return cached.value;
   }
   const out = new Map();
+  const gen = generation;
   const [cl, scan, oc] = await Promise.all([liveClaude(), procScan(), liveOpencode()]);
   for (const [id, v] of cl) out.set(`claude:${id}`, { pid: v.pid, status: v.status === 'busy' ? 'busy' : 'idle' });
   for (const [file, pid] of scan.codex) {
@@ -82,6 +148,6 @@ export async function liveSessions(sessionsByFile) {
   }
   for (const [id, pid] of scan.agy) out.set(`agy:${id}`, { pid, status: 'open' });
   for (const [id, v] of oc) out.set(`opencode:${id}`, v);
-  cached = { at: Date.now(), value: out };
+  if (gen === generation) cached = { at: Date.now(), value: out };
   return out;
 }

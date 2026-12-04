@@ -41,6 +41,16 @@ bus.setMaxListeners(100);
 
 export const childPids = new Set();
 
+// When Baton's own runs of each session started and ended. A run killed hard (Stop escalating to SIGKILL, OOM) never
+// writes OpenCode's idle entry, so its session stays "busy" in opencode.db; this tells live.js that busy was ours.
+const runSpans = new Map(); // "<tool>:<id>" -> { startedAt, endedAt }
+export function batonRunSpan(key) { return runSpans.get(key) || null; }
+export function rememberRunSpan(key, startedAt, endedAt) {
+  runSpans.delete(key);
+  runSpans.set(key, { startedAt, endedAt });
+  if (runSpans.size > 500) runSpans.delete(runSpans.keys().next().value); // oldest first
+}
+
 /** Test hook (scripts/compat-smoke.mjs): sees every raw JSON event a CLI streams, before parsing. */
 export const rawTap = { fn: null };
 
@@ -54,6 +64,11 @@ export function childEnv(extra = {}) {
 }
 
 export function getRun(id) { return runs.get(id) || null; }
+/** Baton runs of `tool` starting a new session whose id hasn't arrived yet: [{ cwd, startedAt }]. */
+export function pendingNewRuns(tool) {
+  return [...runs.values()].filter((r) => r.tool === tool && r.status === 'running' && !r.sessionId && r.cwd)
+    .map((r) => ({ cwd: r.cwd, startedAt: r.startedAt }));
+}
 export function activeRunFor(key) {
   const id = activeByKey.get(key);
   const r = id && runs.get(id);
@@ -518,7 +533,10 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
     run.emit({ t: 'done', ok, error, denied, perm: validPerm, limited: run.limited, hasMcpAsk: Boolean(run.deferredAsk), result: res.result ? clip(res.result, 4000) : null, cost: res.cost ?? null, usage: res.usage ?? null, durationMs: run.endedAt - run.startedAt });
     if (run.askToken) runByAskToken.delete(run.askToken);
     if (run.askTokenFile) fs.unlink(run.askTokenFile, () => {});
-    if (run.sessionId) activeByKey.delete(`${tool}:${run.sessionId}`);
+    if (run.sessionId) {
+      activeByKey.delete(`${tool}:${run.sessionId}`);
+      rememberRunSpan(`${tool}:${run.sessionId}`, run.startedAt, run.endedAt);
+    }
     bus.emit('run_end', run);
     setTimeout(() => { run.listeners.clear(); runs.delete(run.id); eventLog.dispose(); }, 45 * 60 * 1000).unref();
   };
