@@ -4194,11 +4194,27 @@ function mountChatPane(root, opts = {}) {
   const onVis = () => { if (!destroyed && document.visibilityState === 'visible' && !live) load({ keepScroll: true }); };
   document.addEventListener('visibilitychange', onVis);
   let following = false;
+  // Follow background progress. For a PC terminal, refresh the warning without replacing the message list.
   const follow = setInterval(async () => {
-    if (destroyed || following || live || document.visibilityState !== 'visible' || !session?.terminal || !session.background) return;
+    if (destroyed || following || live || busy || document.visibilityState !== 'visible' || !session?.terminal) return;
     following = true;
-    const atBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-    try { await load({ keepScroll: true }); if (atBottom) scroll.scrollTop = scroll.scrollHeight; } catch { /* next tick */ } finally { following = false; }
+    try {
+      if (!session.background) {
+        const current = session;
+        const { session: state } = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}?meta=1`);
+        if (destroyed || live || busy || session !== current) return;
+        if (!state.running && !(state.terminal && state.background)) {
+          if (state.terminal !== current.terminal || state.background !== current.background) {
+            session = { ...current, ...state };
+            renderAlerts();
+          }
+          return;
+        }
+      }
+      const atBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+      await load({ keepScroll: true });
+      if (atBottom) scroll.scrollTop = scroll.scrollHeight;
+    } catch { /* next tick */ } finally { following = false; }
   }, 5000);
 
   return {

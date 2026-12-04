@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { ROOT, HOME, DAY, clip, shortHome } from './util.js';
 import * as store from './store.js';
-import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
+import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, getSessionLiveState, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
 import { gitInfo, gitDirtyCount, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
 import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, runTitle, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
 import { permissionCatalogs, isValidPerm, normalizePerm } from './permissions.js';
@@ -247,14 +247,18 @@ route('GET', '/api/sessions', async (req, url) => {
 });
 
 route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
-  const s = await findSession(tool, decodeURIComponent(id));
+  const sid = decodeURIComponent(id);
+  const metaOnly = url.searchParams.get('meta') === '1';
+  const s = await findSession(tool, sid);
   if (!s) {
     // A brand-new Baton run can ask before its session file is indexed: open it from the run so the question shows.
-    const run = activeRunFor(`${tool}:${decodeURIComponent(id)}`);
-    const row = run && runOnlySession(run);
-    if (!row) return [404, { error: tr('세션을 찾을 수 없어요') }];
+    const run = activeRunFor(`${tool}:${sid}`);
+    if (!run) return [404, { error: tr('세션을 찾을 수 없어요') }];
+    if (metaOnly) return { session: { terminal: null, background: false, running: run.id } };
+    const row = runOnlySession(run);
     return { session: { ...sessionView(row), inGit: hasGitDir(row.cwd) }, ...pageMessages([], null, 80), messages: [], run: publicRun(run), outcome: null, pendingAsk: null, askMcpStrict: false, links: { from: [], to: [] } };
   }
+  if (metaOnly) return { session: await getSessionLiveState(s) };
   const before = url.searchParams.has('before') ? Number(url.searchParams.get('before')) : null;
   const msgs = await readMessages(s);
   const page = pageMessages(msgs, before, Number(url.searchParams.get('limit') || 80));

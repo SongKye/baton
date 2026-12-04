@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Search a project's sessions and narrow them to one branch.** The project page's session list has a search box (title, chat text, branch) and a branch picker listing the original folder and every work-area branch with its session count, so a session from a past work area is easy to find again. The search and branch stay set when you come back from a chat.
 
 ### Fixed
+- **No more false "open in a PC terminal" warning on OpenCode chats.** An OpenCode chat run only from Baton (for example in a split pane next to another OpenCode chat in the same folder) could show "This session is also open in a PC terminal" right after its reply finished. Baton now recognizes OpenCode's own helper processes and its own runs, matches a terminal to the session it continues, and drops the warning on its own once it no longer applies.
 - **Mobile rename dialog stays above the keyboard.** The name field and Save and Cancel buttons stay visible when iOS moves the viewport to open the keyboard.
 
 ## [0.16.0] - 2026-12-02
