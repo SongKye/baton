@@ -261,8 +261,12 @@ route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
   }
   if (metaOnly) return { session: await getSessionLiveState(s) };
   const before = url.searchParams.has('before') ? Number(url.searchParams.get('before')) : null;
+  const from = Number(url.searchParams.get('from') || NaN);
   const msgs = await readMessages(s);
-  const page = pageMessages(msgs, before, Number(url.searchParams.get('limit') || 80));
+  const limit = Number(url.searchParams.get('limit') || 80);
+  // A chat refresh can keep history the user has already paged into view.
+  const pageSize = before === null && Number.isSafeInteger(from) && from >= 0 ? Math.max(limit, msgs.length - from) : limit;
+  const page = pageMessages(msgs, before, pageSize);
   const list = await decoratedSessions({ includeHidden: true });
   const view = list.find((x) => x.key === s.key) || s;
   if (url.searchParams.get('seen') !== '0') store.patchSessionMeta(s.key, { last_seen: Math.max(Date.now(), s.updated) });
