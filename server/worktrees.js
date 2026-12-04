@@ -1029,7 +1029,7 @@ export async function listWorkspaceTargets(cwd, { liveSessions = [], fetch = fal
     currentPath: shortHome(info.top),
     defaultBranch: d?.branch || null,
     worktrees,
-    branches: branches.slice(0, 200),
+    branches,
     hasRemotes: remotes.length > 0,
     fetched,
     fetchWarning,

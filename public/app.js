@@ -4965,7 +4965,7 @@ function mountNewChatPane(root, opts = {}) {
     mode: 'here', name: '', prefix: 'auto', base: 'default', baseTouched: false,
     info: null, inspectFailed: false, for: null, seq: 0, creating: false, sending: false, loading: null,
     targets: null, targetsFor: null, targetsSeq: 0, targetsLoading: false, targetsFetching: false,
-    targetQuery: '', targetShowAll: false, target: null,
+    targetQuery: '', moreBranches: 0, target: null,
   };
   const effectiveCwd = () => (area.mode === 'existing' && area.target?.kind === 'worktree' && area.target.path ? area.target.path : cwd);
   // The choice is part of the draft: after a reload the message comes back, and so must the chosen workspace mode.
@@ -5067,7 +5067,7 @@ function mountNewChatPane(root, opts = {}) {
     if (!isRetry) {
       area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'auto'; area.baseTouched = false;
       area.targetsSeq++; // Discard any pending target list from the previous folder.
-      area.targets = null; area.targetsFor = null; area.targetsLoading = false; area.targetsFetching = false; area.targetQuery = ''; area.targetShowAll = false; area.target = null;
+      area.targets = null; area.targetsFor = null; area.targetsLoading = false; area.targetsFetching = false; area.targetQuery = ''; area.moreBranches = 0; area.target = null;
       const saved = savedArea();
       if (saved && saved.cwd === cwd) {
         const m = saved.mode === 'new' || saved.mode === 'existing' ? saved.mode : 'here';
@@ -5104,7 +5104,7 @@ function mountNewChatPane(root, opts = {}) {
     })();
     return area.loading;
   };
-  const renderExistingBody = () => {
+  const renderExistingBody = ({ resetScroll = false } = {}) => {
     const body = $('[data-ref="wsexist-body"]', root);
     if (!body) return;
     const refBtn = $('[data-ref="nwsrefresh"]', root);
@@ -5129,8 +5129,10 @@ function mountNewChatPane(root, opts = {}) {
     const matchBr = (b) => !q || [b.name, b.remote, b.subject].filter(Boolean).join(' ').toLowerCase().includes(q);
     const wts = allWts.filter(matchWt);
     const brs = (targets.branches || []).filter(matchBr);
-    const shownBrs = (!q && !area.targetShowAll && brs.length > 8) ? brs.slice(0, 8) : brs.slice(0, 60);
-    const moreCount = (!q && !area.targetShowAll && brs.length > 8) ? brs.length - 8 : 0;
+    if (q) brs.sort((a, b) => Number(b.name.toLowerCase() === q) - Number(a.name.toLowerCase() === q));
+    const branchPageSize = 30;
+    const shownBrs = brs.slice(0, (q ? branchPageSize : 8) + area.moreBranches);
+    const moreCount = Math.min(branchPageSize, brs.length - shownBrs.length);
 
     const wtRow = (w, i) => {
       const sel = sameTarget(area.target, { kind: 'worktree', path: w.path });
@@ -5196,7 +5198,9 @@ function mountNewChatPane(root, opts = {}) {
       selHint = `<div class="wshint">${t('열려 있는 작업 공간에서 다른 CLI로 바로 대화하거나, 체크아웃되지 않은 기존 브랜치를 새 작업 공간으로 열 수 있어요.')}</div>`;
     }
 
-    body.innerHTML = `${warnBanner}<div class="wsexist-list">${groups.join('')}${emptyMsg}</div>${selHint}`;
+    const scrollTop = resetScroll ? 0 : $('[data-ws-target-list]', body)?.scrollTop || 0;
+    body.innerHTML = `${warnBanner}<div class="wsexist-list" data-ws-target-list>${groups.join('')}${emptyMsg}</div>${selHint}`;
+    $('[data-ws-target-list]', body).scrollTop = scrollTop;
     $$('[data-ws-wt]', body).forEach((btn) => {
       btn.onclick = () => {
         if (area.creating) return;
@@ -5218,7 +5222,12 @@ function mountNewChatPane(root, opts = {}) {
       };
     });
     const moreBtn = $('[data-ws-more]', body);
-    if (moreBtn) moreBtn.onclick = () => { area.targetShowAll = true; renderExistingBody(); };
+    if (moreBtn) moreBtn.onclick = () => {
+      const restoreFocus = document.activeElement === moreBtn;
+      area.moreBranches += moreCount;
+      renderExistingBody();
+      if (restoreFocus) $(`[data-ws-br="${shownBrs.length}"]`, body)?.focus();
+    };
     if (area.creating) $$('button', body).forEach((el) => { el.disabled = true; });
   };
   const renderArea = () => {
@@ -5334,9 +5343,13 @@ function mountNewChatPane(root, opts = {}) {
     if (isExisting) {
       const qEl = $('[data-ref="nwsq"]', box);
       if (qEl) {
-        qEl.oninput = () => { area.targetQuery = qEl.value; renderExistingBody(); };
+        qEl.oninput = () => {
+          area.targetQuery = qEl.value;
+          area.moreBranches = 0;
+          renderExistingBody({ resetScroll: true });
+        };
         qEl.onkeydown = (e) => {
-          if (e.key === 'Escape' && qEl.value) { e.preventDefault(); e.stopPropagation(); qEl.value = ''; area.targetQuery = ''; renderExistingBody(); }
+          if (e.key === 'Escape' && qEl.value) { e.preventDefault(); e.stopPropagation(); qEl.value = ''; qEl.oninput(); }
           else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $('[data-ref="input"]', root)?.focus(); }
         };
       }

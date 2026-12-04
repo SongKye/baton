@@ -1499,6 +1499,12 @@ try {
     git(targetRepo, 'worktree', 'remove', '--force', trailingSpacePath);
   }
 
+  const branchTip = git(targetRepo, 'rev-parse', 'HEAD');
+  const branchRefs = Array.from({ length: 205 }, (_, i) => `create refs/heads/search-fixture-${i} ${branchTip}\n`);
+  execFileSync('git', ['update-ref', '--stdin'], { cwd: targetRepo, input: branchRefs.join(''), env: GIT_ENV });
+  const largeTargets = await wt.listWorkspaceTargets(targetRepo);
+  assert.equal(largeTargets.branches.filter((b) => b.name.startsWith('search-fixture-')).length, 205, 'supplies all branch refs to the branch search');
+
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal, removed-area guard & existing worktree/branch targeting');
 } finally {
   for (const target of owned.reverse()) rmInTestHome(target, import.meta.url);
