@@ -616,7 +616,12 @@ route('POST', '/api/projects/:pid/git/sync', async (req, url, { pid }) => {
 async function originalFolderActivity() {
   const activeRuns = [
     ...listRuns().filter((r) => r.status === 'running'),
-    ...listRoutineRuns({ status: 'running', limit: 100 }).map((r) => ({ status: 'running', cwd: r.cwd })),
+    ...listRoutineRuns({ status: 'running', limit: 100 }).map((r) => ({
+      status: 'running',
+      cwd: r.cwd,
+      id: `routine:${r.id}`,
+      sessionKey: r.lastStep?.status === 'running' ? r.lastStep.sessionKey : null,
+    })),
   ];
   const liveSessions = (await decoratedSessions({ includeHidden: true })).filter((s) => s.live || s.running);
   return { liveSessions, activeRuns };
@@ -626,7 +631,9 @@ route('GET', '/api/projects/:pid/git/branches', async (req, url, { pid }) => {
   const projects = await projectsList();
   const p = projects.find((x) => x.id === id);
   if (!p || p.missing) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
-  try { return await listSwitchBranches(id, await originalFolderActivity()); }
+  const query = url.searchParams.get('q') || '';
+  const fetch = url.searchParams.get('fetch') === '1';
+  try { return await listSwitchBranches(id, { ...(await originalFolderActivity()), query, fetch }); }
   catch (e) { return [400, { error: e.message, code: e.code || null }]; }
 });
 route('POST', '/api/projects/:pid/git/switch', async (req, url, { pid }) => {
@@ -636,7 +643,7 @@ route('POST', '/api/projects/:pid/git/switch', async (req, url, { pid }) => {
   if (!p || p.missing) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
   const b = await body(req);
   try {
-    const r = await switchRepoBranch(id, b.branch, await originalFolderActivity());
+    const r = await switchRepoBranch(id, b.branch, { getActivity: originalFolderActivity });
     await gitInfo(id, { fresh: true }).catch(() => null);
     await forceRefresh();
     return r;

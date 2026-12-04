@@ -1647,16 +1647,25 @@ export async function inspectRepoSync(repoPath, { fetch = false } = {}) {
 /** Check whether any AI session or run is currently active directly inside the original checkout (not in a work area). */
 function collectRunningInOriginal(repoPath, liveSessions, activeRuns) {
   const realRepo = realDir(repoPath);
+  const seen = new Set();
   const out = [];
   for (const s of liveSessions || []) {
     if (!(s.live || s.running) || !s.cwd) continue;
-    if (workspaceFor(s.cwd)) continue;
-    if (isInside(realDir(s.cwd), realRepo)) out.push(s);
+    if (workspaceFor(s.cwd) || inferWorktree(s.cwd)) continue;
+    if (!isInside(realDir(s.cwd), realRepo)) continue;
+    const k = s.key || (s.tool && s.id ? `${s.tool}:${s.id}` : null);
+    if (k && seen.has(k)) continue;
+    if (k) seen.add(k);
+    out.push(s);
   }
   for (const r of activeRuns || []) {
     if (r.status && r.status !== 'running') continue;
-    if (!r.cwd || workspaceFor(r.cwd)) continue;
-    if (isInside(realDir(r.cwd), realRepo)) out.push(r);
+    if (!r.cwd || workspaceFor(r.cwd) || inferWorktree(r.cwd)) continue;
+    if (!isInside(realDir(r.cwd), realRepo)) continue;
+    const k = r.sessionKey || (r.tool && r.sessionId ? `${r.tool}:${r.sessionId}` : (r.id ? `run:${r.id}` : null));
+    if (k && seen.has(k)) continue;
+    if (k) seen.add(k);
+    out.push(r);
   }
   return out;
 }
@@ -1712,7 +1721,8 @@ async function checkedOutBranches(top) {
   const out = new Map();
   const txt = await git(top, ['worktree', 'list', '--porcelain'], { timeout: 5000 }).catch(() => '');
   let wtPath = null;
-  for (const line of txt.split('\n')) {
+  for (const line of txt.split(/\r?\n/)) {
+    if (!line) { wtPath = null; continue; }
     if (line.startsWith('worktree ')) wtPath = line.slice('worktree '.length);
     else if (line.startsWith('branch refs/heads/') && wtPath) out.set(line.slice('branch refs/heads/'.length), wtPath);
   }
@@ -1758,7 +1768,7 @@ async function switchBlocker(top, { liveSessions = [], activeRuns = [] } = {}) {
 async function originalTop(repoPath) {
   const info = await repoOf(repoPath);
   if (!info) throw fail(tr('Git 저장소가 아니에요'), 'NOT_GIT');
-  if (info.workspace) throw fail(tr('작업 공간은 자기 브랜치에 고정돼 있어요. 원래 폴더에서만 브랜치를 바꿀 수 있어요'), 'WORKSPACE');
+  if (info.workspace || inferWorktree(info.top)) throw fail(tr('작업 공간은 자기 브랜치에 고정돼 있어요. 원래 폴더에서만 브랜치를 바꿀 수 있어요'), 'WORKSPACE');
   return info.top;
 }
 
@@ -1766,18 +1776,35 @@ async function originalTop(repoPath) {
  * Branches the original folder can switch to: local ones plus `origin/*` ones not yet made locally. Each says where
  * it is already checked out (git allows one folder per branch), and `blocker` says why switching is refused now.
  */
-export async function listSwitchBranches(repoPath, { liveSessions = [], activeRuns = [] } = {}) {
+export async function listSwitchBranches(repoPath, { liveSessions = [], activeRuns = [], query = '', fetch = false } = {}) {
   const top = await originalTop(repoPath);
-  const [cur, d, usedBy, refs, blocker] = await Promise.all([
+  const checkOrigin = () => git(top, ['remote'], { timeout: 5000 })
+    .then((out) => out.split(/\r?\n/).map((s) => s.trim()).includes('origin'))
+    .catch(() => false);
+  let hasRemote = false;
+  let fetchError = null;
+  if (fetch) {
+    hasRemote = await checkOrigin();
+    if (hasRemote) {
+      try {
+        await git(top, ['fetch', '--prune', '--no-tags', '--quiet', 'origin'], { timeout: 15000 });
+      } catch (e) {
+        fetchError = tr('원격 브랜치를 새로고침하지 못했어요: {msg}', { msg: gitErr(e) });
+      }
+    }
+  }
+  const [cur, d, usedBy, refs, blocker, remoteFlag] = await Promise.all([
     currentBranch(top),
     defaultBase(top),
     checkedOutBranches(top),
     git(top, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(committerdate:unix)%00%(contents:subject)', 'refs/heads/', 'refs/remotes/origin/'], { timeout: 8000 }).catch(() => ''),
     switchBlocker(top, { liveSessions, activeRuns }),
+    fetch ? Promise.resolve(hasRemote) : checkOrigin(),
   ]);
+  hasRemote = remoteFlag;
   const local = new Map();
   const remote = new Map();
-  for (const line of refs.split('\n')) {
+  for (const line of refs.split(/\r?\n/)) {
     if (!line) continue;
     const [ref, when, subject] = line.split('\0');
     if (ref.startsWith('refs/heads/')) local.set(ref.slice('refs/heads/'.length), { when: Number(when) || 0, subject: subject || '' });
@@ -1802,14 +1829,19 @@ export async function listSwitchBranches(repoPath, { liveSessions = [], activeRu
     branches.push({ name, remote: true, current: false, when: x.when, subject: x.subject, usedBy: null });
   }
   branches.sort((a, b) => (b.current - a.current) || (Number(b.name === d?.branch) - Number(a.name === d?.branch)) || (b.when - a.when));
+  const term = String(query || '').trim().toLowerCase();
+  const matched = term ? branches.filter((b) => b.name.toLowerCase().includes(term)) : branches;
   return {
     current: cur.branch,
     detached: cur.detached,
     defaultBranch: d?.branch || null,
     selfHosted: isInside(realDir(ROOT), here),
+    hasRemote,
+    fetchError,
     blocker,
-    branches: branches.slice(0, SWITCH_LIST_MAX),
-    truncated: branches.length > SWITCH_LIST_MAX,
+    total: matched.length,
+    branches: matched.slice(0, SWITCH_LIST_MAX),
+    truncated: matched.length > SWITCH_LIST_MAX,
   };
 }
 
@@ -1818,16 +1850,17 @@ export async function listSwitchBranches(repoPath, { liveSessions = [], activeRu
  * itself also refuses anything that would touch local files). Every check runs again inside the per-project queue,
  * right before switching, so a session that started after the list was shown still blocks it.
  */
-export async function switchRepoBranch(repoPath, branch, { liveSessions = [], activeRuns = [] } = {}) {
+export async function switchRepoBranch(repoPath, branch, { liveSessions = [], activeRuns = [], getActivity = null } = {}) {
   const want = String(branch || '').trim();
   if (!want) throw fail(tr('바꿀 브랜치를 골라주세요'), 'BAD_BRANCH');
   const top = await originalTop(repoPath);
   return serialize(realDir(top), async () => {
-    const blocker = await switchBlocker(top, { liveSessions, activeRuns });
+    const act = typeof getActivity === 'function' ? await getActivity() : { liveSessions, activeRuns };
+    const blocker = await switchBlocker(top, act);
     if (blocker) throw Object.assign(fail(blocker.message, blocker.code), { blocker });
     const cur = await currentBranch(top);
     if (!cur.detached && cur.branch === want) return { ok: true, branch: want, from: cur.branch, unchanged: true };
-    const validName = !want.startsWith('-') && await git(top, ['check-ref-format', `refs/heads/${want}`], { timeout: 3000 }).then(() => true, () => false);
+    const validName = want !== 'HEAD' && !want.startsWith('-') && await git(top, ['check-ref-format', `refs/heads/${want}`], { timeout: 3000 }).then(() => true, () => false);
     if (!validName) throw fail(tr('브랜치를 찾을 수 없어요: {branch}', { branch: want }), 'NO_BRANCH');
     const isLocal = Boolean(await commitOf(top, `refs/heads/${want}`));
     const isRemote = !isLocal && Boolean(await commitOf(top, `refs/remotes/origin/${want}`));

@@ -2031,5 +2031,14 @@
  "바꿀 브랜치를 골라주세요": "Pick a branch to switch to",
  "브랜치를 찾을 수 없어요: {branch}": "Branch not found: {branch}",
  "이 브랜치는 다른 폴더({path})에서 쓰고 있어서 여기로 가져올 수 없어요": "This branch is checked out in another folder ({path}), so it can't be used here",
- "브랜치를 바꾸지 못했어요: {msg}": "Couldn't switch branches: {msg}"
+ "브랜치를 바꾸지 못했어요: {msg}": "Couldn't switch branches: {msg}",
+ "지금은 바꿀 수 없어요": "Can't switch right now",
+ "지금 특정 커밋({sha})에 분리돼 있어요. 아래에서 브랜치를 고르면 그 브랜치로 돌아가요.": "Currently on a detached commit ({sha}). Pick a branch below to return to it.",
+ "아직 브랜치가 없어요": "No branches yet",
+ "일치하는 브랜치가 많아 상위 {n}개만 보여요. 더 구체적으로 검색해 주세요": "Too many matching branches; showing the top {n}. Narrow your search",
+ "다른 브랜치가 아직 없어요": "No other branches yet",
+ "원격 새로고침": "Fetch remote",
+ "원격 브랜치 새로고침": "Fetch remote branches",
+ "상태 다시 확인": "Re-check status",
+ "원격 브랜치를 새로고침하지 못했어요: {msg}": "Couldn't fetch remote branches: {msg}"
 }

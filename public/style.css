@@ -929,20 +929,31 @@ code.copy { display: inline-block; font-size: 12.5px; background: var(--code-bg)
 .pchip svg.pchip-caret { width: 12px; height: 12px; margin-right: -3px; opacity: .6; }
 /* branch switcher sheet (original folder) */
 .sheet.sheet-brsw .sb { display: flex; flex-direction: column; gap: 10px; }
-.sheet-brsw .brsw-lead { margin: 0 4px; line-height: 1.45; word-break: break-all; }
-.sheet-brsw [data-brsw-note] { display: flex; flex-direction: column; gap: 8px; }
+.sheet-brsw .brsw-lead { flex: none; margin: 0 4px; line-height: 1.45; word-break: break-all; }
+.sheet-brsw [data-brsw-note] { flex: none; display: flex; flex-direction: column; gap: 8px; }
 .sheet-brsw [data-brsw-note]:empty { display: none; }
-.sheet-brsw .brsw-list { display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; }
+.sheet-brsw .brsw-bar { flex: none; display: flex; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 1; background: var(--surface); padding: 2px 0; }
+.sheet-brsw .brsw-bar[hidden] { display: none; }
+.sheet-brsw .brsw-bar .search { flex: 1 1 auto; min-width: 0; height: 40px; margin: 0; }
+.sheet-brsw .brsw-bar .search[hidden] { display: none; }
+.sheet-brsw .brsw-refresh { flex: none; margin-left: auto; height: 40px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; border-radius: 12px; white-space: nowrap; }
+.sheet-brsw .brsw-refresh[hidden] { display: none; }
+.sheet-brsw .brsw-refresh svg.i { width: 15px; height: 15px; flex: none; }
+.sheet-brsw .brsw-refresh.spin svg.i { animation: spin 1s linear infinite; }
+.sheet-brsw .brsw-list { flex: none; display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; }
+.sheet-brsw .brsw-empty { margin: 6px 4px 2px; }
 .sheet-brsw .brsw-row .l b { color: var(--text); display: flex; align-items: center; gap: 6px; min-width: 0; }
-.sheet-brsw .brsw-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sheet.sheet-brsw .brsw-row .l b .brsw-name { font-size: 15px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .sheet-brsw .brsw-row .l > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-brsw .brsw-tag { flex: none; font-style: normal; font-size: 11px; font-weight: 650; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--text-3); }
 .sheet-brsw .brsw-tag.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .sheet-brsw .brsw-row:not(:disabled):hover { background: var(--surface-2); }
 .sheet-brsw .brsw-row.sel { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+.sheet-brsw .brsw-row.sel .oi { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
 .sheet-brsw .brsw-row:disabled { cursor: default; }
 .sheet-brsw .brsw-row:disabled:not(.cur) { opacity: .5; }
-.sheet-brsw .sf .btn.primary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sheet-brsw .sf [data-brsw-git] { flex: 0 0 auto; }
+.sheet-brsw .sf .btn.primary { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .pacts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pacts .btn { flex: 1 1 0; min-width: 0; height: 38px; text-decoration: none; white-space: nowrap; }
 .pacts .btn svg.i { width: 15px; height: 15px; flex: none; }

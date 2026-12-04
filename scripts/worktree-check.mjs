@@ -967,6 +967,23 @@ try {
   assert.equal((await wt.listSwitchBranches(syncClone, liveHere)).blocker.code, 'RUNNING');
   await assert.rejects(wt.switchRepoBranch(syncClone, 'local-only', liveHere), { code: 'RUNNING' });
   await assert.rejects(wt.switchRepoBranch(syncClone, 'local-only', { activeRuns: [{ status: 'running', cwd: syncClone }] }), { code: 'RUNNING' });
+  // same running session present in liveSessions + activeRuns + routine step counts once (not 2x/3x)
+  const dupRun = {
+    liveSessions: [{ live: true, running: true, cwd: syncClone, tool: 'claude', id: 's-dup', key: 'claude:s-dup' }],
+    activeRuns: [
+      { status: 'running', cwd: syncClone, tool: 'claude', sessionId: 's-dup', id: 'run-1' },
+      { status: 'running', cwd: syncClone, id: 'routine:r1', sessionKey: 'claude:s-dup' },
+    ],
+  };
+  const dupBlocker = (await wt.listSwitchBranches(syncClone, dupRun)).blocker;
+  assert.equal(dupBlocker.code, 'RUNNING');
+  assert.ok(dupBlocker.message.includes('1'), `duplicate active run should count as 1, got: ${dupBlocker.message}`);
+  // getActivity callback is evaluated inside serialize right before switching
+  let actCalls = 0;
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'local-only', {
+    getActivity: async () => { actCalls++; return liveHere; },
+  }), { code: 'RUNNING' });
+  assert.equal(actCalls, 1, 'getActivity callback invoked inside switchRepoBranch');
   // any change blocks it: an untracked file too, not only tracked edits
   write(path.join(syncClone, 'scratch.txt'), 'wip\n');
   sw = await wt.listSwitchBranches(syncClone);
@@ -985,16 +1002,43 @@ try {
   assert.equal((await wt.listSwitchBranches(syncClone)).blocker.code, 'GIT_BUSY');
   await assert.rejects(wt.switchRepoBranch(syncClone, 'local-only'), { code: 'GIT_BUSY' });
   fs.unlinkSync(mergeHead);
-  // unknown / option-looking names never reach git switch
+  // unknown / option-looking / HEAD names never reach git switch
   await assert.rejects(wt.switchRepoBranch(syncClone, 'no-such-branch'), { code: 'NO_BRANCH' });
   await assert.rejects(wt.switchRepoBranch(syncClone, '--orphan'), { code: 'NO_BRANCH' });
-  // a branch checked out in another worktree can't be taken
+  await assert.rejects(wt.switchRepoBranch(syncClone, 'HEAD'), { code: 'NO_BRANCH' });
+  // a branch checked out in another worktree can't be taken, and non-DB linked worktrees are also refused as WORKSPACE
   const busyWt = path.join(ws, 'sync-clone-busy');
   git(syncClone, 'worktree', 'add', '-q', '-b', 'busy-elsewhere', busyWt);
   sw = await wt.listSwitchBranches(syncClone);
   assert.ok(sw.branches.find((b) => b.name === 'busy-elsewhere')?.usedBy, 'branch used by another worktree is marked');
   await assert.rejects(wt.switchRepoBranch(syncClone, 'busy-elsewhere'), { code: 'IN_USE' });
+  await assert.rejects(wt.listSwitchBranches(busyWt), { code: 'WORKSPACE' });
+  await assert.rejects(wt.switchRepoBranch(busyWt, 'main'), { code: 'WORKSPACE' });
   git(syncClone, 'worktree', 'remove', busyWt);
+  // a session inside an inferred nested worktree (e.g. .claude/worktrees/<slug>) does not block switching the original folder
+  const claudeWt = path.join(syncClone, '.claude', 'worktrees', 'nested-wt');
+  fs.mkdirSync(path.dirname(claudeWt), { recursive: true });
+  git(syncClone, 'worktree', 'add', '-q', '-b', 'nested-wt-br', claudeWt);
+  // ignore .claude/ so the original folder stays clean for this blocker check
+  const gitExclude = path.join(syncClone, '.git', 'info', 'exclude');
+  const prevExclude = fs.existsSync(gitExclude) ? fs.readFileSync(gitExclude, 'utf8') : '';
+  fs.writeFileSync(gitExclude, `${prevExclude}\n.claude/\n`);
+  assert.equal((await wt.listSwitchBranches(syncClone, { liveSessions: [{ live: true, cwd: claudeWt, tool: 'claude', id: 's-wt' }] })).blocker, null, 'inferred nested worktree session does not block original folder');
+  git(syncClone, 'worktree', 'remove', claudeWt);
+  fs.rmSync(path.join(syncClone, '.claude'), { recursive: true, force: true });
+  fs.writeFileSync(gitExclude, prevExclude);
+  // query filtering & explicit remote fetch
+  const filtered = await wt.listSwitchBranches(syncClone, { query: 'REMOTE' });
+  assert.deepEqual(filtered.branches.map((b) => b.name), ['feature-remote'], 'query filters case-insensitively');
+  assert.equal(filtered.hasRemote, true);
+  git(other, 'switch', '-q', '-c', 'feature-fetched');
+  git(other, 'commit', '--allow-empty', '-qm', 'fetched feature');
+  git(other, 'push', '-q', 'origin', 'feature-fetched');
+  git(other, 'switch', '-q', 'main');
+  assert.equal((await wt.listSwitchBranches(syncClone)).branches.some((b) => b.name === 'feature-fetched'), false, 'no implicit fetch on list');
+  const fetched = await wt.listSwitchBranches(syncClone, { fetch: true });
+  assert.equal(fetched.fetchError, null);
+  assert.equal(fetched.branches.find((b) => b.name === 'feature-fetched')?.remote, true, 'explicit fetch discovers new remote branch');
   // switching: local branch, remote-only branch (makes a tracking branch), already-current branch
   assert.deepEqual(await wt.switchRepoBranch(syncClone, 'local-only'), { ok: true, branch: 'local-only', from: 'main', created: false });
   assert.equal(git(syncClone, 'branch', '--show-current'), 'local-only');

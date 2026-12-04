@@ -1583,17 +1583,35 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
     closable: true,
     body: `<p class="small muted brsw-lead">${esc(t('원래 폴더({path})를 다른 브랜치로 바꿔요. 작업 공간은 그대로예요.', { path: project.path }))}</p>
       <div data-brsw-note></div>
-      <input type="text" data-brsw-q placeholder="${t('브랜치 검색')}" aria-label="${t('브랜치 검색')}" autocomplete="off" hidden>
+      <div class="brsw-bar" data-brsw-bar hidden>
+        <label class="search" data-brsw-qwrap hidden>${ICON.search}<input type="search" data-brsw-q placeholder="${t('브랜치 검색')}" aria-label="${t('브랜치 검색')}" autocomplete="off" enterkeyhint="search"></label>
+        <button type="button" class="btn sm ghost brsw-refresh" data-brsw-refresh hidden>${ICON.refresh}<span data-brsw-refresh-lbl></span></button>
+      </div>
       <div class="brsw-list" data-brsw-list><div class="skeleton" style="height:180px"></div></div>`,
     footer: `<button type="button" class="btn ghost" data-brsw-git>${t('Git 탭 보기')}</button><button type="button" class="btn primary" data-brsw-go disabled>${t('브랜치를 골라주세요')}</button>`,
     onMount: (el, close) => {
-      const note = $('[data-brsw-note]', el), list = $('[data-brsw-list]', el), q = $('[data-brsw-q]', el), go = $('[data-brsw-go]', el);
-      let info = null, picked = null, busy = false;
+      const note = $('[data-brsw-note]', el), list = $('[data-brsw-list]', el), bar = $('[data-brsw-bar]', el);
+      const qwrap = $('[data-brsw-qwrap]', el), q = $('[data-brsw-q]', el), go = $('[data-brsw-go]', el);
+      const refreshBtn = $('[data-brsw-refresh]', el), refreshLbl = $('[data-brsw-refresh-lbl]', el);
+      let info = null, picked = null, busy = false, refreshing = false;
+      let serverTruncated = false, fullTotal = 0, reqSeq = 0, searchTimer = null;
       $('[data-brsw-git]', el).onclick = () => { close(); onShowGit?.(); };
       const canPick = (b) => !b.current && !b.usedBy && !info?.blocker;
       const sync = () => {
-        go.disabled = busy || !picked || !info || Boolean(info.blocker);
-        go.textContent = busy ? t('바꾸는 중…') : picked ? t('{branch} 브랜치로 바꾸기', { branch: picked }) : t('브랜치를 골라주세요');
+        const blocked = Boolean(info?.blocker);
+        const label = busy
+          ? t('바꾸는 중…')
+          : blocked
+            ? t('지금은 바꿀 수 없어요')
+            : picked
+              ? t('{branch} 브랜치로 바꾸기', { branch: picked })
+              : t('브랜치를 골라주세요');
+        go.disabled = busy || refreshing || !picked || !info || blocked;
+        go.textContent = label;
+        go.title = picked && !busy && !blocked ? label : '';
+        refreshBtn.disabled = busy || refreshing;
+        refreshBtn.classList.toggle('spin', refreshing);
+        q.disabled = busy;
       };
       const noteHtml = () => {
         const parts = [];
@@ -1601,6 +1619,8 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
         if (bl) {
           const extra = bl.code === 'DIRTY' && bl.untracked ? ` ${t('(추적 안 된 새 파일 {n}개 포함)', { n: bl.untracked })}` : '';
           parts.push(`<div class="banner warn"><span class="bt">${esc(bl.message + extra)}</span>${bl.code === 'DIRTY' ? `<button type="button" class="btn sm" data-brsw-changes>${t('변경 보기')}</button>` : ''}</div>`);
+        } else if (info.detached) {
+          parts.push(`<div class="banner"><span class="bt">${esc(t('지금 특정 커밋({sha})에 분리돼 있어요. 아래에서 브랜치를 고르면 그 브랜치로 돌아가요.', { sha: info.current || 'HEAD' }))}</span></div>`);
         }
         if (info.selfHosted) {
           parts.push(`<div class="banner"><span class="bt">${esc(t('Baton이 이 폴더에서 실행 중이에요. 화면 파일은 바로 바뀌고, 서버 코드는 Baton을 다시 시작해야 바뀐 브랜치 기준으로 돌아요.'))}</span></div>`);
@@ -1621,24 +1641,81 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
       };
       const draw = () => {
         const term = q.value.trim().toLowerCase();
-        const rows = info.branches.filter((b) => !term || b.name.toLowerCase().includes(term));
-        list.innerHTML = rows.map(rowHtml).join('') || `<p class="small muted">${t('검색 결과가 없어요')}</p>`;
-        if (info.truncated && !term) list.insertAdjacentHTML('beforeend', `<p class="small muted">${t('최근 브랜치만 보여요. 검색해서 찾아주세요')}</p>`);
+        const rows = serverTruncated ? info.branches : info.branches.filter((b) => !term || b.name.toLowerCase().includes(term));
+        if (!rows.length) {
+          list.innerHTML = `<p class="small muted brsw-empty">${term ? t('검색 결과가 없어요') : t('아직 브랜치가 없어요')}</p>`;
+        } else {
+          list.innerHTML = rows.map(rowHtml).join('');
+          if (info.truncated) {
+            list.insertAdjacentHTML('beforeend', `<p class="small muted brsw-empty">${term ? t('일치하는 브랜치가 많아 상위 {n}개만 보여요. 더 구체적으로 검색해 주세요', { n: info.branches.length }) : t('최근 브랜치만 보여요. 검색해서 찾아주세요')}</p>`);
+          } else if (!term && info.branches.length === 1 && info.branches[0].current) {
+            list.insertAdjacentHTML('beforeend', `<p class="small muted brsw-empty">${t('다른 브랜치가 아직 없어요')}</p>`);
+          }
+        }
         $$('[data-br]', list).forEach((btn) => (btn.onclick = () => {
+          if (busy) return;
           picked = picked === btn.dataset.br ? null : btn.dataset.br;
           draw(); sync();
         }));
       };
-      const load = async () => {
-        try { info = await api(`${base}/branches`); }
-        catch (e) { list.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-        if (picked && !info.branches.some((b) => b.name === picked && canPick(b))) picked = null;
+      const load = async ({ fetch = false, query = '', manual = false } = {}) => {
+        const seq = ++reqSeq;
+        if (fetch || manual) { refreshing = true; sync(); }
+        const qs = new URLSearchParams();
+        if (fetch) qs.set('fetch', '1');
+        if (query) qs.set('q', query);
+        const url = `${base}/branches${qs.toString() ? `?${qs}` : ''}`;
+        try {
+          const next = await api(url);
+          if (seq !== reqSeq || !el.isConnected) return;
+          info = next;
+        } catch (e) {
+          if (seq !== reqSeq || !el.isConnected) return;
+          if (fetch || manual) {
+            toast(e.message, true);
+          } else {
+            info = null; picked = null;
+            list.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+          }
+          refreshing = false;
+          sync();
+          return;
+        }
+        refreshing = false;
+        if (!query) {
+          serverTruncated = Boolean(info.truncated);
+          fullTotal = info.total ?? info.branches.length;
+        }
+        if (info.fetchError) toast(info.fetchError, true);
+        if (picked && (info.blocker || (!query && !info.branches.some((b) => b.name === picked && canPick(b))) || info.branches.some((b) => b.name === picked && !canPick(b)))) {
+          picked = null;
+        }
         note.innerHTML = noteHtml();
         $('[data-brsw-changes]', note)?.addEventListener('click', () => { close(); onShowGit?.(); });
-        q.hidden = info.branches.length <= 8;
+        const showSearch = fullTotal > 8 || Boolean(q.value.trim());
+        const showRefresh = Boolean(info.hasRemote || info.blocker);
+        qwrap.hidden = !showSearch;
+        refreshBtn.hidden = !showRefresh;
+        refreshLbl.textContent = showSearch ? t('새로고침') : (info.hasRemote ? t('원격 새로고침') : t('다시 확인'));
+        refreshBtn.title = info.hasRemote ? t('원격 브랜치 새로고침') : t('상태 다시 확인');
+        bar.hidden = !showSearch && !showRefresh;
         draw(); sync();
       };
-      q.oninput = () => info && draw();
+      refreshBtn.onclick = () => {
+        if (busy || refreshing || !info) return;
+        load({ fetch: Boolean(info.hasRemote), query: serverTruncated ? q.value.trim() : '', manual: true });
+      };
+      q.oninput = () => {
+        if (!info || busy) return;
+        if (serverTruncated) {
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => {
+            if (el.isConnected && !busy) load({ query: q.value.trim() });
+          }, 220);
+        } else {
+          draw();
+        }
+      };
       go.onclick = async () => {
         if (!picked || busy) return;
         busy = true; sync();
@@ -1652,7 +1729,8 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
         } catch (e) {
           toast(e.message, true);
           busy = false;
-          await load(); // show the new reason (a session that just started, a file that just changed…)
+          if (!el.isConnected) return;
+          await load({ query: serverTruncated ? q.value.trim() : '' }); // show the new reason (a session that just started, a file that just changed…)
           sync();
         }
       };
