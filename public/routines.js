@@ -54,6 +54,8 @@ export function createRoutinesUI(ctx) {
     const values = {};
     for (const inp of routine.inputs || []) values[inp.key] = inp.defaultValue || '';
     let prManuallyEdited = false;
+    const prInputs = (routine.inputs || []).filter((x) => x.kind === 'pr');
+    const hasPrInput = prInputs.length > 0;
 
     const actionText = routine.actionLabel || t('루틴 실행');
     const hasWriteStep = (routine.steps || []).some((s) => s.perm !== 'plan');
@@ -79,6 +81,16 @@ export function createRoutinesUI(ctx) {
         const goBtn = $('[data-go]', el);
         $('[data-cancel]', el).onclick = () => close(null);
 
+        // The detected PR line describes the current branch; say so when the typed number points elsewhere.
+        const updatePrNote = () => {
+          const note = $('[data-pr-note]', preEl);
+          if (!note) return;
+          const typed = prInputs.map((x) => String(values[x.key] || '').trim().replace(/^#/, '')).find(Boolean) || '';
+          note.textContent = typed && contextData?.pr?.number && typed !== String(contextData.pr.number)
+            ? t('입력한 PR #{n}은 현재 브랜치의 PR과 달라요. 입력한 번호로 실행해요', { n: typed })
+            : '';
+        };
+
         const drawInputs = () => {
           const list = routine.inputs || [];
           if (!list.length) {
@@ -102,7 +114,7 @@ export function createRoutinesUI(ctx) {
             const def = list.find((x) => x.key === key);
             field.oninput = () => {
               values[key] = field.value;
-              if (def?.kind === 'pr') prManuallyEdited = true;
+              if (def?.kind === 'pr') { prManuallyEdited = true; updatePrNote(); }
             };
           });
         };
@@ -119,7 +131,10 @@ export function createRoutinesUI(ctx) {
             c.dirtyCount ? `<span class="muted">${t('변경 {n}개', { n: c.dirtyCount })}</span>` : '',
           ].filter(Boolean).join(' · ');
           const prLine = c.pr
-            ? `<div class="rt-pf-row"><span class="rt-pf-k">${t('감지된 PR')}</span><span class="rt-pf-v"><a href="${esc(c.pr.url)}" target="_blank" rel="noopener">#${esc(c.pr.number)} ${esc(c.pr.title)}</a></span></div>`
+            ? `<div class="rt-pf-row"><span class="rt-pf-k">${t('감지된 PR')}</span><span class="rt-pf-v"><a href="${esc(c.pr.url)}" target="_blank" rel="noopener">#${esc(c.pr.number)} ${esc(c.pr.title)}</a><div class="small muted" data-pr-note></div></span></div>`
+            : '';
+          const noRepoWarn = hasPrInput && !c.repo
+            ? `<div class="rt-pf-row"><span class="rt-pf-k"></span><span class="rt-pf-v small rt-warn-text">${glyph('alert', 'inl')}${t('이 폴더는 GitHub 저장소가 아니에요. PR 단계가 실패할 수 있으니 저장소 폴더로 바꿔 주세요')}</span></div>`
             : '';
 
           let sessionHtml = '';
@@ -149,7 +164,9 @@ export function createRoutinesUI(ctx) {
             </div>
             ${gitLine ? `<div class="rt-pf-row"><span class="rt-pf-k">Git</span><span class="rt-pf-v">${gitLine}</span></div>` : ''}
             ${prLine}
+            ${noRepoWarn}
             ${sessionHtml}`;
+          updatePrNote();
 
           $('[data-pick-cwd]', preEl).onclick = async () => {
             const picked = await folderPicker(curCwd, { allowNew: false });
@@ -391,10 +408,12 @@ export function createRoutinesUI(ctx) {
     }
 
     const draw = () => {
-      const tokenChips = [
+      const chipsFor = (idx) => [
         ...state.inputs.filter((x) => x.key?.trim()).map((x) => ({ token: `{{${x.key.trim()}}}`, label: x.label || x.key })),
-        { token: '{{prev.output}}', label: t('이전 단계 결과') },
+        ...(idx > 0 ? [{ token: '{{prev.output}}', label: t('이전 단계 결과') }] : []),
+        ...Array.from({ length: Math.max(0, idx - 1) }, (_, j) => ({ token: `{{steps.${j + 1}.output}}`, label: t('{n}단계 결과', { n: j + 1 }) })),
         { token: '{{cwd}}', label: t('작업 폴더') },
+        { token: '{{project}}', label: t('프로젝트 이름') },
         { token: '{{branch}}', label: t('현재 브랜치') },
       ];
 
@@ -480,7 +499,7 @@ export function createRoutinesUI(ctx) {
                   <textarea rows="5" data-sk="prompt" placeholder="${t('이 단계에서 CLI에게 시킬 일을 적어주세요. 아래 변수 칩을 누르면 커서 위치에 들어가요.')}">${esc(st.prompt)}</textarea>
                 </label>
                 <div class="rt-token-chips">
-                  ${tokenChips.map((c) => `<button type="button" class="rt-tok" data-ins="${esc(c.token)}">${esc(c.token)} <span class="muted">${esc(c.label)}</span></button>`).join('')}
+                  ${chipsFor(idx).map((c) => `<button type="button" class="rt-tok" data-ins="${esc(c.token)}">${esc(c.token)} <span class="muted">${esc(c.label)}</span></button>`).join('')}
                 </div>
               </div>`;
             }).join('')}
@@ -489,7 +508,7 @@ export function createRoutinesUI(ctx) {
 
         <div class="rt-ed-footer">
           <a class="btn ghost" href="#/routines">${t('취소')}</a>
-          <button type="button" class="btn primary" id="rt-save">${t(isEdit ? '변경 저장' : '루틴 저장')}</button>
+          <button type="button" class="btn primary" id="rt-save">${isEdit ? t('변경 저장') : t('루틴 저장')}</button>
         </div>`;
 
       // Bind base fields
@@ -512,7 +531,8 @@ export function createRoutinesUI(ctx) {
         const idx = +card.dataset.inpIdx;
         $$('[data-ik]', card).forEach((f) => {
           const k = f.dataset.ik;
-          const ev = f.type === 'checkbox' || f.tagName === 'SELECT' ? 'onchange' : 'oninput';
+          // the key re-renders the variable chips, so it commits on change (blur) instead of every keystroke
+          const ev = f.type === 'checkbox' || f.tagName === 'SELECT' || k === 'key' ? 'onchange' : 'oninput';
           f[ev] = () => {
             state.inputs[idx][k] = f.type === 'checkbox' ? f.checked : f.value;
             if (k === 'kind' || k === 'key') draw();
@@ -653,21 +673,61 @@ export function createRoutinesUI(ctx) {
 
     let timer = null;
     let dead = false;
+    let busy = false;        // an action request is in flight: buttons stay disabled
+    let lastSig = '';
     const openFolds = new Set();
+    const bodyCache = new Map(); // step row id -> { key, renderedPrompt, outputText }
     let initializedDefaults = false;
     G.cleanup = () => { dead = true; clearTimeout(timer); };
+    const sessHref = (key) => `#/s/${esc(key.split(':')[0])}/${encodeURIComponent(key.split(':').slice(1).join(':'))}`;
+    const runUrl = (suffix = '') => `/api/routine-runs/${encodeURIComponent(runId)}${suffix}`;
 
-    const paint = async () => {
+    // Full prompt/output bodies are fetched only when their fold is opened (polls stay small).
+    const fillFold = async (el) => {
+      const stepId = el.dataset.stepId;
+      const kind = el.dataset.kind;
+      const key = el.dataset.key;
+      const box = $('[data-body]', el);
+      if (!stepId || !box) return;
+      let cached = bodyCache.get(stepId);
+      if (!cached || cached.key !== key) {
+        box.innerHTML = `<div class="small muted">${t('불러오는 중…')}</div>`;
+        try {
+          const d = await api(runUrl(`/steps/${encodeURIComponent(stepId)}`));
+          cached = { key, renderedPrompt: d.step.renderedPrompt || '', outputText: d.step.outputText || '' };
+          bodyCache.set(stepId, cached);
+        } catch (e) {
+          box.innerHTML = `<div class="small muted">${esc(e.message)}</div>`;
+          return;
+        }
+      }
+      if (!el.isConnected) return;
+      box.innerHTML = kind === 'prompt'
+        ? `<pre class="rt-code-full">${esc(cached.renderedPrompt)}</pre>`
+        : `<div class="rt-out-body msg-ai">${md(cached.outputText)}</div>`;
+    };
+
+    const paint = async ({ force = false } = {}) => {
       if (dead) return;
       let run;
       try {
-        const d = await api(`/api/routine-runs/${encodeURIComponent(runId)}`);
+        const d = await api(runUrl('?lite=1'));
         run = d.run;
       } catch (e) {
         v.innerHTML = `<div class="empty"><b>${t('실행 기록을 찾을 수 없어요')}</b>${esc(e.message)}</div>`;
         return;
       }
       if (dead) return;
+      const schedule = () => {
+        clearTimeout(timer);
+        if (run.status === 'running' && !dead) timer = setTimeout(() => paint(), 2500);
+      };
+
+      // Skip the repaint when nothing changed, so text selection and scroll inside open folds survive polling.
+      const sig = JSON.stringify([run.status, run.pauseReason, run.pauseDetail, run.currentStep, run.pauseRequested, run.error,
+        (run.steps || []).map((s) => [s.id, s.status, s.outputLength, s.promptLength, s.error, s.sessionKey, s.artifacts.length, s.ended])]);
+      if (!force && sig === lastSig) { schedule(); return; }
+      lastSig = sig;
 
       const snapSteps = run.snapshot?.steps || [];
       $$('details[data-fold]', v).forEach((el) => {
@@ -683,22 +743,27 @@ export function createRoutinesUI(ctx) {
         if (!attemptsByStep.has(st.stepIndex)) attemptsByStep.set(st.stepIndex, []);
         attemptsByStep.get(st.stepIndex).push(st);
       }
+      const curAttempts = attemptsByStep.get(run.currentStep) || [];
+      const stepStarted = curAttempts.length > 0;
 
       // Context-sensitive recovery / action banner (Codex #2, #3, #4)
       let bannerHtml = '';
+      const det = run.pauseDetail || {};
       if (run.status === 'paused') {
-        const det = run.pauseDetail || {};
         if (run.pauseReason === 'conflict_busy') {
           const who = det.title || det.sessionKey || toolOf(det.tool).name;
-          const msg = det.reason === 'target_session'
+          const isTarget = det.reason === 'target_session';
+          const msg = isTarget
             ? t('대상 세션({who})이 아직 응답 중이라 {n}단계 앞에서 잠시 멈췄어요.', { who, n: run.currentStep + 1 })
             : t('같은 작업 폴더에서 다른 세션({who})이 실행 중이라 {n}단계 앞에서 잠시 멈췄어요.', { who, n: run.currentStep + 1 });
           bannerHtml = `<div class="card rt-banner warn">
             <b>${glyph('alert', 'inl')}${t('작업 충돌 확인 필요')}</b>
-            <p class="small">${esc(msg)}</p>
+            <p class="small">${esc(msg)} ${esc(t('그 작업이 끝나면 자동으로 이어서 실행해요.'))}</p>
             <div class="rt-banner-acts">
-              ${det.sessionKey ? `<a class="btn sm ghost" href="#/s/${esc(det.sessionKey.split(':')[0])}/${encodeURIComponent(det.sessionKey.split(':').slice(1).join(':'))}">${t('실행 중인 세션 보기')}</a>` : ''}
-              <button type="button" class="btn sm primary" data-act="force_continue">${t('작업 확인 후 계속')}</button>
+              ${det.sessionKey ? `<a class="btn sm ghost" href="${sessHref(det.sessionKey)}">${t('실행 중인 세션 보기')}</a>` : ''}
+              ${isTarget
+                ? `<button type="button" class="btn sm primary" data-act="continue">${t('지금 다시 확인')}</button>`
+                : `<button type="button" class="btn sm primary" data-act="force_continue">${t('작업 확인 후 계속')}</button>`}
               <button type="button" class="btn sm ghost danger" data-act="stop">${t('중단')}</button>
             </div>
           </div>`;
@@ -717,21 +782,23 @@ export function createRoutinesUI(ctx) {
           bannerHtml = `<div class="card rt-banner warn">
             <b>${glyph('alert', 'inl')}${t('이전 단계 결과가 길어요')}</b>
             <p class="small">${t('이전 단계 결과({chars}자)가 권장 전달 크기({budget}자)를 넘었어요. 다음 단계로 어떻게 넘길지 골라주세요.', { chars: (det.outputChars || 0).toLocaleString(), budget: (det.budgetChars || 48000).toLocaleString() })}</p>
+            ${det.fullAllowed === false ? `<p class="small muted">${t('{name}는 프롬프트를 명령줄로 받아서 전체를 그대로 넘길 수 없어요.', { name: toolOf(det.tool).name })}</p>` : ''}
             <div class="rt-banner-acts">
               <button type="button" class="btn sm primary" data-act="out_head_tail">${t('앞·뒤 핵심만 전달')}</button>
               <button type="button" class="btn sm ghost" data-act="out_summary">${t('AI 요약해서 전달')}</button>
-              <button type="button" class="btn sm ghost" data-act="out_full">${t('전체 그대로 전달')}</button>
+              ${det.fullAllowed === false ? '' : `<button type="button" class="btn sm ghost" data-act="out_full">${t('전체 그대로 전달')}</button>`}
             </div>
           </div>`;
         } else if (run.pauseReason === 'needs_answer') {
           const sk = det.sessionKey || '';
           bannerHtml = `<div class="card rt-banner warn">
             <b>${glyph('helpCircle', 'inl')}${t('AI가 답변을 기다리고 있어요')}</b>
-            <p class="small">${esc(det.question || t('세션에서 질문에 답한 뒤 다음 단계로 이어가 주세요'))}</p>
+            ${det.question ? `<p class="small">${esc(det.question)}</p>` : ''}
+            <p class="small muted">${t('세션에서 답하면 그 답을 반영한 결과로 다음 단계를 자동으로 이어가요.')}</p>
             <div class="rt-banner-acts">
-              ${sk ? `<a class="btn sm primary" href="#/s/${esc(sk.split(':')[0])}/${encodeURIComponent(sk.split(':').slice(1).join(':'))}">${t('세션에서 답변하기')}</a>` : ''}
-              <button type="button" class="btn sm ghost" data-act="skip_as_done">${t('답변 완료 · 다음 단계로')}</button>
+              ${sk ? `<a class="btn sm primary" href="${sessHref(sk)}">${t('세션에서 답변하기')}</a>` : ''}
               <button type="button" class="btn sm ghost" data-act="retry">${t('이 단계 다시 실행')}</button>
+              <button type="button" class="btn sm ghost danger" data-act="stop">${t('중단')}</button>
             </div>
           </div>`;
         } else {
@@ -744,17 +811,24 @@ export function createRoutinesUI(ctx) {
             </div>
           </div>`;
         }
+      } else if (run.status === 'running' && run.pauseReason === 'waiting_answer') {
+        const sk = det.sessionKey || '';
+        bannerHtml = `<div class="card rt-banner warn">
+          <b>${glyph('helpCircle', 'inl')}${t('AI가 답변을 기다리고 있어요')}</b>
+          ${det.question ? `<p class="small">${esc(det.question)}</p>` : ''}
+          <p class="small muted">${t('세션에서 답하면 이 단계가 계속 진행돼요.')}</p>
+          ${sk ? `<div class="rt-banner-acts"><a class="btn sm primary" href="${sessHref(sk)}">${t('세션에서 답변하기')}</a></div>` : ''}
+        </div>`;
       } else if (run.status === 'interrupted' || run.status === 'failed') {
-        const curAttempts = attemptsByStep.get(run.currentStep) || [];
         const latest = curAttempts.at(-1);
         const links = latest?.artifacts || [];
         bannerHtml = `<div class="card rt-banner ${run.status === 'failed' ? 'err' : 'warn'}">
           <b>${glyph('alert', 'inl')}${run.status === 'interrupted' ? t('실행이 중단되어 결과 확인이 필요해요') : t('단계 실행에 실패했어요')}</b>
-          <p class="small">${esc(run.error || t('댓글 게시나 파일 수정이 이미 끝났는지 확인한 뒤, 중복 실행을 피하려면 「이미 완료됨 · 다음 단계로」를 선택해 주세요.'))}</p>
+          <p class="small">${esc(run.error || (stepStarted ? t('댓글 게시나 파일 수정이 이미 끝났는지 확인한 뒤, 중복 실행을 피하려면 「이미 완료됨 · 다음 단계로」를 선택해 주세요.') : t('{n}단계는 아직 시작되지 않았어요.', { n: run.currentStep + 1 })))}</p>
           ${links.length ? `<div class="rt-artifacts">${links.map((a) => `<a class="rt-art" href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.label)} ↗</a>`).join('')}</div>` : ''}
           <div class="rt-banner-acts">
-            <button type="button" class="btn sm primary" data-act="skip_as_done">${t('이미 완료됨 · 다음 단계로')}</button>
-            <button type="button" class="btn sm ghost" data-act="retry">${t('이 단계 다시 실행')}</button>
+            ${stepStarted ? `<button type="button" class="btn sm primary" data-act="skip_as_done">${t('이미 완료됨 · 다음 단계로')}</button>` : ''}
+            <button type="button" class="btn sm ${stepStarted ? 'ghost' : 'primary'}" data-act="retry">${stepStarted ? t('이 단계 다시 실행') : t('이 단계 실행')}</button>
             <button type="button" class="btn sm ghost danger" data-act="stop">${t('중단')}</button>
           </div>
         </div>`;
@@ -767,10 +841,12 @@ export function createRoutinesUI(ctx) {
         const stStatus = latest ? latest.status : (run.status === 'canceled' ? 'canceled' : 'pending');
         const info = toolOf(def.tool);
         const dur = latest?.started && latest?.ended ? fmtDur(latest.ended - latest.started) : '';
-        const sessionHref = latest?.sessionKey
-          ? `#/s/${esc(latest.sessionKey.split(':')[0])}/${encodeURIComponent(latest.sessionKey.split(':').slice(1).join(':'))}`
-          : '';
         const arts = latest?.artifacts || [];
+        const fold = (kind, label, len) => {
+          const id = `step-${i}-${kind === 'prompt' ? 'prompt' : 'out'}`;
+          return `<details class="rt-fold" data-fold="${id}" data-kind="${kind}" data-step-id="${esc(latest.id)}" data-key="${latest.promptLength}:${latest.outputLength}:${esc(latest.status)}"${openFolds.has(id) ? ' open' : ''}>
+            <summary>${label}</summary><div data-body></div></details>`;
+        };
 
         return `<div class="card rt-step-card ${stStatus}">
           <div class="rt-step-head">
@@ -785,15 +861,12 @@ export function createRoutinesUI(ctx) {
                 ${attempts.length > 1 ? `<span>· ${t('{n}회 시도', { n: attempts.length })}</span>` : ''}
               </div>
             </div>
-            ${sessionHref ? `<a class="btn sm ghost" href="${sessionHref}">${t('세션 열기')}</a>` : ''}
+            ${latest?.sessionKey ? `<a class="btn sm ghost" href="${sessHref(latest.sessionKey)}">${t('세션 열기')}</a>` : ''}
           </div>
           ${latest?.error ? `<p class="small rt-step-err">${esc(latest.error)}</p>` : ''}
           ${arts.length ? `<div class="rt-artifacts">${arts.map((a) => `<a class="rt-art" href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.label)} ↗</a>`).join('')}</div>` : ''}
-          ${latest?.renderedPrompt ? `<details class="rt-fold" data-fold="step-${i}-prompt"${openFolds.has(`step-${i}-prompt`) ? ' open' : ''}><summary>${t('이 단계에 전달된 프롬프트 보기')} (${latest.renderedPrompt.length.toLocaleString()}${t('자')})</summary><pre class="rt-code-full">${esc(latest.renderedPrompt)}</pre></details>` : ''}
-          ${latest?.outputText ? `<details class="rt-fold" data-fold="step-${i}-out"${openFolds.has(`step-${i}-out`) ? ' open' : ''}>
-            <summary>${t('단계 결과 전체 보기')} (${latest.outputText.length.toLocaleString()}${t('자')}${latest.outputClipped ? ` · ${t('저장 한도로 일부 생략')}` : ''})</summary>
-            <div class="rt-out-body msg-ai">${md(latest.outputText)}</div>
-          </details>` : ''}
+          ${latest?.promptLength ? fold('prompt', `${t('이 단계에 전달된 프롬프트 보기')} (${latest.promptLength.toLocaleString()}${t('자')})`) : ''}
+          ${latest?.outputLength ? fold('output', `${t('단계 결과 전체 보기')} (${latest.outputLength.toLocaleString()}${t('자')}${latest.outputClipped ? ` · ${t('저장 한도로 일부 생략')}` : ''})`) : ''}
         </div>`;
       }).join('');
 
@@ -824,36 +897,45 @@ export function createRoutinesUI(ctx) {
           <div class="rt-timeline">${stepCards}</div>
         </div>`;
 
-      // Bind actions
+      $$('details[data-step-id]', v).forEach((el) => {
+        el.addEventListener('toggle', () => { if (el.open) fillFold(el); });
+        if (el.open) fillFold(el);
+      });
+
+      // Bind actions: one request at a time, buttons disabled until it returns (a double tap must not launch twice)
+      const actBtns = () => $$('[data-act]', v).filter((b) => b.dataset.act !== 'rerun');
+      if (busy) actBtns().forEach((b) => { b.disabled = true; });
       const callAct = async (endpoint, body = {}) => {
+        if (busy) return;
+        busy = true;
+        actBtns().forEach((b) => { b.disabled = true; });
         try {
           await api(endpoint, { method: 'POST', body });
-          await paint();
         } catch (e) { toast(e.message, true); }
+        busy = false;
+        await paint({ force: true });
       };
-      $('[data-act="pause"]', v)?.addEventListener('click', () => callAct(`/api/routine-runs/${encodeURIComponent(run.id)}/pause`));
-      $('[data-act="stop"]', v)?.addEventListener('click', () => callAct(`/api/routine-runs/${encodeURIComponent(run.id)}/stop`));
-      $('[data-act="continue"]', v)?.addEventListener('click', () => callAct(`/api/routine-runs/${encodeURIComponent(run.id)}/continue`, { mode: 'continue' }));
-      $('[data-act="force_continue"]', v)?.addEventListener('click', () => callAct(`/api/routine-runs/${encodeURIComponent(run.id)}/continue`, { mode: 'continue', forceContinue: true }));
-      $('[data-act="out_head_tail"]', v)?.addEventListener('click', () => callAct(`/api/routine-runs/${encodeURIComponent(run.id)}/continue`, { mode: 'continue', outputMode: 'head_tail' }));
-      $('[data-act="out_summary"]', v)?.addEventListener('click', () => callAct(`/api/routine-runs/${encodeURIComponent(run.id)}/continue`, { mode: 'continue', outputMode: 'summary' }));
-      $('[data-act="out_full"]', v)?.addEventListener('click', () => callAct(`/api/routine-runs/${encodeURIComponent(run.id)}/continue`, { mode: 'continue', outputMode: 'full' }));
-      $('[data-act="skip_as_done"]', v)?.addEventListener('click', () => callAct(`/api/routine-runs/${encodeURIComponent(run.id)}/continue`, { mode: 'skip_as_done', forceContinue: true }));
-      $('[data-act="retry"]', v)?.addEventListener('click', () => callAct(`/api/routine-runs/${encodeURIComponent(run.id)}/continue`, { mode: 'retry', forceContinue: true }));
-      $('[data-act="rerun"]', v)?.addEventListener('click', async () => {
+      const on = (act, fn) => $$(`[data-act="${act}"]`, v).forEach((b) => b.addEventListener('click', fn));
+      on('pause', () => callAct(runUrl('/pause')));
+      on('stop', () => callAct(runUrl('/stop')));
+      on('continue', () => callAct(runUrl('/continue'), { mode: 'continue' }));
+      on('force_continue', () => callAct(runUrl('/continue'), { mode: 'continue', forceContinue: true }));
+      on('out_head_tail', () => callAct(runUrl('/continue'), { mode: 'continue', outputMode: 'head_tail' }));
+      on('out_summary', () => callAct(runUrl('/continue'), { mode: 'continue', outputMode: 'summary' }));
+      on('out_full', () => callAct(runUrl('/continue'), { mode: 'continue', outputMode: 'full' }));
+      on('skip_as_done', () => callAct(runUrl('/continue'), { mode: 'skip_as_done', forceContinue: true }));
+      on('retry', () => callAct(runUrl('/continue'), { mode: 'retry', forceContinue: true }));
+      on('rerun', async () => {
         try {
           const d = await api(`/api/routines/${encodeURIComponent(run.routineId)}`);
           await openRoutineRunSheet(d.routine, { cwd: run.cwd, originSessionKey: run.originSessionKey });
         } catch (e) { toast(e.message, true); }
       });
 
-      if (run.status === 'running' && !dead) {
-        clearTimeout(timer);
-        timer = setTimeout(paint, 2500);
-      }
+      schedule();
     };
 
-    await paint();
+    await paint({ force: true });
   }
 
   return { viewRoutines, viewRoutineEdit, viewRoutineRun, openRoutineRunSheet, pickAndRunRoutine };

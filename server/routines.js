@@ -32,6 +32,18 @@ const execFileP = promisify(execFile);
 
 export const OUTPUT_BUDGET = 48_000;        // pause & ask before stuffing >48k chars into the next CLI prompt
 export const MAX_STORED_OUTPUT = 200_000;   // hard DB cap per step output
+export const MAX_INPUT_CHARS = 100_000;     // per input value (a pasted log)
+const RUN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // finished runs (with full outputs) are pruned after 30 days
+// Antigravity receives the prompt as one command-line argument (`-p=<prompt>`): Linux caps a single argument at
+// 128 KiB (a Korean char is 3 bytes in UTF-8) and Windows caps the whole command line at 32K chars (8K via cmd.exe).
+const IS_WIN = process.platform === 'win32';
+const ARGV_PROMPT_TOOLS = new Set(['agy']);
+const ARGV_PROMPT_MAX_BYTES = IS_WIN ? 7_000 : 120_000;
+/** Max chars of earlier-step output to hand to this step's CLI in one prompt. */
+export function handoffBudget(tool) {
+  if (!ARGV_PROMPT_TOOLS.has(tool)) return OUTPUT_BUDGET;
+  return IS_WIN ? 4_000 : 30_000; // leaves room for inputs, shared memory and the work-area note
+}
 export const INPUT_KINDS = ['text', 'textarea', 'path', 'pr', 'select'];
 export const SESSION_MODES = ['new', 'current', 'reuse'];
 
@@ -403,7 +415,7 @@ export function deleteRoutine(id) {
 export function cloneRoutine(id, overrides = {}) {
   const src = getRoutine(id);
   if (!src) throw new Error(tr('루틴을 찾을 수 없어요'));
-  const baseName = overrides.name ? String(overrides.name).trim() : (src.builtin ? src.name : `${src.name} (${tr('복사본')})`);
+  const baseName = overrides.name ? String(overrides.name).trim() : `${src.name} (${tr('복사본')})`;
   return createRoutine({
     name: baseName,
     description: overrides.description ?? src.description,
@@ -500,7 +512,17 @@ async function gitFingerprint(cwd) {
     ]);
     const h = head.trim();
     const lines = status.split('\n').map((l) => l.trimEnd()).filter(Boolean).sort();
-    return JSON.stringify({ head: h, files: lines });
+    // `git status --porcelain` alone can't see a second edit to an already-modified file: add size + mtime per path.
+    const files = lines.slice(0, 2000).map((line) => {
+      const rel = line.slice(3).split(' -> ').pop().replace(/^"(.*)"$/, '$1');
+      try {
+        const st = fs.statSync(path.join(cwd, rel));
+        return `${line}\t${st.size}:${Math.round(st.mtimeMs)}`;
+      } catch {
+        return `${line}\t-`;
+      }
+    });
+    return JSON.stringify({ head: h, files });
   } catch {
     return null;
   }
@@ -517,11 +539,12 @@ function diffGitFingerprint(prevRaw, curRaw) {
   for (const f of curSet) if (!prevSet.has(f)) changed.push(f);
   for (const f of prevSet) if (!curSet.has(f)) changed.push(f);
   if (prev.head === cur.head && !changed.length) return null;
+  const label = (f) => String(f).split('\t')[0];
   return {
     prevHead: prev.head ? prev.head.slice(0, 7) : '',
     curHead: cur.head ? cur.head.slice(0, 7) : '',
     headChanged: prev.head !== cur.head,
-    changed: changed.slice(0, 20),
+    changed: [...new Set(changed.map(label))].slice(0, 20),
   };
 }
 
@@ -595,7 +618,7 @@ export async function inspectRoutineContext({ cwd, sessionKey = null } = {}) {
 }
 
 // ---------- Run serialization & queries ----------
-function pubStep(row) {
+function pubStep(row, { lite = false } = {}) {
   const active = row.run_id ? getRun(row.run_id) : null;
   return {
     id: row.id,
@@ -612,8 +635,8 @@ function pubStep(row) {
     runId: row.run_id || null,
     live: Boolean(active && active.status === 'running'),
     status: row.status,
-    renderedPrompt: row.rendered_prompt || '',
-    outputText: row.output_text || '',
+    ...(lite ? {} : { renderedPrompt: row.rendered_prompt || '', outputText: row.output_text || '' }),
+    promptLength: (row.rendered_prompt || '').length,
     outputLength: (row.output_text || '').length,
     outputClipped: Boolean(row.output_clipped),
     artifacts: parseJson(row.artifacts_json, []),
@@ -623,7 +646,7 @@ function pubStep(row) {
   };
 }
 
-function pubRun(row, { withSteps = false } = {}) {
+function pubRun(row, { withSteps = false, lite = false } = {}) {
   if (!row) return null;
   const snapshot = parseJson(row.snapshot_json, { steps: [], inputs: [] });
   const totalSteps = Array.isArray(snapshot.steps) ? snapshot.steps.length : 0;
@@ -640,8 +663,7 @@ function pubRun(row, { withSteps = false } = {}) {
     project: row.project || null,
     projectName: row.project ? projectName(row.project) : projectName(row.cwd),
     originSessionKey: row.origin_session_key || null,
-    inputs: parseJson(row.inputs_json, {}),
-    snapshot,
+    ...(withSteps ? { inputs: parseJson(row.inputs_json, {}), snapshot } : {}),
     currentStep: row.current_step,
     totalSteps,
     error: row.error || null,
@@ -650,7 +672,7 @@ function pubRun(row, { withSteps = false } = {}) {
     ended: row.ended,
   };
   if (withSteps) {
-    const steps = db.prepare('SELECT * FROM routine_run_steps WHERE routine_run_id = ? ORDER BY step_index ASC, attempt ASC').all(row.id).map(pubStep);
+    const steps = db.prepare('SELECT * FROM routine_run_steps WHERE routine_run_id = ? ORDER BY step_index ASC, attempt ASC').all(row.id).map((r) => pubStep(r, { lite }));
     out.steps = steps;
     out.pauseRequested = pendingPause.has(row.id);
   } else {
@@ -671,14 +693,28 @@ export function listRoutineRuns({ routineId = null, status = null, limit = 30 } 
   return db.prepare(sql).all(...params, lim).map((r) => pubRun(r, { withSteps: false }));
 }
 
-export function getRoutineRun(id) {
+export function getRoutineRun(id, { lite = false } = {}) {
   const row = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(id);
-  return pubRun(row, { withSteps: true });
+  return pubRun(row, { withSteps: true, lite });
+}
+
+/** Full prompt/output of one step attempt (the timeline loads these only when a fold is opened). */
+export function getRoutineRunStep(routineRunId, stepRowId) {
+  const row = db.prepare('SELECT * FROM routine_run_steps WHERE id = ? AND routine_run_id = ?').get(stepRowId, routineRunId);
+  return row ? pubStep(row) : null;
 }
 
 // ---------- In-memory runtime tracking ----------
 const activeSteps = new Map();   // runner runId -> { routineRunId, stepRowId, stepIndex, blocks, curBlock, releaseWorkspace }
 const pendingPause = new Set();  // routineRunId -> user asked to pause after current step finishes
+const launching = new Set();     // routineRunId whose next step is being prepared (blocks a second continue/retry)
+
+/** Serialize launches per routine run: a double tap on "continue" must not start the same step twice. */
+async function withLaunchLock(routineRunId, fn) {
+  if (launching.has(routineRunId)) throw Object.assign(new Error(tr('이미 다음 단계를 준비하고 있어요. 잠시 후 다시 확인해 주세요')), { code: 'BUSY' });
+  launching.add(routineRunId);
+  try { return await fn(); } finally { launching.delete(routineRunId); }
+}
 
 function setRunRow(id, patch) {
   const keys = Object.keys(patch);
@@ -717,16 +753,16 @@ function notifyRoutine(runRow, { kind, title, body }) {
   }
 }
 
-async function summarizeOutput(text, tool) {
+async function summarizeOutput(text, tool, budget = OUTPUT_BUDGET) {
   const sample = headTailClip(text, 60_000);
   const prompt = `Summarize the following previous routine step output concisely for the next AI agent step. Preserve all file paths, line numbers, error messages, URLs/links, decisions, and concrete action items without dropping trailing failures:\n\n${sample}`;
   try {
     const s = getSettings();
     const sumTool = binFor(s.memoryTool) ? s.memoryTool : (binFor(tool) ? tool : defaultTool());
     const sumModel = sumTool === s.memoryTool ? (s.memoryModel || undefined) : undefined;
-    return await oneShot({ tool: sumTool, model: sumModel, prompt, timeoutMs: 90_000, failLabel: tr('결과 요약 실패') });
+    return { text: await oneShot({ tool: sumTool, model: sumModel, prompt, timeoutMs: 90_000, failLabel: tr('결과 요약 실패') }), fallback: false };
   } catch {
-    return headTailClip(text, OUTPUT_BUDGET);
+    return { text: headTailClip(text, budget), fallback: true };
   }
 }
 
@@ -774,7 +810,8 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
   const isWriteStep = permTier(step.tool, step.perm) !== 'plan';
 
   // --- Conflict checks (Codex review #2) ---
-  if (!forceContinue) {
+  // The target session check runs even on a forced continue: one session can't run two turns at once.
+  {
     if (targetSessionKey) {
       const busy = activeRunFor(targetSessionKey);
       if (busy) {
@@ -799,8 +836,11 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
         return getRoutineRun(routineRunId);
       }
     }
+  }
+  if (!forceContinue) {
     if (isWriteStep) {
-      const other = listRuns().find((r) => r.status === 'running' && r.cwd && sameDir(r.cwd, cwd) && !activeSteps.has(r.id));
+      // Other sessions AND other routines working in this folder count; only this routine's own steps don't.
+      const other = listRuns().find((r) => r.status === 'running' && r.cwd && sameDir(r.cwd, cwd) && activeSteps.get(r.id)?.routineRunId !== routineRunId);
       if (other) {
         setRunRow(routineRunId, {
           status: 'paused',
@@ -847,38 +887,59 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
   const stepOutputs = latestStepOutputs(routineRunId, steps.length);
   const prevRaw = stepIndex > 0 ? (stepOutputs[stepIndex - 1] || '') : '';
   const refs = referencedOutputs(step.prompt, { prevOutput: prevRaw, stepOutputs });
-  const maxRefLen = refs.reduce((mx, r) => Math.max(mx, r.text.length), 0);
+  const totalRefLen = refs.reduce((sum, r) => sum + r.text.length, 0);
+  const budget = handoffBudget(step.tool);
+  const fullAllowed = !ARGV_PROMPT_TOOLS.has(step.tool);
+  if (outputMode === 'full' && !fullAllowed) outputMode = null; // would not fit on the command line: ask again
 
   let effectivePrev = prevRaw;
   let effectiveOutputs = [...stepOutputs];
+  let handoffNote = null;
 
-  if (maxRefLen > OUTPUT_BUDGET && !outputMode) {
+  if (totalRefLen > budget && !outputMode) {
     setRunRow(routineRunId, {
       status: 'paused',
       current_step: stepIndex,
       pause_reason: 'output_too_large',
-      pause_detail: JSON.stringify({ stepIndex, outputChars: maxRefLen, budgetChars: OUTPUT_BUDGET }),
+      pause_detail: JSON.stringify({ stepIndex, outputChars: totalRefLen, budgetChars: budget, fullAllowed, tool: step.tool }),
     });
     notifyRoutine(runRow, {
       kind: 'routine_paused',
       title: `⏸️ ${tr('전달할 결과가 길어요')} · ${clip(runRow.routine_name, 36)}`,
-      body: tr('이전 단계 결과({chars}자)를 다음 단계로 어떻게 넘길지 골라주세요', { chars: maxRefLen.toLocaleString() }),
+      body: tr('이전 단계 결과({chars}자)를 다음 단계로 어떻게 넘길지 골라주세요', { chars: totalRefLen.toLocaleString() }),
     });
     return getRoutineRun(routineRunId);
   }
 
-  if (maxRefLen > OUTPUT_BUDGET && outputMode === 'head_tail') {
-    effectivePrev = headTailClip(prevRaw, OUTPUT_BUDGET);
-    effectiveOutputs = stepOutputs.map((s) => headTailClip(s, OUTPUT_BUDGET));
-  } else if (maxRefLen > OUTPUT_BUDGET && outputMode === 'summary') {
-    const cache = new Map();
-    const sum = async (txt) => {
-      if (txt.length <= OUTPUT_BUDGET) return txt;
-      if (!cache.has(txt)) cache.set(txt, await summarizeOutput(txt, step.tool));
-      return cache.get(txt);
-    };
-    effectivePrev = await sum(prevRaw);
-    for (let i = 0; i < effectiveOutputs.length; i++) effectiveOutputs[i] = await sum(effectiveOutputs[i]);
+  if (totalRefLen > budget && (outputMode === 'head_tail' || outputMode === 'summary')) {
+    // Only the outputs this prompt actually references are shortened; each gets a share of the budget.
+    const share = Math.max(2_500, Math.floor(budget / Math.max(1, refs.length)));
+    const refIdx = new Set();
+    let usesPrev = false;
+    for (const m of String(step.prompt || '').matchAll(VAR_RE)) {
+      if (m[1] === 'prev.output') usesPrev = true;
+      const sm = /^steps\.(\d+)\.output$/.exec(m[1]);
+      if (sm) refIdx.add(Number(sm[1]) - 1);
+    }
+    if (outputMode === 'head_tail') {
+      if (usesPrev) effectivePrev = headTailClip(prevRaw, share);
+      for (const i of refIdx) if (i >= 0 && i < effectiveOutputs.length) effectiveOutputs[i] = headTailClip(effectiveOutputs[i], share);
+    } else {
+      const cache = new Map();
+      let fellBack = false;
+      const sum = async (txt) => {
+        if (txt.length <= share) return txt;
+        if (!cache.has(txt)) {
+          const r = await summarizeOutput(txt, step.tool, share);
+          if (r.fallback) fellBack = true;
+          cache.set(txt, r.fallback ? r.text : headTailClip(r.text, share));
+        }
+        return cache.get(txt);
+      };
+      if (usesPrev) effectivePrev = await sum(prevRaw);
+      for (const i of refIdx) if (i >= 0 && i < effectiveOutputs.length) effectiveOutputs[i] = await sum(effectiveOutputs[i]);
+      if (fellBack) handoffNote = tr('AI 요약에 실패해 앞·뒤 핵심만 전달했어요');
+    }
   }
 
   const git = await gitInfo(cwd).catch(() => null);
@@ -912,6 +973,9 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
     const mem = await withMemory({ tool: step.tool, sessionId: targetSessionId, cwd, prompt: renderedPrompt });
     const wsNote = !targetSessionId ? workspaceNote(cwd, {}) : '';
     const wirePrompt = wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt;
+    if (ARGV_PROMPT_TOOLS.has(step.tool) && Buffer.byteLength(wirePrompt, 'utf8') > ARGV_PROMPT_MAX_BYTES) {
+      throw new Error(tr('{name}는 프롬프트를 명령줄로 받아서 이 단계의 프롬프트가 너무 길어요. 입력값을 줄이거나 이 단계를 다른 CLI로 바꿔 주세요', { name: TOOLS[step.tool]?.name || step.tool }));
+    }
 
     db.prepare(`INSERT INTO routine_run_steps
       (id, routine_run_id, step_index, attempt, step_name, tool, model, effort, perm, session_mode, session_key, status, rendered_prompt, started)
@@ -919,6 +983,7 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
       stepRowId, routineRunId, stepIndex, prevAttempt + 1, step.name, step.tool, step.model || null, step.effort || null,
       step.perm, step.sessionMode, targetSessionKey, renderedPrompt, now,
     );
+    if (handoffNote) setStepRow(stepRowId, { error: handoffNote });
     setRunRow(routineRunId, { status: 'running', current_step: stepIndex, pause_reason: null, pause_detail: null, error: null, ended: null });
 
     const run = startRun({
@@ -944,10 +1009,17 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
       if (ev.t === 'session' && ev.id) {
         mem.markSeen(ev.id);
         setStepRow(stepRowId, { session_key: `${step.tool}:${ev.id}` });
+      } else if (ev.t === 'ask_done') {
+        // answered in the chat: the step keeps going
+        const cur = db.prepare('SELECT pause_reason FROM routine_runs WHERE id = ?').get(routineRunId);
+        if (cur?.pause_reason === 'waiting_answer') setRunRow(routineRunId, { pause_reason: null, pause_detail: null });
       } else if (ev.t === 'text' && ev.text) {
         tracker.curBlock += ev.text;
       } else if (ev.t === 'text_end') {
         if (tracker.curBlock) { tracker.blocks.push(tracker.curBlock); tracker.curBlock = ''; }
+        // Persist progress so a Baton restart mid-step still shows what was said/posted (e.g., the PR comment link).
+        const partial = tracker.blocks.join('\n\n').slice(0, MAX_STORED_OUTPUT);
+        try { setStepRow(stepRowId, { output_text: partial, artifacts_json: JSON.stringify(extractArtifacts(partial)) }); } catch { /* best effort */ }
       }
     };
     run.listeners.add(listener);
@@ -989,11 +1061,12 @@ export async function startRoutineRun(routineId, { cwd, originSessionKey = null,
     const raw = inputs?.[inp.key] !== undefined ? String(inputs[inp.key]) : String(inp.defaultValue || '');
     const val = raw.trim();
     if (inp.required && !val) throw new Error(tr('필수 입력값을 채워주세요: {label}', { label: inp.label }));
+    if (raw.length > MAX_INPUT_CHARS) throw new Error(tr('입력값이 너무 길어요: {label} ({n}자까지). 긴 로그는 파일로 저장한 뒤 경로를 넣어 주세요', { label: inp.label, n: MAX_INPUT_CHARS.toLocaleString() }));
     resolvedInputs[inp.key] = raw;
   }
   // Keep any extra ad-hoc keys safely
   for (const [k, v] of Object.entries(inputs || {})) {
-    if (!(k in resolvedInputs) && INPUT_KEY_RE.test(k)) resolvedInputs[k] = String(v ?? '');
+    if (!(k in resolvedInputs) && INPUT_KEY_RE.test(k)) resolvedInputs[k] = String(v ?? '').slice(0, MAX_INPUT_CHARS);
   }
 
   for (const st of mergedSteps) {
@@ -1029,7 +1102,11 @@ export async function startRoutineRun(routineId, { cwd, originSessionKey = null,
  *  - mode='retry': re-run the current step as a new attempt
  *  - mode='skip_as_done': confirm the interrupted/failed step already completed externally and advance to the next step
  */
-export async function continueRoutineRun(routineRunId, { mode = 'continue', forceContinue = false, outputMode = null, outputText = null } = {}) {
+export function continueRoutineRun(routineRunId, opts = {}) {
+  return withLaunchLock(routineRunId, () => continueUnlocked(routineRunId, opts));
+}
+
+async function continueUnlocked(routineRunId, { mode = 'continue', forceContinue = false, outputMode = null, outputText = null } = {}) {
   const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(routineRunId);
   if (!runRow) throw new Error(tr('루틴 실행 기록을 찾을 수 없어요'));
   if (runRow.status === 'running') throw new Error(tr('이미 실행 중인 루틴이에요'));
@@ -1042,17 +1119,16 @@ export async function continueRoutineRun(routineRunId, { mode = 'continue', forc
 
   if (mode === 'skip_as_done') {
     const lastAttempt = db.prepare('SELECT * FROM routine_run_steps WHERE routine_run_id = ? AND step_index = ? ORDER BY attempt DESC LIMIT 1').get(routineRunId, idx);
-    if (lastAttempt) {
-      const nextOutput = typeof outputText === 'string' && outputText.trim() ? outputText.slice(0, MAX_STORED_OUTPUT) : (lastAttempt.output_text || '');
-      const artifacts = extractArtifacts(nextOutput);
-      setStepRow(lastAttempt.id, {
-        status: 'completed',
-        output_text: nextOutput,
-        artifacts_json: JSON.stringify(artifacts),
-        error: null,
-        ended: lastAttempt.ended || Date.now(),
-      });
-    }
+    // A step that never started (failure or restart while preparing it) can't be "already done".
+    if (!lastAttempt) throw new Error(tr('이 단계는 아직 실행되지 않았어요. 「이 단계 실행」을 눌러 주세요'));
+    const nextOutput = typeof outputText === 'string' && outputText.trim() ? outputText.slice(0, MAX_STORED_OUTPUT) : (lastAttempt.output_text || '');
+    setStepRow(lastAttempt.id, {
+      status: 'completed',
+      output_text: nextOutput,
+      artifacts_json: JSON.stringify(extractArtifacts(nextOutput)),
+      error: null,
+      ended: lastAttempt.ended || Date.now(),
+    });
     const sig = await gitFingerprint(runRow.cwd);
     setRunRow(routineRunId, { git_sig: sig, pause_reason: null, pause_detail: null, error: null });
     return executeStep(routineRunId, idx + 1, { forceContinue });
@@ -1084,6 +1160,7 @@ export function pauseRoutineRun(routineRunId) {
 export function stopRoutineRun(routineRunId) {
   const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(routineRunId);
   if (!runRow) throw new Error(tr('루틴 실행 기록을 찾을 수 없어요'));
+  if (runRow.status === 'completed' || runRow.status === 'canceled') throw new Error(tr('이미 종료된 루틴이에요'));
   pendingPause.delete(routineRunId);
   const runningStep = db.prepare("SELECT * FROM routine_run_steps WHERE routine_run_id = ? AND status = 'running' ORDER BY attempt DESC LIMIT 1").get(routineRunId);
   if (runningStep?.run_id) {
@@ -1100,7 +1177,31 @@ export function stopRoutineRun(routineRunId) {
 }
 
 // ---------- Runner completion hook ----------
+/** Routine runs paused on this finished run: a busy session/folder freed up, or the user answered the step's question. */
+function resumeWaiters(run) {
+  const sessionKey = run.sessionId ? `${run.tool}:${run.sessionId}` : null;
+  const paused = db.prepare("SELECT * FROM routine_runs WHERE status = 'paused' AND pause_reason IN ('conflict_busy', 'needs_answer')").all();
+  for (const row of paused) {
+    const det = parseJson(row.pause_detail, {}) || {};
+    if (row.pause_reason === 'conflict_busy' && det.runId === run.id) {
+      // what we waited for is done: re-check and continue (not forced — the checks run again)
+      continueRoutineRun(row.id, { mode: 'continue' }).catch(() => {});
+    } else if (row.pause_reason === 'needs_answer' && sessionKey && det.sessionKey === sessionKey && !run.stopped) {
+      if (run.status !== 'done') continue; // the answer turn failed: stay paused so the user can retry
+      if (run.deferredAsk?.questions?.length) {
+        // asked again: keep waiting on the new question
+        setRunRow(row.id, { pause_detail: JSON.stringify({ ...det, question: run.deferredAsk.questions[0]?.question || '' }) });
+        continue;
+      }
+      // The user answered in the chat and that turn finished: its reply is this step's real result.
+      const answer = String(run.result?.result || run.lastText || '').slice(0, MAX_STORED_OUTPUT);
+      continueRoutineRun(row.id, { mode: 'skip_as_done', outputText: answer || null }).catch(() => {});
+    }
+  }
+}
+
 bus.on('run_end', async (run) => {
+  try { resumeWaiters(run); } catch { /* never break the runner */ }
   const tracker = activeSteps.get(run.id);
   if (!tracker) return;
   activeSteps.delete(run.id);
@@ -1150,13 +1251,16 @@ bus.on('run_end', async (run) => {
       output_text: storedOutput,
       output_clipped: clipped,
       artifacts_json: JSON.stringify(artifacts),
-      error: null,
       ended: now,
     });
-    const sig = await gitFingerprint(runRow.cwd);
     const snapshot = parseJson(runRow.snapshot_json, { steps: [] });
     const totalSteps = (snapshot.steps || []).length;
     const nextIndex = stepIndex + 1;
+    // After a read-only step any working-tree change came from outside the routine: keep the old fingerprint so
+    // the next write step notices it. After a write step the step's own edits become the new baseline.
+    const doneDef = (snapshot.steps || [])[stepIndex];
+    const wroteFiles = !doneDef || permTier(doneDef.tool, doneDef.perm) !== 'plan';
+    const sig = wroteFiles ? await gitFingerprint(runRow.cwd) : runRow.git_sig;
 
     if (nextIndex >= totalSteps) {
       setRunRow(routineRunId, { status: 'completed', current_step: totalSteps, git_sig: sig, pause_reason: null, pause_detail: null, ended: now });
@@ -1180,9 +1284,9 @@ bus.on('run_end', async (run) => {
       return;
     }
 
-    setRunRow(routineRunId, { current_step: nextIndex, git_sig: sig });
+    setRunRow(routineRunId, { current_step: nextIndex, git_sig: sig, pause_reason: null, pause_detail: null });
     try {
-      await executeStep(routineRunId, nextIndex);
+      await withLaunchLock(routineRunId, () => executeStep(routineRunId, nextIndex));
     } catch (e) {
       setRunRow(routineRunId, { status: 'failed', current_step: nextIndex, error: e.message, ended: Date.now() });
       notifyRoutine(runRow, {
@@ -1209,6 +1313,8 @@ bus.on('run_end', async (run) => {
     setRunRow(routineRunId, {
       status: run.stopped ? 'canceled' : 'failed',
       current_step: stepIndex,
+      pause_reason: null,
+      pause_detail: null,
       error: errMsg,
       ended: now,
     });
@@ -1216,15 +1322,43 @@ bus.on('run_end', async (run) => {
       notifyRoutine(runRow, {
         kind: 'routine_error',
         title: `⚠️ ${tr('루틴 실패')} · ${clip(runRow.routine_name, 40)}`,
-        body: `${stepIndex + 1}단계 · ${clip(errMsg, 120)}`,
+        body: tr('{n}단계 · {msg}', { n: stepIndex + 1, msg: clip(errMsg, 120) }),
       });
     }
   }
 });
 
+bus.on('run_ask', (run) => {
+  const tracker = activeSteps.get(run.id);
+  if (!tracker || !run.pendingAsk?.input?.questions?.length) return; // MCP asks end the turn: run_end pauses them
+  const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(tracker.routineRunId);
+  if (!runRow || runRow.status !== 'running') return;
+  const question = String(run.pendingAsk.input.questions[0]?.question || '');
+  const sessionKey = run.sessionId ? `${run.tool}:${run.sessionId}` : null;
+  setRunRow(runRow.id, { pause_reason: 'waiting_answer', pause_detail: JSON.stringify({ stepIndex: tracker.stepIndex, sessionKey, question }) });
+  notifyRoutine(runRow, {
+    kind: 'routine_paused',
+    title: `❓ ${tr('루틴 답변 필요')} · ${clip(runRow.routine_name, 36)}`,
+    body: clip(question || tr('{n}단계에서 AI가 질문했어요', { n: tracker.stepIndex + 1 }), 140),
+  });
+});
+
+/** Drop finished runs (and their full step outputs) older than 30 days. */
+export function pruneRoutineRuns(now = Date.now()) {
+  const cutoff = now - RUN_RETENTION_MS;
+  const old = db.prepare("SELECT id FROM routine_runs WHERE status IN ('completed', 'canceled', 'failed') AND COALESCE(ended, updated) < ?").all(cutoff);
+  for (const { id } of old) {
+    db.prepare('DELETE FROM routine_run_steps WHERE routine_run_id = ?').run(id);
+    db.prepare('DELETE FROM routine_runs WHERE id = ?').run(id);
+  }
+  return old.length;
+}
+
 /** Recover any runs that were in-flight when Baton last stopped (Codex review #3). */
 export function initRoutines() {
   const now = Date.now();
+  try { pruneRoutineRuns(now); } catch { /* ignore */ }
+  setInterval(() => { try { pruneRoutineRuns(); } catch { /* ignore */ } }, 24 * 60 * 60 * 1000).unref();
   const interrupted = db.prepare("SELECT id FROM routine_runs WHERE status = 'running'").all();
   if (!interrupted.length) return 0;
   db.exec('BEGIN');
@@ -1232,7 +1366,7 @@ export function initRoutines() {
     db.prepare("UPDATE routine_run_steps SET status = 'interrupted', error = COALESCE(error, ?), ended = COALESCE(ended, ?) WHERE status = 'running'").run(
       tr('서버 재시작으로 중단되었어요. 결과를 확인한 뒤 다음 단계로 이어가거나 다시 실행해 주세요'), now,
     );
-    db.prepare("UPDATE routine_runs SET status = 'interrupted', pause_reason = 'interrupted', updated = ? WHERE status = 'running'").run(now);
+    db.prepare("UPDATE routine_runs SET status = 'interrupted', pause_reason = 'interrupted', pause_detail = NULL, updated = ? WHERE status = 'running'").run(now);
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');

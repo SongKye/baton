@@ -1674,6 +1674,7 @@ svg.i.inl { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right:
 .rt-banner { padding: 14px; margin-top: 12px; display: flex; flex-direction: column; gap: 8px; border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
 .rt-banner.warn { border-color: color-mix(in srgb, var(--warn) 48%, var(--border)); background: color-mix(in srgb, var(--warn) 7%, var(--surface)); }
 .rt-banner.err { border-color: color-mix(in srgb, var(--danger) 48%, var(--border)); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
+.rt-warn-text { color: var(--warn); }
 .rt-banner p { margin: 0; line-height: 1.45; }
 .rt-banner-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
 .rt-timeline { display: flex; flex-direction: column; gap: 10px; }

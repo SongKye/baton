@@ -13,7 +13,7 @@ import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, runTitle, ac
 import { permissionCatalogs, isValidPerm, normalizePerm } from './permissions.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
-import { listRoutines, getRoutine, createRoutine, updateRoutine, deleteRoutine, cloneRoutine, inspectRoutineContext, listRoutineRuns, getRoutineRun, startRoutineRun, continueRoutineRun, pauseRoutineRun, stopRoutineRun, initRoutines } from './routines.js';
+import { listRoutines, getRoutine, createRoutine, updateRoutine, deleteRoutine, cloneRoutine, inspectRoutineContext, listRoutineRuns, getRoutineRun, getRoutineRunStep, startRoutineRun, continueRoutineRun, pauseRoutineRun, stopRoutineRun, initRoutines } from './routines.js';
 import { vapidPublicKey, notify, setPublicOrigin } from './push.js';
 import { allLimits } from './limits.js';
 import { trashSession, restoreSession, listTrash, emptyTrash, startTrashPurge, cleanupReason } from './trash.js';
@@ -987,8 +987,12 @@ route('GET', '/api/routine-runs', async (req, url) => ({
   }),
 }));
 route('GET', '/api/routine-runs/:id', async (req, url, { id }) => {
-  const run = getRoutineRun(decodeURIComponent(id));
+  const run = getRoutineRun(decodeURIComponent(id), { lite: url.searchParams.get('lite') === '1' });
   return run ? { run } : [404, { error: tr('루틴 실행 기록을 찾을 수 없어요') }];
+});
+route('GET', '/api/routine-runs/:id/steps/:stepId', async (req, url, { id, stepId }) => {
+  const step = getRoutineRunStep(decodeURIComponent(id), decodeURIComponent(stepId));
+  return step ? { step } : [404, { error: tr('루틴 실행 기록을 찾을 수 없어요') }];
 });
 route('POST', '/api/routine-runs/:id/continue', async (req, url, { id }) => {
   const b = await body(req);

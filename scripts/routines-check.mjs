@@ -30,7 +30,8 @@ if (!process.argv.includes('--child')) {
 import readline from 'node:readline';
 const [tool, ...args] = process.argv.slice(2);
 const emit = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
-const sid = tool + '-rt-' + Math.random().toString(36).slice(2, 8);
+const resumeAt = args.indexOf('--resume');
+const sid = resumeAt >= 0 ? args[resumeAt + 1] : tool + '-rt-' + Math.random().toString(36).slice(2, 8);
 function respond(prompt) {
   emit(tool === 'claude' ? { type: 'system', subtype: 'init', session_id: sid } : { type: 'thread.started', thread_id: sid });
   let out = 'DEFAULT_OK';
@@ -44,6 +45,11 @@ function respond(prompt) {
     out = 'HEAD_MARKER_52K ' + 'B'.repeat(52000) + ' END_STACK_TRACE_777';
   } else if (prompt.includes('__ECHO_PROMPT__')) {
     out = 'RECEIVED::' + prompt;
+  } else if (prompt.includes('__ANSWER__')) {
+    out = 'ANSWERED_RESULT_42';
+  } else if (prompt.includes('__WAIT_LONG__')) {
+    setTimeout(() => finish(true, 'LONG_DONE'), 1200);
+    return;
   } else if (prompt.includes('__WAIT_SLOW__')) {
     setTimeout(() => finish(true, 'SLOW_DONE'), 150);
     return;
@@ -257,10 +263,100 @@ if (tool === 'claude' && args.includes('--input-format')) {
   assert.equal(resumedDone.steps.filter((s) => s.stepIndex === 0).length, 2); // did NOT create attempt 3
   assert.equal(resumedDone.steps.filter((s) => s.stepIndex === 1).length, 1);
 
+  // 8. Review fixes (#189): regression scenarios
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  const twoStep = (name, second = { perm: 'auto', prompt: '__WAIT_SLOW__' }) => routines.createRoutine({
+    name,
+    steps: [
+      { name: 'Read', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__WAIT_SLOW__' },
+      { name: 'Write', tool: 'codex', sessionMode: 'new', ...second },
+    ],
+  });
+  const pausedAfterStep1 = async (routine) => {
+    const r = await routines.startRoutineRun(routine.id, { cwd: repoDir });
+    routines.pauseRoutineRun(r.id);
+    await waitForRun(r.id, (x) => x.status === 'paused');
+    return r;
+  };
+  const settle = (id) => waitForRun(id, (r) => r.status !== 'running');
+
+  // 8a. A double tap on "continue" launches the step once and never flips the run to failed.
+  const dbl = await pausedAfterStep1(twoStep('Double Continue', { perm: 'plan', prompt: '__WAIT_SLOW__' }));
+  const both = await Promise.allSettled([routines.continueRoutineRun(dbl.id), routines.continueRoutineRun(dbl.id)]);
+  assert.equal(both.filter((x) => x.status === 'fulfilled').length, 1);
+  assert.equal(both.find((x) => x.status === 'rejected').reason.code, 'BUSY');
+  assert.equal(routines.getRoutineRun(dbl.id).status, 'running');
+  assert.equal((await settle(dbl.id)).status, 'completed');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM routine_run_steps WHERE routine_run_id = ? AND step_index = 1').get(dbl.id).n, 1);
+
+  // 8b. Re-editing a file that was already dirty is still an external change.
+  await fs.writeFile(path.join(repoDir, 'app.txt'), 'dirty before start\n');
+  const reEdit = await pausedAfterStep1(twoStep('Re-edit Dirty File'));
+  await fs.writeFile(path.join(repoDir, 'app.txt'), 'edited again while paused, longer\n');
+  const reEditCheck = await routines.continueRoutineRun(reEdit.id);
+  assert.equal(reEditCheck.pauseReason, 'conflict_dirty');
+  assert(reEditCheck.pauseDetail.changed.some((l) => l.includes('app.txt') && !l.includes('\t')));
+  await routines.stopRoutineRun(reEdit.id);
+
+  // 8c. Edits made WHILE a read-only step runs are caught before the next write step (no manual pause involved).
+  const during = await routines.startRoutineRun(twoStep('Edit During Read Step', { perm: 'auto', prompt: '__WAIT_SLOW__' }).id, { cwd: repoDir });
+  await fs.writeFile(path.join(repoDir, 'app.txt'), 'edited during step 1\n');
+  const duringDone = await waitForRun(during.id, (r) => r.status !== 'running');
+  assert.equal(duringDone.pauseReason, 'conflict_dirty');
+  await routines.stopRoutineRun(during.id);
+
+  // 8d. Two routines writing in one folder: the second waits, then resumes by itself when the first finishes.
+  const writer = routines.createRoutine({ name: 'Writer', steps: [{ name: 'W', tool: 'codex', perm: 'auto', sessionMode: 'new', prompt: '__WAIT_LONG__' }] });
+  const w1 = await routines.startRoutineRun(writer.id, { cwd: repoDir });
+  const w2 = await routines.startRoutineRun(writer.id, { cwd: repoDir });
+  assert.equal(w1.status, 'running');
+  assert.equal(w2.status, 'paused');
+  assert.equal(w2.pauseReason, 'conflict_busy');
+  assert.equal(w2.pauseDetail.reason, 'same_folder');
+  assert.equal((await settle(w1.id)).status, 'completed');
+  assert.equal((await waitForRun(w2.id, (r) => r.status === 'completed' || r.status === 'failed')).status, 'completed');
+
+  // 8e. "Already done" can't skip a step that never started (restart while preparing it).
+  const gap = await pausedAfterStep1(twoStep('Never Started Step', { perm: 'plan', prompt: '__WAIT_SLOW__' }));
+  db.prepare("UPDATE routine_runs SET status = 'running' WHERE id = ?").run(gap.id);
+  routines.initRoutines();
+  await assert.rejects(routines.continueRoutineRun(gap.id, { mode: 'skip_as_done', forceContinue: true }));
+  await routines.continueRoutineRun(gap.id, { mode: 'retry' });
+  const gapDone = await settle(gap.id);
+  assert.equal(gapDone.status, 'completed');
+  assert.deepEqual(gapDone.steps.map((x) => x.stepIndex), [0, 1]);
+
+  // 8f. Stop can't rewrite a finished run.
+  assert.throws(() => routines.stopRoutineRun(gap.id));
+  assert.equal(routines.getRoutineRun(gap.id).status, 'completed');
+
+  // 8g. After the user answers a step's question in the chat, that reply becomes the step's output and the run goes on.
+  const ask = await pausedAfterStep1(routines.createRoutine({
+    name: 'Answer Capture',
+    steps: [
+      { name: 'Ask', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__WAIT_SLOW__' },
+      { name: 'Use', tool: 'codex', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ {{prev.output}}' },
+    ],
+  }));
+  const askStep = routines.getRoutineRun(ask.id).steps[0];
+  db.prepare("UPDATE routine_run_steps SET status = 'interrupted', output_text = 'Which option?' WHERE id = ?").run(askStep.id);
+  db.prepare("UPDATE routine_runs SET current_step = 0, pause_reason = 'needs_answer', pause_detail = ? WHERE id = ?")
+    .run(JSON.stringify({ stepIndex: 0, sessionKey: askStep.sessionKey, question: 'Which option?' }), ask.id);
+  const { startRun } = await import('../server/runner.js');
+  startRun({ tool: 'claude', sessionId: askStep.sessionKey.split(':')[1], cwd: repoDir, prompt: '__ANSWER__ option A', perm: 'plan' });
+  const answered = await waitForRun(ask.id, (r) => r.status === 'completed' || r.status === 'failed');
+  assert.equal(answered.status, 'completed');
+  assert.equal(answered.steps[0].outputText, 'ANSWERED_RESULT_42');
+  assert(answered.steps[1].renderedPrompt.includes('ANSWERED_RESULT_42'));
+
+  // 8h. Antigravity gets the prompt on the command line: its handoff budget is smaller and "full" isn't offered.
+  assert(routines.handoffBudget('agy') < routines.handoffBudget('claude'));
+  await sleep(10);
+
   // 7. Context inspection returns git branch & folder info
   const ctx = await routines.inspectRoutineContext({ cwd: repoDir });
   assert.equal(ctx.branch, 'main');
-  assert.equal(ctx.dirtyCount, 1);
+  assert.equal(ctx.dirtyCount, 1); // app.txt
 
   routines.deleteRoutine(updated.id);
   assert.equal(routines.getRoutine(updated.id), null);

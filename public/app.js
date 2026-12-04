@@ -825,8 +825,9 @@ const routes = [
   [/^#\/scheduled$/, viewScheduled, 'tools'],
   [/^#\/routines$/, () => ROUTINES.viewRoutines(), 'tools'],
   [/^#\/routines\/new$/, () => ROUTINES.viewRoutineEdit(null), 'tools'],
-  [/^#\/routines\/edit\/(.+)$/, (m) => ROUTINES.viewRoutineEdit(decodeURIComponent(m[1])), 'tools'],
-  [/^#\/routines\/run\/(.+)$/, (m) => ROUTINES.viewRoutineRun(decodeURIComponent(m[1])), 'tools'],
+  // handlers get the capture groups, already decoded
+  [/^#\/routines\/edit\/(.+)$/, ([id]) => ROUTINES.viewRoutineEdit(id), 'tools'],
+  [/^#\/routines\/run\/(.+)$/, ([id]) => ROUTINES.viewRoutineRun(id), 'tools'],
 ];
 
 async function render() {
