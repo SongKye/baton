@@ -1,13 +1,16 @@
-// User-customizable Routines (Stage 1: general-purpose presets + multi-step sequential pipelines).
+// User-customizable Routines (Stage 1 + Stage 2: conditional loops, approval gates, PR cross-review starter).
 //
 // Design principles (#184):
 //  - General-purpose: works for log analysis, PR reviews, release summaries, test triage, etc.
 //    Each step runs its chosen CLI/model/effort/permission directly — no GitHub-specific posting proxy.
-//  - Snapshot immutability: every run freezes the routine's version, inputs and steps at launch time so
-//    editing a routine never mutates an in-flight run.
+//  - Snapshot immutability: every run freezes the routine's version, inputs, steps and loop rules at launch
+//    time so editing a routine never mutates an in-flight run.
 //  - Full output handoff: {{prev.output}} / {{steps.N.output}} keep the step's full assistant response
 //    (never clipped to runner.js's 4,000-char UI done preview), with an explicit pause/choice guard when
 //    a handoff exceeds the prompt budget (48k chars).
+//  - Conditional loops & commit-pinned approval gates: structured VERDICT markers (PASS / RETRY / NEEDS_USER)
+//    with oneShot() fallback, explicit pause when unclear or an expected PR comment link is missing, clear
+//    last-round exhaustion actions, and commit-pinned manual approval (opt-in auto-approve resets on step edit).
 //  - Conflict & restart safety: checks active runs in the target session/folder and external git changes
 //    before write steps; server restarts mark in-flight steps as `interrupted` so users explicitly choose
 //    between "Already done · continue next step" (avoiding duplicate side effects) and "Retry this step".
@@ -46,6 +49,8 @@ export function handoffBudget(tool) {
 }
 export const INPUT_KINDS = ['text', 'textarea', 'path', 'pr', 'select'];
 export const SESSION_MODES = ['new', 'current', 'reuse'];
+export const EXPECT_ARTIFACTS = ['', 'pr_comment', 'url'];
+export const VERDICTS = ['PASS', 'RETRY', 'NEEDS_USER', 'UNCLEAR'];
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS routines (
@@ -108,6 +113,18 @@ CREATE INDEX IF NOT EXISTS idx_routine_runs_created ON routine_runs(created DESC
 CREATE INDEX IF NOT EXISTS idx_routine_run_steps_run ON routine_run_steps(routine_run_id, step_index, attempt);
 `);
 
+// Stage 2 schema migrations (idempotent for existing baton.db databases)
+try { db.exec('ALTER TABLE routines ADD COLUMN loop_json TEXT'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_runs ADD COLUMN current_round INTEGER NOT NULL DEFAULT 1'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_runs ADD COLUMN max_rounds_override INTEGER'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_runs ADD COLUMN reviewed_commit_json TEXT'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_runs ADD COLUMN approved_sha TEXT'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN round INTEGER NOT NULL DEFAULT 1'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN verdict TEXT'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN verdict_source TEXT'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN verdict_summary TEXT'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN approval_json TEXT'); } catch { /* exists */ }
+
 const parseJson = (raw, fallback) => {
   if (!raw) return fallback;
   try { return JSON.parse(raw); } catch { return fallback; }
@@ -119,6 +136,12 @@ function defaultTool(prefer = null) {
   return prefer && TOOL_IDS.includes(prefer) ? prefer : 'claude';
 }
 
+function otherTool(primary, prefer = 'codex') {
+  if (prefer && prefer !== primary && TOOL_IDS.includes(prefer) && binFor(prefer)) return prefer;
+  for (const id of TOOL_IDS) if (id !== primary && binFor(id)) return id;
+  return primary;
+}
+
 function defaultPermForTool(tool) {
   const s = getSettings();
   const tp = s.toolPerms?.[tool];
@@ -126,12 +149,134 @@ function defaultPermForTool(tool) {
   return isValidPerm(tool, s.defaultPerm) ? s.defaultPerm : 'auto';
 }
 
-// ---------- Built-in starter templates (safe for Stage 1: no auto-merge/deploy before Stage 2 approval gates) ----------
+// ---------- Built-in starter templates ----------
 export function builtinRoutines() {
   const primary = defaultTool('claude');
-  const reviewer = defaultTool('codex');
+  const reviewer = otherTool(primary, 'codex');
   const ko = lang() === 'ko';
   return [
+    {
+      id: 'builtin:pr-cross-review',
+      builtin: true,
+      name: tr('PR 교차 리뷰 · 수정 & 머지 루프'),
+      description: tr('리뷰어 CLI가 PR에 댓글을 남기고 현재 세션이 수정·푸시하는 과정을 최대 3회 반복한 뒤, 사람 확인(커밋 고정 승인)을 거쳐 머지해요'),
+      actionLabel: tr('교차 리뷰 시작하고 PR에 댓글 남기기'),
+      scope: 'global',
+      project: null,
+      version: 1,
+      inputs: [
+        { key: 'pr', label: tr('PR 번호'), kind: 'pr', required: true, defaultValue: '', placeholder: tr('예: 189') },
+        { key: 'focus', label: tr('중점 확인 사항 (선택)'), kind: 'text', required: false, defaultValue: '', placeholder: tr('예: 모바일 UX, 권한 체크, 동시성/재개 안전성') },
+      ],
+      loop: {
+        enabled: true,
+        fromStep: 0,
+        toStep: 1,
+        checkStep: 0,
+        maxRounds: 3,
+        useAiFallback: true,
+      },
+      steps: [
+        {
+          id: 'review',
+          name: tr('PR 교차 리뷰 & 코멘트 게시'),
+          tool: reviewer,
+          model: '',
+          effort: '',
+          perm: 'auto',
+          sessionMode: 'reuse',
+          expectArtifact: 'pr_comment',
+          approval: null,
+          prompt: ko
+            ? 'PR #{{pr}}의 최신 변경사항을 꼼꼼히 리뷰해 주세요. (현재 {{round}}/{{maxRounds}}라운드)\n중점 확인 사항: {{focus}}\n\n확인 기준:\n1. 기능 결함, 회귀 위험, 엣지 케이스, 보안·권한 누수 여부\n2. 실제 유저 사용성(UX), 안내 문구 명확성, 예외·복구 흐름\n\n검토 내용을 PR #{{pr}}에 GitHub 코멘트(`gh pr comment {{pr}}`)로 게시해 주세요. 최종 응답에는 게시한 코멘트 URL과 핵심 요약(또는 문제 없음 확인)을 포함하고, 반드시 마지막 줄에 아래 형식 중 하나를 단독으로 적어 주세요:\n- `VERDICT: PASS` (치명적·보완 필요 이슈 없음, 머지 확인으로 진행 가능)\n- `VERDICT: RETRY — <수정해야 할 핵심 항목 한 줄 요약>` (수정 후 재리뷰 필요)\n- `VERDICT: NEEDS_USER — <사용자 판단이 필요한 사유>` (제품/설계 결정이 필요함)'
+            : 'Thoroughly review the latest changes on PR #{{pr}} (round {{round}}/{{maxRounds}}).\nFocus areas: {{focus}}\n\nCheck:\n1. Functional bugs, regression risks, edge cases, security/permission leaks\n2. End-user UX, copy clarity, error/recovery flows\n\nPost your review as a GitHub PR comment (`gh pr comment {{pr}}`). Include the posted comment URL and a concise summary in your final response, and end with exactly one of these lines on its own:\n- `VERDICT: PASS` (no blocking issues; ready for merge approval)\n- `VERDICT: RETRY — <one-line summary of fixes needed>` (needs fixes and re-review)\n- `VERDICT: NEEDS_USER — <reason human input is required>` (needs a product/design decision)',
+        },
+        {
+          id: 'fix',
+          name: tr('리뷰 반영 수정 · 테스트 & 푸시'),
+          tool: primary,
+          model: '',
+          effort: '',
+          perm: 'auto',
+          sessionMode: 'current',
+          expectArtifact: '',
+          approval: null,
+          prompt: ko
+            ? 'PR #{{pr}}에 대한 {{round}}라운드 리뷰 피드백을 반영해 수정하고 푸시해 주세요.\n\n[리뷰 결과]\n{{prev.output}}\n\n작업 순서:\n1. 지적된 항목을 코드에서 직접 확인하고 타당한 결함·개선점을 최소 변경으로 수정\n2. 관련 테스트와 검증 명령을 실행해 통과 확인\n3. 변경사항을 커밋하고 현재 PR 브랜치에 푸시\n4. 반영한 수정 내역, 테스트 결과, (있다면) 보류한 항목과 이유를 간결하게 요약'
+            : 'Address the round {{round}} review feedback for PR #{{pr}} and push your fixes.\n\n[Review Feedback]\n{{prev.output}}\n\nSteps:\n1. Verify each finding in the codebase and apply clean, minimal fixes for valid issues\n2. Run relevant tests/checks and confirm they pass\n3. Commit and push the updates to the PR branch\n4. Summarize what was fixed, test results, and any intentionally deferred items with rationale',
+        },
+        {
+          id: 'merge',
+          name: tr('PR 머지'),
+          tool: primary,
+          model: '',
+          effort: '',
+          perm: 'auto',
+          sessionMode: 'current',
+          expectArtifact: '',
+          approval: {
+            required: true,
+            autoApprove: false,
+            guardCommit: true,
+            label: tr('머지 승인하고 실행'),
+          },
+          prompt: ko
+            ? '사용자가 커밋 `{{approved.sha}}` 기준으로 PR #{{pr}} 머지를 승인했어요.\n\n1. PR #{{pr}}의 CI 검사 상태와 최신 커밋이 `{{approved.sha}}`와 일치하는지 확인해 주세요.\n2. 문제가 없으면 `gh pr merge {{pr}} --squash --match-head-commit {{approved.sha}}` (또는 저장소 기본 머지 방식, `{{approved.sha}}`가 비어 있으면 `--match-head-commit` 생략)로 머지해 주세요.\n3. 머지된 PR 링크와 머지 커밋 해시를 마지막 응답에 남겨 주세요.'
+            : 'The user approved merging PR #{{pr}} at commit `{{approved.sha}}`.\n\n1. Verify CI checks are passing and the PR head commit still matches `{{approved.sha}}`.\n2. If clear, merge PR #{{pr}} using `gh pr merge {{pr}} --squash --match-head-commit {{approved.sha}}` (or repo default; omit `--match-head-commit` if `{{approved.sha}}` is empty).\n3. Report the merged PR URL and merge commit hash in your final response.',
+        },
+      ],
+    },
+    {
+      id: 'builtin:test-fix-loop',
+      builtin: true,
+      name: tr('테스트 · 빌드 통과 루프'),
+      description: tr('테스트·빌드를 실행해 실패 원인을 분석하고 수정하는 과정을 통과하거나 최대 3회까지 반복해요'),
+      actionLabel: tr('테스트 통과 루프 시작'),
+      scope: 'global',
+      project: null,
+      version: 1,
+      inputs: [
+        { key: 'cmd', label: tr('실행할 테스트 · 빌드 명령'), kind: 'text', required: true, defaultValue: 'npm test', placeholder: tr('예: npm test · pytest · cargo test') },
+      ],
+      loop: {
+        enabled: true,
+        fromStep: 0,
+        toStep: 1,
+        checkStep: 0,
+        maxRounds: 3,
+        useAiFallback: true,
+      },
+      steps: [
+        {
+          id: 'test',
+          name: tr('테스트 실행 & 실패 분석'),
+          tool: primary,
+          model: '',
+          effort: '',
+          perm: 'auto',
+          sessionMode: 'reuse',
+          expectArtifact: '',
+          approval: null,
+          prompt: ko
+            ? '현재 작업 폴더({{cwd}})에서 `{{cmd}}`를 실행하고 결과를 점검해 주세요. (현재 {{round}}/{{maxRounds}}라운드, 이 단계에서는 코드를 수정하지 말고 실행·분석만 하세요)\n\n실패가 있다면 실패한 테스트 이름, 핵심 에러 메시지, 의심 파일·라인을 정확히 정리해 주세요.\n반드시 마지막 줄에 아래 형식 중 하나를 단독으로 적어 주세요:\n- `VERDICT: PASS` (모든 테스트·빌드 통과)\n- `VERDICT: RETRY — <실패 요약 한 줄>` (코드 수정이 필요함)\n- `VERDICT: NEEDS_USER — <사유>` (환경 설정·외부 키 등 사람 확인 필요)'
+            : 'Run `{{cmd}}` in {{cwd}} and analyze the output (round {{round}}/{{maxRounds}}; do not edit code in this step).\n\nIf anything fails, list the exact failing tests, key error messages, and suspected files/lines.\nEnd with exactly one of these lines on its own:\n- `VERDICT: PASS` (all tests/builds passed)\n- `VERDICT: RETRY — <one-line failure summary>` (code fix needed)\n- `VERDICT: NEEDS_USER — <reason>` (environment/credentials/human action required)',
+        },
+        {
+          id: 'fix',
+          name: tr('실패 원인 수정'),
+          tool: primary,
+          model: '',
+          effort: '',
+          perm: 'auto',
+          sessionMode: 'current',
+          expectArtifact: '',
+          approval: null,
+          prompt: ko
+            ? '{{round}}라운드 테스트 실패 분석 결과를 바탕으로 근본 원인을 최소 변경으로 수정해 주세요.\n\n[테스트 실패 분석]\n{{prev.output}}\n\n수정 후 어떤 파일의 무엇을 고쳤는지 간결하게 정리해 주세요.'
+            : 'Fix the root cause of the round {{round}} test failures with clean, minimal changes.\n\n[Failure Analysis]\n{{prev.output}}\n\nBriefly summarize which files and lines you changed.',
+        },
+      ],
+    },
     {
       id: 'builtin:log-analysis',
       builtin: true,
@@ -194,6 +339,8 @@ export function builtinRoutines() {
           effort: '',
           perm: 'auto',
           sessionMode: 'new',
+          expectArtifact: 'pr_comment',
+          approval: null,
           prompt: ko
             ? 'PR #{{pr}}의 변경사항을 꼼꼼하게 리뷰해 주세요.\n중점 확인 사항: {{focus}}\n\n확인 기준:\n1. 기능 결함, 회귀 위험, 엣지 케이스, 보안·권한 문제가 없는지\n2. 실제 유저 사용성(UX), 문구 명확성, 예외 상황 안내가 괜찮은지\n\n검토 내용을 PR #{{pr}}에 GitHub 코멘트(`gh pr comment {{pr}}`)로 남겨 주시고, 마지막 응답에 게시한 코멘트 링크와 핵심 지적 사항(또는 문제 없음 여부)을 요약해 주세요.'
             : 'Thoroughly review PR #{{pr}}.\nFocus areas: {{focus}}\n\nCheck:\n1. Functional bugs, regression risks, edge cases, security/permission issues\n2. End-user UX, clarity of copy, and error/recovery flows\n\nPost your review as a GitHub PR comment (`gh pr comment {{pr}}`), then summarize the posted comment URL and key findings (or confirm no issues found) in your final response.',
@@ -300,6 +447,16 @@ function sanitizeInputs(raw) {
   return out;
 }
 
+function sanitizeApproval(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.required) return null;
+  return {
+    required: true,
+    autoApprove: Boolean(raw.autoApprove),
+    guardCommit: raw.guardCommit !== false,
+    label: clip(String(raw.label || '').trim(), 50),
+  };
+}
+
 function sanitizeSteps(raw) {
   if (!Array.isArray(raw) || raw.length === 0) throw new Error(tr('최소 1개 이상의 실행 단계가 필요해요'));
   if (raw.length > 10) throw new Error(tr('단계는 최대 10개까지 추가할 수 있어요'));
@@ -312,6 +469,7 @@ function sanitizeSteps(raw) {
     const rawPerm = st.perm ? String(st.perm).trim() : defaultPermForTool(tool);
     if (!isValidPerm(tool, rawPerm)) throw new Error(tr('{n}단계의 권한 모드를 사용할 수 없어요', { n: idx + 1 }));
     const sessionMode = SESSION_MODES.includes(st.sessionMode) ? st.sessionMode : 'new';
+    const expectArtifact = EXPECT_ARTIFACTS.includes(st.expectArtifact) ? st.expectArtifact : '';
     return {
       id: String(st.id || `step-${idx + 1}`).trim() || `step-${idx + 1}`,
       name: clip(String(st.name || tr('{n}단계', { n: idx + 1 })).trim(), 80),
@@ -320,9 +478,45 @@ function sanitizeSteps(raw) {
       effort: clip(String(st.effort || '').trim(), 40),
       perm: normalizePerm(tool, rawPerm),
       sessionMode,
+      expectArtifact,
+      approval: sanitizeApproval(st.approval),
       prompt: clip(prompt, 32000),
     };
   });
+}
+
+function sanitizeLoop(raw, stepCount) {
+  if (!raw || typeof raw !== 'object' || !raw.enabled) return null;
+  const fromStep = raw.fromStep === undefined || raw.fromStep === null || raw.fromStep === '' ? 0 : Number(raw.fromStep);
+  const toStep = raw.toStep === undefined || raw.toStep === null || raw.toStep === '' ? Math.max(0, stepCount - 1) : Number(raw.toStep);
+  const checkStep = raw.checkStep === undefined || raw.checkStep === null || raw.checkStep === '' ? fromStep : Number(raw.checkStep);
+  const maxRounds = raw.maxRounds === undefined || raw.maxRounds === null || raw.maxRounds === '' ? 3 : Number(raw.maxRounds);
+  if (!Number.isInteger(fromStep) || !Number.isInteger(toStep) || fromStep < 0 || toStep >= stepCount || fromStep > toStep) {
+    throw new Error(tr('반복 구간 단계 범위가 올바르지 않아요'));
+  }
+  if (!Number.isInteger(checkStep) || checkStep < fromStep || checkStep > toStep) {
+    throw new Error(tr('통과 판정 단계는 반복 구간 안에 있어야 해요'));
+  }
+  if (!Number.isInteger(maxRounds) || maxRounds < 2 || maxRounds > 10) {
+    throw new Error(tr('최대 반복 횟수는 2회 이상 10회 이하로 설정해 주세요'));
+  }
+  return {
+    enabled: true,
+    fromStep,
+    toStep,
+    checkStep,
+    maxRounds,
+    useAiFallback: raw.useAiFallback !== false,
+  };
+}
+
+function gatedStepChanged(prev, next) {
+  if (!prev || !next) return true;
+  return prev.tool !== next.tool
+    || prev.perm !== next.perm
+    || prev.prompt !== next.prompt
+    || (prev.model || '') !== (next.model || '')
+    || (prev.sessionMode || 'new') !== (next.sessionMode || 'new');
 }
 
 function resolveRoutineProject(scope, project) {
@@ -337,6 +531,8 @@ function resolveRoutineProject(scope, project) {
 
 function pubRoutine(r) {
   if (!r) return null;
+  const steps = parseJson(r.steps_json, []);
+  const loop = parseJson(r.loop_json, null);
   return {
     id: r.id,
     builtin: false,
@@ -347,7 +543,8 @@ function pubRoutine(r) {
     project: r.project || null,
     projectName: r.project ? projectName(r.project) : null,
     inputs: parseJson(r.inputs_json, []),
-    steps: parseJson(r.steps_json, []),
+    steps,
+    loop: loop?.enabled ? loop : null,
     version: r.version || 1,
     created: r.created,
     updated: r.updated,
@@ -375,13 +572,14 @@ export function createRoutine(data) {
   const project = resolveRoutineProject(scope, data?.project);
   const inputs = sanitizeInputs(data?.inputs);
   const steps = sanitizeSteps(data?.steps);
+  const loop = sanitizeLoop(data?.loop, steps.length);
   const description = clip(String(data?.description || '').trim(), 240);
   const actionLabel = clip(String(data?.actionLabel || '').trim(), 60);
   const id = crypto.randomUUID();
   const now = Date.now();
-  db.prepare(`INSERT INTO routines (id, name, description, action_label, scope, project, inputs_json, steps_json, version, created, updated)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(
-    id, name, description, actionLabel, scope, project, JSON.stringify(inputs), JSON.stringify(steps), now, now,
+  db.prepare(`INSERT INTO routines (id, name, description, action_label, scope, project, inputs_json, steps_json, loop_json, version, created, updated)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(
+    id, name, description, actionLabel, scope, project, JSON.stringify(inputs), JSON.stringify(steps), loop ? JSON.stringify(loop) : null, now, now,
   );
   return getRoutine(id);
 }
@@ -395,14 +593,44 @@ export function updateRoutine(id, data) {
   const scope = data?.scope === 'project' ? 'project' : data?.scope === 'global' ? 'global' : cur.scope;
   const project = resolveRoutineProject(scope, data?.project !== undefined ? data.project : cur.project);
   const inputs = data?.inputs !== undefined ? sanitizeInputs(data.inputs) : parseJson(cur.inputs_json, []);
-  const steps = data?.steps !== undefined ? sanitizeSteps(data.steps) : parseJson(cur.steps_json, []);
+  const prevSteps = parseJson(cur.steps_json, []);
+  const steps = data?.steps !== undefined ? sanitizeSteps(data.steps) : prevSteps;
+
+  // Safety (#184 #5): if a gated step's action/tool/permission/prompt changed, reset opt-in autoApprove
+  // unless the caller explicitly re-confirmed it after reviewing the edit.
+  const autoApproveResetSteps = [];
+  if (data?.steps !== undefined && Array.isArray(data.steps)) {
+    const prevById = new Map();
+    const idCounts = new Map();
+    for (const ps of prevSteps) if (ps?.id) idCounts.set(ps.id, (idCounts.get(ps.id) || 0) + 1);
+    for (const ps of prevSteps) if (ps?.id && idCounts.get(ps.id) === 1) prevById.set(ps.id, ps);
+    steps.forEach((st, idx) => {
+      if (!st.approval?.required || !st.approval?.autoApprove) return;
+      const rawStep = data.steps[idx];
+      const prev = (st.id && prevById.get(st.id)) || prevSteps[idx];
+      if (prev?.approval?.required && prev?.approval?.autoApprove && gatedStepChanged(prev, st) && !rawStep?.approval?.reconfirmed) {
+        st.approval = { ...st.approval, autoApprove: false };
+        autoApproveResetSteps.push(idx);
+      }
+    });
+  }
+
+  let loop;
+  if (data?.loop !== undefined) {
+    loop = sanitizeLoop(data.loop, steps.length);
+  } else {
+    const existingLoop = parseJson(cur.loop_json, null);
+    loop = existingLoop?.enabled && existingLoop.toStep < steps.length ? existingLoop : null;
+  }
   const description = clip(String(data?.description ?? cur.description ?? '').trim(), 240);
   const actionLabel = clip(String(data?.actionLabel ?? cur.action_label ?? '').trim(), 60);
   const now = Date.now();
-  db.prepare(`UPDATE routines SET name = ?, description = ?, action_label = ?, scope = ?, project = ?, inputs_json = ?, steps_json = ?, version = version + 1, updated = ? WHERE id = ?`).run(
-    name, description, actionLabel, scope, project, JSON.stringify(inputs), JSON.stringify(steps), now, id,
+  db.prepare(`UPDATE routines SET name = ?, description = ?, action_label = ?, scope = ?, project = ?, inputs_json = ?, steps_json = ?, loop_json = ?, version = version + 1, updated = ? WHERE id = ?`).run(
+    name, description, actionLabel, scope, project, JSON.stringify(inputs), JSON.stringify(steps), loop ? JSON.stringify(loop) : null, now, id,
   );
-  return getRoutine(id);
+  const updated = getRoutine(id);
+  if (autoApproveResetSteps.length) updated.autoApproveResetSteps = autoApproveResetSteps;
+  return updated;
 }
 
 export function deleteRoutine(id) {
@@ -424,6 +652,7 @@ export function cloneRoutine(id, overrides = {}) {
     project: overrides.project ?? src.project,
     inputs: overrides.inputs ?? src.inputs,
     steps: overrides.steps ?? src.steps,
+    loop: overrides.loop !== undefined ? overrides.loop : src.loop,
   });
 }
 
@@ -444,6 +673,10 @@ export function renderTemplate(template, { inputs = {}, prevOutput = '', stepOut
     if (token === 'cwd') return String(context.cwd ?? '');
     if (token === 'project') return String(context.project ?? '');
     if (token === 'branch') return String(context.branch ?? '');
+    if (token === 'round') return String(context.round ?? 1);
+    if (token === 'maxRounds') return String(context.maxRounds ?? 1);
+    if (token === 'approved.sha') return String(context.approvedSha ?? '');
+    if (token === 'approved.short') return String(context.approvedShort ?? '');
     if (Object.prototype.hasOwnProperty.call(inputs, token)) return String(inputs[token] ?? '');
     return whole;
   });
@@ -502,6 +735,123 @@ export function extractArtifacts(text) {
   return out;
 }
 
+// ---------- Loop verdict parsing & AI fallback ----------
+const VERDICT_LINE_RE = /^\s*(?:[-*>]?\s*)?(?:`|\*{1,2})?(?:BATON_)?VERDICT(?:\*{1,2}|`)?\s*[:：]\s*(?:`|\*{1,2})?(PASS|RETRY|NEEDS_USER)(?:\*{1,2}|`)?(?:\s*[-—–:|]\s*(.*))?$/i;
+
+function extractBriefSummary(text) {
+  const lines = String(text || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !VERDICT_LINE_RE.test(l) && !/^```/.test(l));
+  const bullets = lines.filter((l) => /^([-*]|\d+\.)\s+/.test(l));
+  const pick = (bullets.length ? bullets.slice(-4) : lines.slice(-3)).join('\n');
+  return clip(pick, 380);
+}
+
+/**
+ * Parse an explicit structured verdict line (`VERDICT: PASS | RETRY | NEEDS_USER`) from step output.
+ * Uses the last matching line so earlier mentions of the format or revised conclusions are handled accurately.
+ */
+export function parseVerdict(text) {
+  const lines = String(text || '').split('\n');
+  let matched = null;
+  for (const line of lines) {
+    const m = VERDICT_LINE_RE.exec(line);
+    if (m) {
+      const verdict = m[1].toUpperCase();
+      const trailing = String(m[2] || '').replace(/[`*]+$/g, '').trim();
+      matched = { verdict, summary: clip(trailing, 380) };
+    }
+  }
+  if (!matched) return null;
+  if (!matched.summary && matched.verdict !== 'PASS') matched.summary = extractBriefSummary(text);
+  return { ...matched, source: 'marker' };
+}
+
+async function classifyVerdict(text, tool, { useAiFallback = true } = {}) {
+  const explicit = parseVerdict(text);
+  if (explicit) return explicit;
+  const fallbackSummary = extractBriefSummary(text);
+  if (!useAiFallback || !String(text || '').trim()) {
+    return { verdict: 'UNCLEAR', source: null, summary: fallbackSummary };
+  }
+  const sample = headTailClip(text, 16_000);
+  const prompt = `Classify the following AI routine step output into one verdict for a conditional loop.\nReturn ONLY a single valid JSON object with no markdown fences or commentary:\n{"verdict":"PASS"|"RETRY"|"NEEDS_USER"|"UNCLEAR","summary":"one concise sentence describing unresolved items or needed decision (empty string if PASS)"}\n\nRules:\n- PASS: review/tests explicitly passed with no blocking issues left.\n- RETRY: concrete bugs, test failures, or requested changes remain for the next step to fix.\n- NEEDS_USER: asks for a human product/design decision or reports an external blocker only a human can resolve.\n- UNCLEAR: ambiguous, incomplete, or cannot be confidently classified.\n\n[Step Output]\n${sample}`;
+  try {
+    const s = getSettings();
+    const clsTool = binFor(s.memoryTool) ? s.memoryTool : (binFor(tool) ? tool : defaultTool());
+    const clsModel = clsTool === s.memoryTool ? (s.memoryModel || undefined) : undefined;
+    const raw = await oneShot({ tool: clsTool, model: clsModel, prompt, timeoutMs: 45_000, failLabel: tr('판정 분류 실패') });
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      const j = JSON.parse(raw.slice(start, end + 1));
+      const v = String(j.verdict || '').toUpperCase();
+      if (VERDICTS.includes(v)) {
+        return {
+          verdict: v,
+          source: 'ai_fallback',
+          summary: clip(String(j.summary || '').trim(), 380) || (v === 'PASS' ? '' : fallbackSummary),
+        };
+      }
+    }
+  } catch { /* fall through to UNCLEAR */ }
+  return { verdict: 'UNCLEAR', source: 'ai_fallback', summary: fallbackSummary };
+}
+
+/** Inspect the live target commit (PR headRefOid when a PR input is present, otherwise local git HEAD). */
+export async function inspectTargetCommit(cwd, inputs = {}, snapshot = {}) {
+  if (!cwd) return null;
+  const prInput = (snapshot?.inputs || []).find((x) => x.kind === 'pr');
+  const prNum = prInput ? String(inputs?.[prInput.key] || '').trim().replace(/^#/, '') : '';
+  if (prNum && /^\d+$/.test(prNum)) {
+    try {
+      const { stdout } = await execFileP(
+        'gh',
+        ['pr', 'view', prNum, '--json', 'number,title,url,headRefOid,headRefName,state'],
+        { cwd, timeout: 4000 },
+      );
+      const j = JSON.parse(stdout);
+      if (j?.headRefOid) {
+        const sha = String(j.headRefOid).trim();
+        return {
+          sha,
+          short: sha.slice(0, 7),
+          subject: '',
+          branch: String(j.headRefName || ''),
+          prNumber: String(j.number || prNum),
+          prTitle: String(j.title || ''),
+          prUrl: String(j.url || ''),
+          prState: String(j.state || ''),
+          source: 'pr',
+        };
+      }
+    } catch { /* fall back to local git HEAD */ }
+  }
+  try {
+    const [{ stdout: shaOut }, { stdout: subjOut }, { stdout: brOut }] = await Promise.all([
+      execFileP('git', ['rev-parse', 'HEAD'], { cwd, timeout: 2500 }),
+      execFileP('git', ['log', '-1', '--pretty=%s'], { cwd, timeout: 2500 }).catch(() => ({ stdout: '' })),
+      execFileP('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, timeout: 2500 }).catch(() => ({ stdout: '' })),
+    ]);
+    const sha = shaOut.trim();
+    if (!sha) return null;
+    return {
+      sha,
+      short: sha.slice(0, 7),
+      subject: clip(subjOut.trim(), 120),
+      branch: brOut.trim(),
+      prNumber: prNum || null,
+      prTitle: '',
+      prUrl: '',
+      prState: '',
+      source: 'git',
+    };
+  } catch {
+    return null;
+  }
+}
+
 // ---------- Git fingerprint & context inspection ----------
 async function gitFingerprint(cwd) {
   if (!cwd) return null;
@@ -551,10 +901,18 @@ function diffGitFingerprint(prevRaw, curRaw) {
 async function detectCurrentPr(cwd) {
   if (!cwd) return null;
   try {
-    const { stdout } = await execFileP('gh', ['pr', 'view', '--json', 'number,title,url,headRefName,state'], { cwd, timeout: 2500 });
+    const { stdout } = await execFileP('gh', ['pr', 'view', '--json', 'number,title,url,headRefName,state,headRefOid'], { cwd, timeout: 2500 });
     const j = JSON.parse(stdout);
     if (!j?.number) return null;
-    return { number: String(j.number), title: String(j.title || ''), url: String(j.url || ''), branch: String(j.headRefName || ''), state: String(j.state || '') };
+    return {
+      number: String(j.number),
+      title: String(j.title || ''),
+      url: String(j.url || ''),
+      branch: String(j.headRefName || ''),
+      state: String(j.state || ''),
+      headSha: j.headRefOid ? String(j.headRefOid) : '',
+      headShort: j.headRefOid ? String(j.headRefOid).slice(0, 7) : '',
+    };
   } catch {
     return null;
   }
@@ -624,6 +982,7 @@ function pubStep(row, { lite = false } = {}) {
     id: row.id,
     routineRunId: row.routine_run_id,
     stepIndex: row.step_index,
+    round: row.round || 1,
     attempt: row.attempt,
     stepName: row.step_name,
     tool: row.tool,
@@ -640,6 +999,10 @@ function pubStep(row, { lite = false } = {}) {
     outputLength: (row.output_text || '').length,
     outputClipped: Boolean(row.output_clipped),
     artifacts: parseJson(row.artifacts_json, []),
+    verdict: row.verdict || null,
+    verdictSource: row.verdict_source || null,
+    verdictSummary: row.verdict_summary || '',
+    approval: parseJson(row.approval_json, null),
     error: row.error || null,
     started: row.started,
     ended: row.ended,
@@ -648,8 +1011,10 @@ function pubStep(row, { lite = false } = {}) {
 
 function pubRun(row, { withSteps = false, lite = false } = {}) {
   if (!row) return null;
-  const snapshot = parseJson(row.snapshot_json, { steps: [], inputs: [] });
+  const snapshot = parseJson(row.snapshot_json, { steps: [], inputs: [], loop: null });
   const totalSteps = Array.isArray(snapshot.steps) ? snapshot.steps.length : 0;
+  const loop = snapshot.loop?.enabled ? snapshot.loop : null;
+  const maxRounds = loop ? (row.max_rounds_override || loop.maxRounds || 1) : 1;
   const out = {
     id: row.id,
     routineId: row.routine_id,
@@ -666,19 +1031,24 @@ function pubRun(row, { withSteps = false, lite = false } = {}) {
     ...(withSteps ? { inputs: parseJson(row.inputs_json, {}), snapshot } : {}),
     currentStep: row.current_step,
     totalSteps,
+    currentRound: row.current_round || 1,
+    maxRounds,
+    hasLoop: Boolean(loop),
+    reviewedCommit: parseJson(row.reviewed_commit_json, null),
+    approvedSha: row.approved_sha || null,
     error: row.error || null,
     created: row.created,
     updated: row.updated,
     ended: row.ended,
   };
   if (withSteps) {
-    const steps = db.prepare('SELECT * FROM routine_run_steps WHERE routine_run_id = ? ORDER BY step_index ASC, attempt ASC').all(row.id).map((r) => pubStep(r, { lite }));
+    const steps = db.prepare('SELECT * FROM routine_run_steps WHERE routine_run_id = ? ORDER BY round ASC, step_index ASC, attempt ASC').all(row.id).map((r) => pubStep(r, { lite }));
     out.steps = steps;
     out.pauseRequested = pendingPause.has(row.id);
   } else {
     // Summary metadata for list cards: last completed/active step
-    const last = db.prepare('SELECT step_index, step_name, tool, status, session_key FROM routine_run_steps WHERE routine_run_id = ? ORDER BY step_index DESC, attempt DESC LIMIT 1').get(row.id);
-    if (last) out.lastStep = { stepIndex: last.step_index, stepName: last.step_name, tool: last.tool, status: last.status, sessionKey: last.session_key || null };
+    const last = db.prepare('SELECT step_index, round, step_name, tool, status, session_key, verdict FROM routine_run_steps WHERE routine_run_id = ? ORDER BY round DESC, step_index DESC, attempt DESC LIMIT 1').get(row.id);
+    if (last) out.lastStep = { stepIndex: last.step_index, round: last.round || 1, stepName: last.step_name, tool: last.tool, status: last.status, sessionKey: last.session_key || null, verdict: last.verdict || null };
   }
   return out;
 }
@@ -731,15 +1101,33 @@ function setStepRow(id, patch) {
 }
 
 function latestStepOutputs(routineRunId, totalSteps) {
-  const rows = db.prepare("SELECT step_index, output_text FROM routine_run_steps WHERE routine_run_id = ? AND status = 'completed' ORDER BY step_index ASC, attempt ASC").all(routineRunId);
+  const rows = db.prepare("SELECT step_index, output_text FROM routine_run_steps WHERE routine_run_id = ? AND status = 'completed' ORDER BY round ASC, step_index ASC, attempt ASC").all(routineRunId);
   const out = Array(totalSteps).fill('');
   for (const r of rows) if (r.step_index >= 0 && r.step_index < totalSteps) out[r.step_index] = r.output_text || '';
   return out;
 }
 
+/** Most recent completed step's output before (round, stepIndex) — works across sequential, loop-back, and early-PASS exits. */
+function lastCompletedOutput(routineRunId, round, stepIndex) {
+  const row = db.prepare(
+    "SELECT output_text FROM routine_run_steps WHERE routine_run_id = ? AND status = 'completed' AND NOT (round = ? AND step_index = ?) ORDER BY round DESC, step_index DESC, attempt DESC LIMIT 1",
+  ).get(routineRunId, round, stepIndex);
+  return row?.output_text || '';
+}
+
 function lastStepSessionForTool(routineRunId, tool) {
-  const row = db.prepare('SELECT session_key FROM routine_run_steps WHERE routine_run_id = ? AND tool = ? AND session_key IS NOT NULL ORDER BY step_index DESC, attempt DESC LIMIT 1').get(routineRunId, tool);
+  const row = db.prepare('SELECT session_key FROM routine_run_steps WHERE routine_run_id = ? AND tool = ? AND session_key IS NOT NULL ORDER BY round DESC, step_index DESC, attempt DESC LIMIT 1').get(routineRunId, tool);
   return row?.session_key || null;
+}
+
+function latestFixSessionKey(routineRunId, loop, originSessionKey) {
+  if (loop?.enabled) {
+    const row = db.prepare(
+      'SELECT session_key FROM routine_run_steps WHERE routine_run_id = ? AND step_index >= ? AND step_index <= ? AND step_index != ? AND session_key IS NOT NULL ORDER BY round DESC, step_index DESC, attempt DESC LIMIT 1',
+    ).get(routineRunId, loop.fromStep, loop.toStep, loop.checkStep);
+    if (row?.session_key) return row.session_key;
+  }
+  return originSessionKey || null;
 }
 
 function notifyRoutine(runRow, { kind, title, body }) {
@@ -766,18 +1154,24 @@ async function summarizeOutput(text, tool, budget = OUTPUT_BUDGET) {
   }
 }
 
-// ---------- Step execution engine ----------
-async function executeStep(routineRunId, stepIndex, { forceContinue = false, outputMode = null } = {}) {
+// ---------- Step execution & loop/gate state machine ----------
+async function executeStep(routineRunId, stepIndex, { round = null, forceContinue = false, outputMode = null, approvedCommit = null } = {}) {
   const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(routineRunId);
   if (!runRow) throw new Error(tr('루틴 실행 기록을 찾을 수 없어요'));
-  const snapshot = parseJson(runRow.snapshot_json, { steps: [], inputs: [] });
+  const snapshot = parseJson(runRow.snapshot_json, { steps: [], inputs: [], loop: null });
   const steps = snapshot.steps || [];
+  const loop = snapshot.loop?.enabled ? snapshot.loop : null;
+  const curRound = round || runRow.current_round || 1;
+  const maxRounds = loop ? (runRow.max_rounds_override || loop.maxRounds || 1) : 1;
+
   if (stepIndex >= steps.length) {
-    setRunRow(routineRunId, { status: 'completed', pause_reason: null, pause_detail: null, ended: Date.now(), current_step: steps.length });
+    setRunRow(routineRunId, { status: 'completed', pause_reason: null, pause_detail: null, ended: Date.now(), current_step: steps.length, current_round: curRound, approved_sha: null });
     notifyRoutine(runRow, {
       kind: 'routine_done',
       title: `✅ ${tr('루틴 완료')} · ${clip(runRow.routine_name, 40)}`,
-      body: tr('{n}개 단계를 모두 마쳤어요', { n: steps.length }),
+      body: loop
+        ? tr('{rounds}라운드 · {n}개 단계를 마쳤어요', { rounds: curRound, n: steps.length })
+        : tr('{n}개 단계를 모두 마쳤어요', { n: steps.length }),
     });
     return getRoutineRun(routineRunId);
   }
@@ -786,6 +1180,96 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
   const cwd = runRow.cwd;
   assertWorkspaceUsable(cwd);
   if (!fs.existsSync(cwd)) throw new Error(tr('작업 폴더가 없어요: {p}', { p: shortHome(cwd) }));
+  const inputs = parseJson(runRow.inputs_json, {});
+
+  // --- Approval Gate check (Stage 2: commit-pinned manual approval or opt-in auto-approve) ---
+  let effectiveApproval = approvedCommit;
+  if (step.approval?.required && !effectiveApproval) {
+    const guardCommit = step.approval.guardCommit !== false;
+    const liveCommit = guardCommit ? await inspectTargetCommit(cwd, inputs, snapshot) : null;
+    const reviewedCommit = parseJson(runRow.reviewed_commit_json, null);
+
+    // If the commit already changed since review, NEVER auto-approve and warn the user.
+    if (guardCommit && reviewedCommit?.sha && liveCommit?.sha && reviewedCommit.sha !== liveCommit.sha) {
+      setRunRow(routineRunId, {
+        status: 'paused',
+        current_step: stepIndex,
+        current_round: curRound,
+        pause_reason: 'approval_stale',
+        pause_detail: JSON.stringify({
+          stepIndex,
+          round: curRound,
+          stepName: step.name,
+          tool: step.tool,
+          perm: step.perm,
+          actionLabel: step.approval.label || '',
+          expectedSha: reviewedCommit.sha,
+          expectedShort: reviewedCommit.short || reviewedCommit.sha.slice(0, 7),
+          expectedSubject: reviewedCommit.subject || '',
+          currentSha: liveCommit.sha,
+          currentShort: liveCommit.short || liveCommit.sha.slice(0, 7),
+          currentSubject: liveCommit.subject || '',
+          prNumber: liveCommit.prNumber || reviewedCommit.prNumber || null,
+          prTitle: liveCommit.prTitle || reviewedCommit.prTitle || '',
+          prUrl: liveCommit.prUrl || reviewedCommit.prUrl || '',
+          hasLoop: Boolean(loop),
+          loopFromStep: loop ? loop.fromStep : 0,
+          autoApproveWasOn: Boolean(step.approval.autoApprove),
+        }),
+      });
+      notifyRoutine(runRow, {
+        kind: 'routine_paused',
+        title: `⚠️ ${tr('새 커밋 감지 · 승인 보류')} · ${clip(runRow.routine_name, 34)}`,
+        body: tr('검토한 커밋({a})과 최신 커밋({b})이 달라 실행을 멈췄어요', { a: reviewedCommit.short || reviewedCommit.sha.slice(0, 7), b: liveCommit.short || liveCommit.sha.slice(0, 7) }),
+      });
+      return getRoutineRun(routineRunId);
+    }
+
+    if (step.approval.autoApprove) {
+      effectiveApproval = {
+        mode: 'auto',
+        sha: liveCommit?.sha || '',
+        short: liveCommit?.short || '',
+        at: Date.now(),
+      };
+    } else {
+      const targetCommit = liveCommit || reviewedCommit || null;
+      setRunRow(routineRunId, {
+        status: 'paused',
+        current_step: stepIndex,
+        current_round: curRound,
+        pause_reason: 'awaiting_approval',
+        pause_detail: JSON.stringify({
+          stepIndex,
+          round: curRound,
+          stepName: step.name,
+          tool: step.tool,
+          model: step.model || '',
+          perm: step.perm,
+          actionLabel: step.approval.label || '',
+          guardCommit,
+          commit: targetCommit,
+          reviewedCommit,
+          hasLoop: Boolean(loop),
+          loopFromStep: loop ? loop.fromStep : 0,
+        }),
+      });
+      const commitSummary = targetCommit?.prNumber
+        ? `PR #${targetCommit.prNumber} (${targetCommit.short})`
+        : (targetCommit?.short ? targetCommit.short : '');
+      notifyRoutine(runRow, {
+        kind: 'routine_paused',
+        title: `🔐 ${tr('루틴 승인 필요')} · ${clip(runRow.routine_name, 36)}`,
+        body: commitSummary
+          ? tr('{target} · 「{step}」 실행 전 확인이 필요해요', { target: commitSummary, step: step.name })
+          : tr('「{step}」 단계 실행 전 확인이 필요해요', { step: step.name }),
+      });
+      return getRoutineRun(routineRunId);
+    }
+  }
+  if (effectiveApproval) {
+    setRunRow(routineRunId, { approved_sha: effectiveApproval.sha || '' });
+  }
 
   // Resolve target session for this step
   let targetSessionId = null;
@@ -818,10 +1302,12 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
         setRunRow(routineRunId, {
           status: 'paused',
           current_step: stepIndex,
+          current_round: curRound,
           pause_reason: 'conflict_busy',
           pause_detail: JSON.stringify({
             reason: 'target_session',
             stepIndex,
+            round: curRound,
             sessionKey: targetSessionKey,
             runId: busy.id,
             tool: busy.tool,
@@ -845,10 +1331,12 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
         setRunRow(routineRunId, {
           status: 'paused',
           current_step: stepIndex,
+          current_round: curRound,
           pause_reason: 'conflict_busy',
           pause_detail: JSON.stringify({
             reason: 'same_folder',
             stepIndex,
+            round: curRound,
             sessionKey: other.sessionId ? `${other.tool}:${other.sessionId}` : null,
             runId: other.id,
             tool: other.tool,
@@ -862,15 +1350,16 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
         });
         return getRoutineRun(routineRunId);
       }
-      if (stepIndex > 0 && runRow.git_sig) {
+      if ((stepIndex > 0 || curRound > 1) && runRow.git_sig) {
         const curSig = await gitFingerprint(cwd);
         const diff = diffGitFingerprint(runRow.git_sig, curSig);
         if (diff) {
           setRunRow(routineRunId, {
             status: 'paused',
             current_step: stepIndex,
+            current_round: curRound,
             pause_reason: 'conflict_dirty',
-            pause_detail: JSON.stringify({ stepIndex, ...diff }),
+            pause_detail: JSON.stringify({ stepIndex, round: curRound, ...diff }),
           });
           notifyRoutine(runRow, {
             kind: 'routine_paused',
@@ -885,7 +1374,7 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
 
   // --- Resolve previous outputs & guard large handoffs (Codex review #4) ---
   const stepOutputs = latestStepOutputs(routineRunId, steps.length);
-  const prevRaw = stepIndex > 0 ? (stepOutputs[stepIndex - 1] || '') : '';
+  const prevRaw = lastCompletedOutput(routineRunId, curRound, stepIndex);
   const refs = referencedOutputs(step.prompt, { prevOutput: prevRaw, stepOutputs });
   const totalRefLen = refs.reduce((sum, r) => sum + r.text.length, 0);
   const budget = handoffBudget(step.tool);
@@ -900,8 +1389,9 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
     setRunRow(routineRunId, {
       status: 'paused',
       current_step: stepIndex,
+      current_round: curRound,
       pause_reason: 'output_too_large',
-      pause_detail: JSON.stringify({ stepIndex, outputChars: totalRefLen, budgetChars: budget, fullAllowed, tool: step.tool }),
+      pause_detail: JSON.stringify({ stepIndex, round: curRound, outputChars: totalRefLen, budgetChars: budget, fullAllowed, tool: step.tool }),
     });
     notifyRoutine(runRow, {
       kind: 'routine_paused',
@@ -943,7 +1433,7 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
   }
 
   const git = await gitInfo(cwd).catch(() => null);
-  const inputs = parseJson(runRow.inputs_json, {});
+  const approvedSha = effectiveApproval?.sha || '';
   const renderedPrompt = renderTemplate(step.prompt, {
     inputs,
     prevOutput: effectivePrev,
@@ -952,6 +1442,10 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
       cwd: shortHome(cwd),
       project: runRow.project ? projectName(runRow.project) : projectName(cwd),
       branch: git?.branch || '',
+      round: curRound,
+      maxRounds,
+      approvedSha,
+      approvedShort: approvedSha ? approvedSha.slice(0, 7) : '',
     },
   });
 
@@ -959,7 +1453,8 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
   const prevAttempt = db.prepare('SELECT COALESCE(MAX(attempt), 0) AS n FROM routine_run_steps WHERE routine_run_id = ? AND step_index = ?').get(routineRunId, stepIndex)?.n || 0;
   const stepRowId = crypto.randomUUID();
   const now = Date.now();
-  const title = `[${tr('루틴')}] ${clip(runRow.routine_name, 32)} · ${stepIndex + 1}/${steps.length}`;
+  const roundTag = loop ? `R${curRound} ` : '';
+  const title = `[${tr('루틴')}] ${clip(runRow.routine_name, 30)} · ${roundTag}${stepIndex + 1}/${steps.length}`;
 
   let releaseWorkspace = () => {};
   try {
@@ -978,13 +1473,13 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
     }
 
     db.prepare(`INSERT INTO routine_run_steps
-      (id, routine_run_id, step_index, attempt, step_name, tool, model, effort, perm, session_mode, session_key, status, rendered_prompt, started)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`).run(
-      stepRowId, routineRunId, stepIndex, prevAttempt + 1, step.name, step.tool, step.model || null, step.effort || null,
-      step.perm, step.sessionMode, targetSessionKey, renderedPrompt, now,
+      (id, routine_run_id, step_index, round, attempt, step_name, tool, model, effort, perm, session_mode, session_key, status, rendered_prompt, approval_json, started)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`).run(
+      stepRowId, routineRunId, stepIndex, curRound, prevAttempt + 1, step.name, step.tool, step.model || null, step.effort || null,
+      step.perm, step.sessionMode, targetSessionKey, renderedPrompt, effectiveApproval ? JSON.stringify(effectiveApproval) : null, now,
     );
     if (handoffNote) setStepRow(stepRowId, { error: handoffNote });
-    setRunRow(routineRunId, { status: 'running', current_step: stepIndex, pause_reason: null, pause_detail: null, error: null, ended: null });
+    setRunRow(routineRunId, { status: 'running', current_step: stepIndex, current_round: curRound, pause_reason: null, pause_detail: null, error: null, ended: null });
 
     const run = startRun({
       tool: step.tool,
@@ -1001,7 +1496,7 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
 
     setStepRow(stepRowId, { run_id: run.id, ...(run.sessionId ? { session_key: `${step.tool}:${run.sessionId}` } : {}) });
 
-    const tracker = { routineRunId, stepRowId, stepIndex, blocks: [], curBlock: '', releaseWorkspace };
+    const tracker = { routineRunId, stepRowId, stepIndex, round: curRound, blocks: [], curBlock: '', releaseWorkspace };
     activeSteps.set(run.id, tracker);
 
     if (run.sessionId) mem.markSeen(run.sessionId);
@@ -1027,9 +1522,268 @@ async function executeStep(routineRunId, stepIndex, { forceContinue = false, out
   } catch (e) {
     releaseWorkspace();
     setStepRow(stepRowId, { status: 'failed', error: e.message, ended: Date.now() });
-    setRunRow(routineRunId, { status: 'failed', current_step: stepIndex, error: e.message, ended: Date.now() });
+    setRunRow(routineRunId, { status: 'failed', current_step: stepIndex, current_round: curRound, error: e.message, ended: Date.now() });
     throw e;
   }
+}
+
+/**
+ * Decide what happens right after a step finishes (or is confirmed done / manually judged):
+ *  1. Updates git fingerprint and (when relevant) records the reviewed commit for downstream approval gates.
+ *  2. Checks expected artifacts (e.g. `pr_comment`) and pauses with `missing_artifact` if missing.
+ *  3. Evaluates loop verdict on `loop.checkStep` (explicit marker -> oneShot fallback -> `verdict_unclear`).
+ *  4. Handles `PASS` (exit loop), `RETRY` (advance in loop / start next round / pause `loop_exhausted`),
+ *     `NEEDS_USER` (pause `loop_needs_user`), manual pause, completion, or launching the next step.
+ */
+async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, storedOutput, artifacts, {
+  verdictOverride = null,
+  skipArtifactCheck = false,
+  forceContinue = false,
+} = {}) {
+  const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(routineRunId);
+  if (!runRow || runRow.status === 'canceled') return getRoutineRun(routineRunId);
+  const snapshot = parseJson(runRow.snapshot_json, { steps: [], inputs: [], loop: null });
+  const steps = snapshot.steps || [];
+  const totalSteps = steps.length;
+  const loop = snapshot.loop?.enabled ? snapshot.loop : null;
+  const maxRounds = loop ? (runRow.max_rounds_override || loop.maxRounds || 1) : 1;
+  const doneDef = steps[stepIndex];
+  const inputs = parseJson(runRow.inputs_json, {});
+  const stepRow = stepRowId ? db.prepare('SELECT * FROM routine_run_steps WHERE id = ?').get(stepRowId) : null;
+  const stepSessionKey = stepRow?.session_key || null;
+
+  // After a read-only step any working-tree change came from outside the routine: keep the old fingerprint so
+  // the next write step notices it. After a write step the step's own edits become the new baseline.
+  const wroteFiles = !doneDef || permTier(doneDef.tool, doneDef.perm) !== 'plan';
+  const sig = wroteFiles ? await gitFingerprint(runRow.cwd) : runRow.git_sig;
+
+  // Record the commit that was actually reviewed so downstream approval gates can verify it didn't drift.
+  let reviewedCommitJson = runRow.reviewed_commit_json;
+  const hasDownstreamCommitGate = steps.slice(stepIndex + 1).some((s) => s.approval?.required && s.approval?.guardCommit !== false);
+  const shouldPinCommit = hasDownstreamCommitGate && ((loop && stepIndex === loop.checkStep) || (!loop && steps[stepIndex + 1]?.approval?.required));
+  if (shouldPinCommit) {
+    const commit = await inspectTargetCommit(runRow.cwd, inputs, snapshot);
+    if (commit) reviewedCommitJson = JSON.stringify(commit);
+  }
+
+  // Re-check cancellation after async git/gh calls
+  const alive = db.prepare('SELECT status FROM routine_runs WHERE id = ?').get(routineRunId);
+  if (!alive || alive.status === 'canceled') return getRoutineRun(routineRunId);
+
+  // 1. Expected artifact check (e.g. PR comment link missing when gh auth/permission failed)
+  if (!skipArtifactCheck && doneDef?.expectArtifact) {
+    const hasExpected = doneDef.expectArtifact === 'pr_comment'
+      ? (artifacts || []).some((a) => a.kind === 'pr_comment' || a.kind === 'pr_review')
+      : (artifacts || []).length > 0;
+    if (!hasExpected) {
+      const quickVerdict = loop && stepIndex === loop.checkStep ? parseVerdict(storedOutput) : null;
+      const prInput = (snapshot.inputs || []).find((x) => x.kind === 'pr');
+      const prNum = prInput ? String(inputs?.[prInput.key] || '').trim().replace(/^#/, '') : '';
+      setRunRow(routineRunId, {
+        status: 'paused',
+        current_step: stepIndex,
+        current_round: round,
+        git_sig: sig,
+        reviewed_commit_json: reviewedCommitJson,
+        pause_reason: 'missing_artifact',
+        pause_detail: JSON.stringify({
+          stepIndex,
+          round,
+          stepRowId,
+          stepName: doneDef.name,
+          expected: doneDef.expectArtifact,
+          sessionKey: stepSessionKey,
+          prNumber: prNum || null,
+          detectedVerdict: quickVerdict?.verdict || null,
+        }),
+      });
+      notifyRoutine(runRow, {
+        kind: 'routine_paused',
+        title: `💬 ${tr('댓글 게시 확인 필요')} · ${clip(runRow.routine_name, 34)}`,
+        body: doneDef.expectArtifact === 'pr_comment'
+          ? tr('리뷰는 끝났지만 PR 댓글 링크가 확인되지 않았어요')
+          : tr('{n}단계 결과에서 확인 링크를 찾지 못했어요', { n: stepIndex + 1 }),
+      });
+      return getRoutineRun(routineRunId);
+    }
+  }
+
+  // 2. Determine next step & next round (evaluating conditional loop if inside [fromStep, toStep])
+  let nextIndex = stepIndex + 1;
+  let nextRound = round;
+
+  if (loop && stepIndex >= loop.fromStep && stepIndex <= loop.toStep) {
+    if (stepIndex === loop.checkStep) {
+      let vRes;
+      if (verdictOverride) {
+        vRes = { verdict: verdictOverride, source: 'manual', summary: stepRow?.verdict_summary || extractBriefSummary(storedOutput) };
+      } else {
+        vRes = await classifyVerdict(storedOutput, doneDef.tool, { useAiFallback: loop.useAiFallback !== false });
+      }
+      if (stepRowId) {
+        setStepRow(stepRowId, {
+          verdict: vRes.verdict,
+          verdict_source: vRes.source,
+          verdict_summary: vRes.summary || '',
+        });
+      }
+      // Re-check cancellation after potential oneShot AI call
+      const stillAlive = db.prepare('SELECT status FROM routine_runs WHERE id = ?').get(routineRunId);
+      if (!stillAlive || stillAlive.status === 'canceled') return getRoutineRun(routineRunId);
+
+      if (vRes.verdict === 'PASS') {
+        // Exit loop immediately, skipping any fix steps after checkStep inside the loop range
+        nextIndex = loop.toStep + 1;
+        nextRound = round;
+      } else if (vRes.verdict === 'NEEDS_USER') {
+        setRunRow(routineRunId, {
+          status: 'paused',
+          current_step: stepIndex,
+          current_round: round,
+          git_sig: sig,
+          reviewed_commit_json: reviewedCommitJson,
+          pause_reason: 'loop_needs_user',
+          pause_detail: JSON.stringify({
+            stepIndex,
+            round,
+            maxRounds,
+            stepRowId,
+            stepName: doneDef.name,
+            summary: vRes.summary || '',
+            source: vRes.source,
+            sessionKey: stepSessionKey,
+            hasPostLoop: loop.toStep + 1 < totalSteps,
+            postLoopStepName: steps[loop.toStep + 1]?.name || '',
+          }),
+        });
+        notifyRoutine(runRow, {
+          kind: 'routine_paused',
+          title: `🤔 ${tr('사용자 판단 필요')} · ${clip(runRow.routine_name, 36)}`,
+          body: clip(vRes.summary || tr('{round}라운드 결과에 직접 판단이 필요해요', { round }), 140),
+        });
+        return getRoutineRun(routineRunId);
+      } else if (vRes.verdict === 'UNCLEAR') {
+        setRunRow(routineRunId, {
+          status: 'paused',
+          current_step: stepIndex,
+          current_round: round,
+          git_sig: sig,
+          reviewed_commit_json: reviewedCommitJson,
+          pause_reason: 'verdict_unclear',
+          pause_detail: JSON.stringify({
+            stepIndex,
+            round,
+            maxRounds,
+            stepRowId,
+            stepName: doneDef.name,
+            summary: vRes.summary || '',
+            sessionKey: stepSessionKey,
+            hasPostLoop: loop.toStep + 1 < totalSteps,
+            postLoopStepName: steps[loop.toStep + 1]?.name || '',
+          }),
+        });
+        notifyRoutine(runRow, {
+          kind: 'routine_paused',
+          title: `❓ ${tr('판정 확인 필요')} · ${clip(runRow.routine_name, 36)}`,
+          body: tr('{round}라운드 결과에서 통과 여부를 자동으로 확정하지 못했어요', { round }),
+        });
+        return getRoutineRun(routineRunId);
+      } else {
+        // VERDICT: RETRY
+        if (round >= maxRounds) {
+          const unexecutedSteps = steps.slice(stepIndex + 1, loop.toStep + 1).map((s) => s.name);
+          const fixSessionKey = latestFixSessionKey(routineRunId, loop, runRow.origin_session_key);
+          setRunRow(routineRunId, {
+            status: 'paused',
+            current_step: stepIndex,
+            current_round: round,
+            git_sig: sig,
+            reviewed_commit_json: reviewedCommitJson,
+            pause_reason: 'loop_exhausted',
+            pause_detail: JSON.stringify({
+              stepIndex,
+              round,
+              maxRounds,
+              stepRowId,
+              checkStepName: doneDef.name,
+              unexecutedSteps,
+              summary: vRes.summary || '',
+              fixSessionKey,
+              checkSessionKey: stepSessionKey,
+              hasPostLoop: loop.toStep + 1 < totalSteps,
+              postLoopStepName: steps[loop.toStep + 1]?.name || '',
+            }),
+          });
+          notifyRoutine(runRow, {
+            kind: 'routine_paused',
+            title: `🔁 ${tr('반복 한도 도달')} (${round}/${maxRounds}) · ${clip(runRow.routine_name, 32)}`,
+            body: unexecutedSteps.length
+              ? tr('{step} {round}회 사용 · 마지막 {unexec} 미실행', { step: doneDef.name, round, unexec: unexecutedSteps[0] })
+              : tr('{round}회 반복 후에도 미해결 항목이 남아 있어요', { round }),
+          });
+          return getRoutineRun(routineRunId);
+        }
+        if (stepIndex < loop.toStep) {
+          nextIndex = stepIndex + 1;
+          nextRound = round;
+        } else {
+          nextIndex = loop.fromStep;
+          nextRound = round + 1;
+        }
+      }
+    } else if (stepIndex < loop.toStep) {
+      nextIndex = stepIndex + 1;
+      nextRound = round;
+    } else {
+      // Completed the final step in the loop (e.g. Fix step) -> loop back to fromStep for the next round
+      if (round < maxRounds) {
+        nextIndex = loop.fromStep;
+        nextRound = round + 1;
+      } else {
+        nextIndex = loop.toStep + 1;
+        nextRound = round;
+      }
+    }
+  }
+
+  // 3. Complete run if past the last step
+  if (nextIndex >= totalSteps) {
+    const now = Date.now();
+    setRunRow(routineRunId, { status: 'completed', current_step: totalSteps, current_round: nextRound, git_sig: sig, reviewed_commit_json: reviewedCommitJson, approved_sha: null, pause_reason: null, pause_detail: null, ended: now });
+    notifyRoutine(runRow, {
+      kind: 'routine_done',
+      title: `✅ ${tr('루틴 완료')} · ${clip(runRow.routine_name, 40)}`,
+      body: clip(String(storedOutput || '').replace(/\s+/g, ' '), 140) || tr('{n}개 단계를 모두 마쳤어요', { n: totalSteps }),
+    });
+    return getRoutineRun(routineRunId);
+  }
+
+  // 4. Respect manual pause request
+  if (pendingPause.has(routineRunId)) {
+    pendingPause.delete(routineRunId);
+    setRunRow(routineRunId, {
+      status: 'paused',
+      current_step: nextIndex,
+      current_round: nextRound,
+      git_sig: sig,
+      reviewed_commit_json: reviewedCommitJson,
+      approved_sha: null,
+      pause_reason: 'manual',
+      pause_detail: JSON.stringify({ stepIndex: nextIndex, round: nextRound }),
+    });
+    return getRoutineRun(routineRunId);
+  }
+
+  setRunRow(routineRunId, {
+    current_step: nextIndex,
+    current_round: nextRound,
+    git_sig: sig,
+    reviewed_commit_json: reviewedCommitJson,
+    approved_sha: null,
+    pause_reason: null,
+    pause_detail: null,
+  });
+  return executeStep(routineRunId, nextIndex, { round: nextRound, forceContinue });
 }
 
 // ---------- Public lifecycle API ----------
@@ -1083,70 +1837,277 @@ export async function startRoutineRun(routineId, { cwd, originSessionKey = null,
     version: routine.version || 1,
     inputs: routine.inputs || [],
     steps: mergedSteps,
+    loop: routine.loop?.enabled ? routine.loop : null,
   };
   const sig = await gitFingerprint(cwd);
 
   db.prepare(`INSERT INTO routine_runs
-    (id, routine_id, routine_name, routine_version, status, cwd, project, origin_session_key, inputs_json, snapshot_json, current_step, git_sig, created, updated)
-    VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, 0, ?, ?, ?)`).run(
+    (id, routine_id, routine_name, routine_version, status, cwd, project, origin_session_key, inputs_json, snapshot_json, current_step, current_round, git_sig, created, updated)
+    VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, 0, 1, ?, ?, ?)`).run(
     id, routine.id, routine.name, routine.version || 1, cwd, proj, originSessionKey || null,
     JSON.stringify(resolvedInputs), JSON.stringify(snapshot), sig, now, now,
   );
 
-  return executeStep(id, 0);
+  return executeStep(id, 0, { round: 1 });
 }
 
+const GATED_PAUSE_REASONS = new Set(['awaiting_approval', 'approval_stale', 'loop_exhausted', 'verdict_unclear', 'loop_needs_user', 'missing_artifact']);
+
 /**
- * Resume, retry, or skip-as-done a paused / interrupted / failed routine run (Codex review #3).
- *  - mode='continue': resume paused step (with optional forceContinue / outputMode)
+ * Resume, approve, judge, retry, or skip-as-done a paused / interrupted / failed routine run.
+ *  - mode='continue': resume paused step (manual / conflict / output_too_large)
+ *  - mode='approve': confirm an approval gate (verifies pinned commit SHA if guardCommit is on)
+ *  - mode='review_new_commit': when approval_stale, jump back to the review step in a new round
+ *  - mode='verdict': manually set PASS / RETRY on verdict_unclear or loop_needs_user
+ *  - mode='artifact_posted': confirm missing PR comment/link was posted and advance without re-running
+ *  - mode='extra_round': on loop_exhausted, add +1 round and continue from the next step
+ *  - mode='finish_loop': on loop_exhausted / loop_needs_user, exit the loop to post-loop steps (or complete)
  *  - mode='retry': re-run the current step as a new attempt
- *  - mode='skip_as_done': confirm the interrupted/failed step already completed externally and advance to the next step
+ *  - mode='skip_as_done': confirm the interrupted/failed step already completed externally and advance
  */
 export function continueRoutineRun(routineRunId, opts = {}) {
   return withLaunchLock(routineRunId, () => continueUnlocked(routineRunId, opts));
 }
 
-async function continueUnlocked(routineRunId, { mode = 'continue', forceContinue = false, outputMode = null, outputText = null } = {}) {
+async function continueUnlocked(routineRunId, {
+  mode = 'continue',
+  forceContinue = false,
+  outputMode = null,
+  outputText = null,
+  expectedSha = null,
+  verdict = null,
+} = {}) {
   const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(routineRunId);
   if (!runRow) throw new Error(tr('루틴 실행 기록을 찾을 수 없어요'));
   if (runRow.status === 'running') throw new Error(tr('이미 실행 중인 루틴이에요'));
   if (runRow.status === 'completed' || runRow.status === 'canceled') throw new Error(tr('이미 종료된 루틴이에요'));
 
   pendingPause.delete(routineRunId);
-  const snapshot = parseJson(runRow.snapshot_json, { steps: [] });
-  const totalSteps = (snapshot.steps || []).length;
+  const snapshot = parseJson(runRow.snapshot_json, { steps: [], inputs: [], loop: null });
+  const steps = snapshot.steps || [];
+  const totalSteps = steps.length;
+  const loop = snapshot.loop?.enabled ? snapshot.loop : null;
   const idx = runRow.current_step;
+  const curRound = runRow.current_round || 1;
+  const maxRounds = loop ? (runRow.max_rounds_override || loop.maxRounds || 1) : 1;
+  const det = parseJson(runRow.pause_detail, {}) || {};
+  const inputs = parseJson(runRow.inputs_json, {});
+
+  if (mode === 'approve') {
+    const step = steps[idx];
+    if (!step?.approval?.required) throw new Error(tr('승인이 필요한 단계가 아니에요'));
+    const guardCommit = step.approval.guardCommit !== false;
+    const pinnedSha = String(expectedSha || det.commit?.sha || det.currentSha || '').trim();
+    if (guardCommit && pinnedSha) {
+      const liveCommit = await inspectTargetCommit(runRow.cwd, inputs, snapshot);
+      if (liveCommit?.sha && liveCommit.sha !== pinnedSha) {
+        setRunRow(routineRunId, {
+          status: 'paused',
+          current_step: idx,
+          current_round: curRound,
+          pause_reason: 'approval_stale',
+          pause_detail: JSON.stringify({
+            ...det,
+            stepIndex: idx,
+            round: curRound,
+            stepName: step.name,
+            tool: step.tool,
+            perm: step.perm,
+            actionLabel: step.approval.label || '',
+            expectedSha: pinnedSha,
+            expectedShort: pinnedSha.slice(0, 7),
+            currentSha: liveCommit.sha,
+            currentShort: liveCommit.short || liveCommit.sha.slice(0, 7),
+            currentSubject: liveCommit.subject || '',
+            prNumber: liveCommit.prNumber || det.commit?.prNumber || det.prNumber || null,
+            prTitle: liveCommit.prTitle || det.commit?.prTitle || det.prTitle || '',
+            prUrl: liveCommit.prUrl || det.commit?.prUrl || det.prUrl || '',
+            hasLoop: Boolean(loop),
+            loopFromStep: loop ? loop.fromStep : 0,
+          }),
+        });
+        return getRoutineRun(routineRunId);
+      }
+    }
+    const sig = await gitFingerprint(runRow.cwd);
+    setRunRow(routineRunId, { git_sig: sig, pause_reason: null, pause_detail: null, error: null });
+    return executeStep(routineRunId, idx, {
+      round: curRound,
+      forceContinue: true,
+      outputMode,
+      approvedCommit: {
+        mode: 'manual',
+        sha: pinnedSha,
+        short: pinnedSha ? pinnedSha.slice(0, 7) : '',
+        at: Date.now(),
+      },
+    });
+  }
+
+  if (mode === 'review_new_commit') {
+    const targetStep = loop ? loop.fromStep : 0;
+    const nextRound = curRound + 1;
+    const nextMax = Math.max(maxRounds, nextRound);
+    const sig = await gitFingerprint(runRow.cwd);
+    setRunRow(routineRunId, {
+      current_step: targetStep,
+      current_round: nextRound,
+      max_rounds_override: loop ? nextMax : runRow.max_rounds_override,
+      git_sig: sig,
+      reviewed_commit_json: null,
+      approved_sha: null,
+      pause_reason: null,
+      pause_detail: null,
+      error: null,
+    });
+    return executeStep(routineRunId, targetStep, { round: nextRound, forceContinue: true });
+  }
+
+  if (mode === 'verdict') {
+    if (!['verdict_unclear', 'loop_needs_user'].includes(runRow.pause_reason)) {
+      throw new Error(tr('판정 확인 대기 상태가 아니에요'));
+    }
+    const v = String(verdict || '').toUpperCase();
+    if (v !== 'PASS' && v !== 'RETRY') throw new Error(tr('통과(PASS) 또는 수정 필요(RETRY) 중 하나를 선택해 주세요'));
+    const lastAttempt = (det.stepRowId && db.prepare('SELECT * FROM routine_run_steps WHERE id = ? AND routine_run_id = ?').get(det.stepRowId, routineRunId))
+      || db.prepare('SELECT * FROM routine_run_steps WHERE routine_run_id = ? AND step_index = ? AND round = ? ORDER BY attempt DESC LIMIT 1').get(routineRunId, idx, curRound);
+    if (!lastAttempt) throw new Error(tr('판정할 단계 기록을 찾을 수 없어요'));
+    return advanceAfterStep(
+      routineRunId,
+      idx,
+      curRound,
+      lastAttempt.id,
+      lastAttempt.output_text || '',
+      parseJson(lastAttempt.artifacts_json, []),
+      { verdictOverride: v, skipArtifactCheck: true, forceContinue },
+    );
+  }
+
+  if (mode === 'artifact_posted') {
+    if (runRow.pause_reason !== 'missing_artifact') throw new Error(tr('댓글 게시 확인 대기 상태가 아니에요'));
+    const lastAttempt = (det.stepRowId && db.prepare('SELECT * FROM routine_run_steps WHERE id = ? AND routine_run_id = ?').get(det.stepRowId, routineRunId))
+      || db.prepare('SELECT * FROM routine_run_steps WHERE routine_run_id = ? AND step_index = ? AND round = ? ORDER BY attempt DESC LIMIT 1').get(routineRunId, idx, curRound);
+    if (!lastAttempt) throw new Error(tr('단계 기록을 찾을 수 없어요'));
+    return advanceAfterStep(
+      routineRunId,
+      idx,
+      curRound,
+      lastAttempt.id,
+      lastAttempt.output_text || '',
+      parseJson(lastAttempt.artifacts_json, []),
+      { skipArtifactCheck: true, forceContinue },
+    );
+  }
+
+  if (mode === 'extra_round') {
+    if (runRow.pause_reason !== 'loop_exhausted' || !loop) throw new Error(tr('반복 한도 도달 상태가 아니에요'));
+    const nextMax = maxRounds + 1;
+    const sig = await gitFingerprint(runRow.cwd);
+    const hasRemainingInRound = idx < loop.toStep;
+    const targetStep = hasRemainingInRound ? idx + 1 : loop.fromStep;
+    const targetRound = hasRemainingInRound ? curRound : curRound + 1;
+    setRunRow(routineRunId, {
+      max_rounds_override: nextMax,
+      current_step: targetStep,
+      current_round: targetRound,
+      git_sig: sig,
+      pause_reason: null,
+      pause_detail: null,
+      error: null,
+    });
+    return executeStep(routineRunId, targetStep, { round: targetRound, forceContinue: true });
+  }
+
+  if (mode === 'finish_loop') {
+    if (!['loop_exhausted', 'loop_needs_user'].includes(runRow.pause_reason) || !loop) {
+      throw new Error(tr('루프를 종료할 수 있는 상태가 아니에요'));
+    }
+    const sig = await gitFingerprint(runRow.cwd);
+    const nextIdx = loop.toStep + 1;
+    setRunRow(routineRunId, {
+      current_step: nextIdx,
+      current_round: curRound,
+      git_sig: sig,
+      approved_sha: null,
+      pause_reason: null,
+      pause_detail: null,
+      error: null,
+    });
+    return executeStep(routineRunId, nextIdx, { round: curRound, forceContinue });
+  }
 
   if (mode === 'skip_as_done') {
-    const lastAttempt = db.prepare('SELECT * FROM routine_run_steps WHERE routine_run_id = ? AND step_index = ? ORDER BY attempt DESC LIMIT 1').get(routineRunId, idx);
+    const lastAttempt = db.prepare('SELECT * FROM routine_run_steps WHERE routine_run_id = ? AND step_index = ? AND round = ? ORDER BY attempt DESC LIMIT 1').get(routineRunId, idx, curRound);
     // A step that never started (failure or restart while preparing it) can't be "already done".
     if (!lastAttempt) throw new Error(tr('이 단계는 아직 실행되지 않았어요. 「이 단계 실행」을 눌러 주세요'));
     const nextOutput = typeof outputText === 'string' && outputText.trim() ? outputText.slice(0, MAX_STORED_OUTPUT) : (lastAttempt.output_text || '');
+    const nextArtifacts = extractArtifacts(nextOutput);
     setStepRow(lastAttempt.id, {
       status: 'completed',
       output_text: nextOutput,
-      artifacts_json: JSON.stringify(extractArtifacts(nextOutput)),
+      artifacts_json: JSON.stringify(nextArtifacts),
       error: null,
       ended: lastAttempt.ended || Date.now(),
     });
     const sig = await gitFingerprint(runRow.cwd);
     setRunRow(routineRunId, { git_sig: sig, pause_reason: null, pause_detail: null, error: null });
-    return executeStep(routineRunId, idx + 1, { forceContinue });
+    return advanceAfterStep(routineRunId, idx, curRound, lastAttempt.id, nextOutput, nextArtifacts, { skipArtifactCheck: true, forceContinue });
   }
 
   if (mode === 'retry') {
     const sig = await gitFingerprint(runRow.cwd);
     setRunRow(routineRunId, { git_sig: sig, pause_reason: null, pause_detail: null, error: null });
-    return executeStep(routineRunId, idx, { forceContinue: true, outputMode });
+    return executeStep(routineRunId, idx, { round: curRound, forceContinue: true, outputMode });
   }
 
-  // Default: continue paused step
+  // Default: continue paused step (cannot silently bypass approval/verdict/exhausted/artifact gates)
+  if (GATED_PAUSE_REASONS.has(runRow.pause_reason)) {
+    throw new Error(tr('현재 대기 상태에서는 전용 확인 버튼을 선택해 주세요'));
+  }
   if (forceContinue) {
     const sig = await gitFingerprint(runRow.cwd);
     setRunRow(routineRunId, { git_sig: sig });
   }
   const nextIdx = idx < totalSteps ? idx : totalSteps;
-  return executeStep(routineRunId, nextIdx, { forceContinue, outputMode });
+  // Preserve prior approval if the step was already approved and then paused on conflict/output_too_large,
+  // re-verifying the pinned commit so a new push during the wait still triggers approval_stale.
+  let priorApproval = null;
+  const stepDef = steps[nextIdx];
+  if (stepDef?.approval?.required && runRow.approved_sha !== null && runRow.approved_sha !== undefined) {
+    const guardCommit = stepDef.approval.guardCommit !== false;
+    if (guardCommit && runRow.approved_sha) {
+      const liveCommit = await inspectTargetCommit(runRow.cwd, inputs, snapshot);
+      if (liveCommit?.sha && liveCommit.sha !== runRow.approved_sha) {
+        setRunRow(routineRunId, {
+          status: 'paused',
+          current_step: nextIdx,
+          current_round: curRound,
+          pause_reason: 'approval_stale',
+          pause_detail: JSON.stringify({
+            stepIndex: nextIdx,
+            round: curRound,
+            stepName: stepDef.name,
+            tool: stepDef.tool,
+            perm: stepDef.perm,
+            actionLabel: stepDef.approval.label || '',
+            expectedSha: runRow.approved_sha,
+            expectedShort: runRow.approved_sha.slice(0, 7),
+            currentSha: liveCommit.sha,
+            currentShort: liveCommit.short || liveCommit.sha.slice(0, 7),
+            currentSubject: liveCommit.subject || '',
+            prNumber: liveCommit.prNumber || null,
+            prTitle: liveCommit.prTitle || '',
+            prUrl: liveCommit.prUrl || '',
+            hasLoop: Boolean(loop),
+            loopFromStep: loop ? loop.fromStep : 0,
+          }),
+        });
+        return getRoutineRun(routineRunId);
+      }
+    }
+    priorApproval = { mode: 'manual', sha: runRow.approved_sha, short: runRow.approved_sha ? runRow.approved_sha.slice(0, 7) : '', at: Date.now() };
+  }
+  return executeStep(routineRunId, nextIdx, { round: curRound, forceContinue, outputMode, approvedCommit: priorApproval });
 }
 
 export function pauseRoutineRun(routineRunId) {
@@ -1207,7 +2168,7 @@ bus.on('run_end', async (run) => {
   activeSteps.delete(run.id);
   try { tracker.releaseWorkspace(); } catch { /* ignore */ }
 
-  const { routineRunId, stepRowId, stepIndex } = tracker;
+  const { routineRunId, stepRowId, stepIndex, round: trackerRound = 1 } = tracker;
   if (tracker.curBlock) { tracker.blocks.push(tracker.curBlock); tracker.curBlock = ''; }
   const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(routineRunId);
   if (!runRow || runRow.status === 'canceled' || tracker.canceled) return;
@@ -1235,8 +2196,9 @@ bus.on('run_end', async (run) => {
       setRunRow(routineRunId, {
         status: 'paused',
         current_step: stepIndex,
+        current_round: trackerRound,
         pause_reason: 'needs_answer',
-        pause_detail: JSON.stringify({ stepIndex, sessionKey, question: run.deferredAsk.questions[0]?.question || '' }),
+        pause_detail: JSON.stringify({ stepIndex, round: trackerRound, sessionKey, question: run.deferredAsk.questions[0]?.question || '' }),
       });
       notifyRoutine(runRow, {
         kind: 'routine_paused',
@@ -1253,42 +2215,11 @@ bus.on('run_end', async (run) => {
       artifacts_json: JSON.stringify(artifacts),
       ended: now,
     });
-    const snapshot = parseJson(runRow.snapshot_json, { steps: [] });
-    const totalSteps = (snapshot.steps || []).length;
-    const nextIndex = stepIndex + 1;
-    // After a read-only step any working-tree change came from outside the routine: keep the old fingerprint so
-    // the next write step notices it. After a write step the step's own edits become the new baseline.
-    const doneDef = (snapshot.steps || [])[stepIndex];
-    const wroteFiles = !doneDef || permTier(doneDef.tool, doneDef.perm) !== 'plan';
-    const sig = wroteFiles ? await gitFingerprint(runRow.cwd) : runRow.git_sig;
-
-    if (nextIndex >= totalSteps) {
-      setRunRow(routineRunId, { status: 'completed', current_step: totalSteps, git_sig: sig, pause_reason: null, pause_detail: null, ended: now });
-      notifyRoutine(runRow, {
-        kind: 'routine_done',
-        title: `✅ ${tr('루틴 완료')} · ${clip(runRow.routine_name, 40)}`,
-        body: clip(storedOutput.replace(/\s+/g, ' '), 140) || tr('{n}개 단계를 모두 마쳤어요', { n: totalSteps }),
-      });
-      return;
-    }
-
-    if (pendingPause.has(routineRunId)) {
-      pendingPause.delete(routineRunId);
-      setRunRow(routineRunId, {
-        status: 'paused',
-        current_step: nextIndex,
-        git_sig: sig,
-        pause_reason: 'manual',
-        pause_detail: JSON.stringify({ stepIndex: nextIndex }),
-      });
-      return;
-    }
-
-    setRunRow(routineRunId, { current_step: nextIndex, git_sig: sig, pause_reason: null, pause_detail: null });
     try {
-      await withLaunchLock(routineRunId, () => executeStep(routineRunId, nextIndex));
+      await withLaunchLock(routineRunId, () => advanceAfterStep(routineRunId, stepIndex, trackerRound, stepRowId, storedOutput, artifacts));
     } catch (e) {
-      setRunRow(routineRunId, { status: 'failed', current_step: nextIndex, error: e.message, ended: Date.now() });
+      const latest = db.prepare('SELECT current_step, current_round FROM routine_runs WHERE id = ?').get(routineRunId);
+      setRunRow(routineRunId, { status: 'failed', current_step: latest?.current_step ?? stepIndex, current_round: latest?.current_round ?? trackerRound, error: e.message, ended: Date.now() });
       notifyRoutine(runRow, {
         kind: 'routine_error',
         title: `⚠️ ${tr('루틴 실패')} · ${clip(runRow.routine_name, 40)}`,
