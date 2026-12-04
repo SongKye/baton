@@ -617,10 +617,13 @@ function subdirOf(top, cwd) {
   const rel = path.relative(top, realDir(path.resolve(cwd)));
   return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : '';
 }
-/** Does `rel` exist (tracked) in commit `sha`? */
-async function hasPath(top, sha, rel) {
+/** Does `rel` exist (tracked) in commit `sha`? Optionally require a Git object type. */
+async function hasPath(top, sha, rel, type = '') {
   if (!sha) return false;
-  try { await git(top, ['cat-file', '-e', `${sha}:${rel}`], { timeout: 5000 }); return true; } catch { return false; }
+  try {
+    const out = await git(top, ['cat-file', type ? '-t' : '-e', `${sha}:${rel}`], { timeout: 5000 });
+    return !type || out.trim() === type;
+  } catch { return false; }
 }
 
 async function currentBranch(top) {
@@ -1122,10 +1125,17 @@ export async function openBranchWorkspace({ cwd, branch = '', ref = '', copySett
   return serialize(project, async () => {
     const warnings = [];
     const sub = subdirOf(top, cwd);
+    const missingSubdir = () => fail(tr('고른 폴더({dir})가 {base}에는 없어요. 프로젝트 최상위 폴더를 골라주세요', { dir: sub, base: br }), 'SUBDIR_MISSING');
+    const runFolder = (root) => {
+      if (!sub) return root;
+      const dir = path.join(root, sub);
+      if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() || !isInside(realDir(dir), root)) throw missingSubdir();
+      return dir;
+    };
     const wtList = await listGitWorktrees(top);
     const existingWt = wtList.find((wt) => !wt.detached && wt.branch === br);
     const reuseCheckout = (wt) => {
-      const runCwd = sub && fs.existsSync(path.join(wt.path, sub)) ? path.join(wt.path, sub) : wt.path;
+      const runCwd = runFolder(wt.path);
       const isMain = sameDir(wt.path, project);
       const view = isMain ? null : workspaceView(wt.path);
       return {
@@ -1202,8 +1212,8 @@ export async function openBranchWorkspace({ cwd, branch = '', ref = '', copySett
         targetRef = candidateRef;
       }
     }
-    if (sub && !(await hasPath(top, sha, sub))) {
-      throw fail(tr('고른 폴더({dir})가 {base}에는 없어요. 프로젝트 최상위 폴더를 골라주세요', { dir: sub, base: br }), 'SUBDIR_MISSING');
+    if (sub && !(await hasPath(top, sha, sub, 'tree'))) {
+      throw missingSubdir();
     }
 
     const container = path.join(path.dirname(project), `${path.basename(project)}-worktrees`);
@@ -1240,7 +1250,7 @@ export async function openBranchWorkspace({ cwd, branch = '', ref = '', copySett
     db.prepare('UPDATE worktrees SET copied_paths = ? WHERE path = ?').run(JSON.stringify(copied), real);
     cache = null;
     const skipped = settings.files.filter((f) => !copied.includes(f));
-    const runCwd = sub && fs.existsSync(path.join(real, sub)) ? path.join(real, sub) : real;
+    const runCwd = runFolder(real);
     return { ...workspaceView(real), cwd: runCwd, rawPath: real, reused: false, externalBranch: true, copied, skipped, warnings };
   });
 }

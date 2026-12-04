@@ -5004,13 +5004,13 @@ function mountNewChatPane(root, opts = {}) {
       const hit = (targets.branches || []).find((b) => b.name === area.target.name && (!area.target.ref || b.ref === area.target.ref));
       if (hit) {
         area.target = { kind: 'branch', name: hit.name, ref: hit.ref, branchKind: hit.kind, remote: hit.remote || null };
-      } else if (area.target.branchKind !== 'remote') {
-        // Local branch may have been checked out in a worktree since: follow it seamlessly.
+      } else if (area.target.branchKind !== 'remote' && !area.info?.subdir) {
+        // At the repository root, a local branch can follow its new checkout.
         const wt = (targets.worktrees || []).find((w) => !w.detached && w.branch === area.target.name);
         area.target = wt ? { kind: 'worktree', path: wt.path, branch: wt.branch, detached: false, name: wt.name, isMain: wt.isMain, busy: wt.busy || [] } : null;
         if (!area.target) saveArea();
       } else {
-        // Explicit remote ref disappeared or collided with a local branch: require a fresh choice.
+        // Require a fresh choice if switching to a checkout could change the selected ref or subfolder.
         area.target = null;
         saveArea();
       }
@@ -5056,6 +5056,7 @@ function mountNewChatPane(root, opts = {}) {
     area.inspectFailed = false;
     if (!isRetry) {
       area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'auto'; area.baseTouched = false;
+      area.targetsSeq++; // Discard any pending target list from the previous folder.
       area.targets = null; area.targetsFor = null; area.targetsLoading = false; area.targetsFetching = false; area.targetQuery = ''; area.targetShowAll = false; area.target = null;
       const saved = savedArea();
       if (saved && saved.cwd === cwd) {
@@ -5077,16 +5078,9 @@ function mountNewChatPane(root, opts = {}) {
       try { info = await api(`/api/workspaces/inspect?cwd=${encodeURIComponent(cwd)}`); }
       catch { failed = true; }
       if (destroyed || my !== area.seq) return;
-      if (failed) {
-        // Keep the user's restored mode/selection intact on transient errors instead of silently falling back to "here".
-        area.inspectFailed = true;
-        area.info = null;
-        renderArea();
-        return;
-      }
-      area.inspectFailed = false;
       area.info = info;
-      if (!info?.git || !info.eligible) area.mode = 'here';
+      // Git inspection can also return a successful HTTP response without eligible workspace data.
+      area.inspectFailed = failed || (area.mode !== 'here' && !info?.gone && !info?.eligible);
       // the picked sub-folder only exists on the current branch: start there unless the user chose otherwise
       const sub = info?.subdir;
       if (sub && !sub.inBase && sub.inCurrent && !area.baseTouched) area.base = 'current';
@@ -5361,8 +5355,10 @@ function mountNewChatPane(root, opts = {}) {
   };
   const sendOnce = async (text, prefs, imgs) => {
     // a restored work-area choice must not be dropped because the folder check hasn't answered yet
+    const folderSeq = area.seq;
     if (area.for === cwd && area.loading) await area.loading;
-    if (area.mode !== 'here' && (area.inspectFailed || !area.info || area.for !== cwd)) {
+    if (destroyed || folderSeq !== area.seq) return false;
+    if (area.mode !== 'here' && (area.inspectFailed || !area.info?.eligible || area.for !== cwd)) {
       toast(t('작업 공간 상태를 확인하지 못해 전송을 멈췄어요. 다시 확인 후 보내주세요'), true);
       return false;
     }
