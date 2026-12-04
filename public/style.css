@@ -1309,6 +1309,17 @@ svg.i.inl { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right:
 .pager:empty { display: none; }
 .pager .btn[disabled] { opacity: .4; }
 .pager .pg-n { font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); min-width: 56px; text-align: center; }
+/* project page: search this project's sessions + narrow to one branch (work area) */
+.psess-filter { display: flex; gap: 8px; margin-bottom: 10px; }
+.psess-filter .search { flex: 1 1 auto; min-width: 0; height: 38px; margin: 0; }
+.psess-filter .search input { font-size: 14px; }
+.psess-branch { flex: 0 1 auto; min-width: 0; max-width: 46%; display: flex; align-items: center; gap: 0; height: 38px; padding: 0 4px 0 10px; border-radius: 12px; background: var(--surface-2); color: var(--text-3); cursor: pointer; }
+.psess-branch svg.i.inl { flex: none; margin-right: 2px; }
+.psess-branch select { min-width: 0; max-width: 100%; height: 100%; border: 0; background: none; color: var(--text); font-size: 13.5px; font-weight: 600; outline: none; cursor: pointer; text-overflow: ellipsis; }
+.psess-branch:focus-within { box-shadow: 0 0 0 1px var(--accent); }
+.psess-branch select option { background: var(--surface); color: var(--text); }
+.empty .btn[data-sclear] { margin-top: 10px; }
+@media (max-width: 340px) { .psess-filter { flex-wrap: wrap; } .psess-branch { max-width: none; flex: 1 1 100%; } }
 
 /* ---- new MCP server (#/mcp/new) */
 .mn-presets { max-height: 340px; overflow-y: auto; }
