@@ -1,11 +1,13 @@
 // Baton — mobile-first PWA front-end (no build step).
 import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=4';
+import { createRoutinesUI } from './routines.js?v=2';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const app = $('#app');
 let WS = null;
+let ROUTINES = null;
 app.addEventListener('error', (event) => {
   if (event.target.matches?.('.uimgs a img')) event.target.closest('a').hidden = true;
 }, true);
@@ -130,6 +132,7 @@ const TOOL_ICON = {
   ports: '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><path d="m8 8.5 2 1.5-2 1.5M12.5 11.5H16"/></svg>',
   repos: '<svg class="i" viewBox="0 0 24 24"><circle cx="6" cy="5.5" r="2.2"/><circle cx="6" cy="18.5" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.7v8.6"/><path d="M18 10.2c0 4-6 3.3-11 6.6"/></svg>',
   skills: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3.5l2.4 5 5.4.6-4 3.7 1.1 5.4L12 15.5l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6z"/></svg>',
+  routines: '<svg class="i" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2"/><circle cx="4.5" cy="12" r="1.2"/><circle cx="4.5" cy="18" r="1.2"/></svg>',
   mcp: '<svg class="i" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg>',
   usage: '<svg class="i" viewBox="0 0 24 24"><path d="M4 20h16"/><rect x="5" y="11" width="3.5" height="6" rx="1"/><rect x="10.25" y="6" width="3.5" height="11" rx="1"/><rect x="15.5" y="13" width="3.5" height="4" rx="1"/></svg>',
   sched: '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.5 2"/><path d="M4.5 4.5 7 3M19.5 4.5 17 3"/></svg>',
@@ -820,6 +823,11 @@ const routes = [
   [/^#\/cleanup$/, viewCleanup, 'tools'],
   [/^#\/trash$/, viewTrash, 'tools'],
   [/^#\/scheduled$/, viewScheduled, 'tools'],
+  [/^#\/routines$/, () => ROUTINES.viewRoutines(), 'tools'],
+  [/^#\/routines\/new$/, () => ROUTINES.viewRoutineEdit(null), 'tools'],
+  // handlers get the capture groups, already decoded
+  [/^#\/routines\/edit\/(.+)$/, ([id]) => ROUTINES.viewRoutineEdit(id), 'tools'],
+  [/^#\/routines\/run\/(.+)$/, ([id]) => ROUTINES.viewRoutineRun(id), 'tools'],
 ];
 
 async function render() {
@@ -3034,6 +3042,7 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
   const act = await pick(s.title, [
     ...(canSaveMem ? [{ value: 'saveMemory', icon: glyph('brain'), label: t('공유 메모리에 저장'), desc: t('지금까지의 대화를 AI가 정리해 프로젝트 공유 메모리에 반영해요') }] : []),
     { value: 'notify', icon: glyph(s.notify < 0 ? 'bell' : 'bellOff'), label: s.notify < 0 ? t('이 세션 알림 다시 켜기') : t('이 세션 알림 끄기'), desc: s.notify < 0 ? t('응답이 끝날 때마다 다시 알려줘요') : t('응답이 끝나도 폰·PC로 알리지 않아요 (알림함에는 남아요)') },
+    ...(!readOnly ? [{ value: 'routine', icon: glyph('steps'), label: t('루틴 실행'), desc: t('저장한 CLI·모델·프롬프트 루틴을 이 작업 폴더·세션으로 실행해요') }] : []),
     ...(!readOnly ? [{ value: 'schedule', icon: glyph('clock'), label: t('메시지 예약'), desc: t('한도가 풀리면 바로, 또는 정한 시각에 이 세션으로 보내요') }] : []),
     ...(!folderMissing ? [{ value: 'newhere', icon: glyph('plus'), label: t('이 프로젝트에서 새 세션'), desc: gone ? t('원래 프로젝트에서 원하는 CLI로 새 작업을 시작해요') : t('같은 폴더에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)') }] : []),
     { value: 'mcp', icon: glyph('plug'), label: t('MCP 서버 보기'), desc: t('이 세션이 불러오는 MCP와 실제로 호출한 도구') },
@@ -3063,6 +3072,7 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
   else if (act === 'project') { if (s.project) location.hash = `#/p/${encodeURIComponent(s.project)}`; return; }
   else if (act === 'notify') { await meta({ notify: s.notify < 0 ? 0 : -1 }); toast(s.notify < 0 ? t('알림을 다시 켰어요') : t('이 세션 알림을 껐어요')); }
   else if (act === 'newhere') { await newSessionHere(s); return; }
+  else if (act === 'routine') { await ROUTINES.pickAndRunRoutine({ cwd: s.cwd || s.project, sessionKey: s.key, project: s.project }); return; }
   else if (act === 'schedule') { if (await scheduleSheet(s)) after?.(); return; }
   else if (act === 'mcp') { await mcpSessionSheet(s); return; }
   else if (act === 'move') { if (await moveSessionSheet(s)) after?.(); return; }
@@ -5264,6 +5274,7 @@ async function viewTools() {
   v.innerHTML = `<div class="section tool-grid">
     ${card('#/ports', TOOL_ICON.ports, t('서빙 중인 포트'), t('불러오는 중…'), 'tc-ports')}
     ${card('#/repos', TOOL_ICON.repos, t('Git 저장소'), t('프로젝트에 연결된 저장소와 그 저장소를 쓰는 프로젝트'), 'tc-repos')}
+    ${card('#/routines', TOOL_ICON.routines, t('루틴'), t('CLI·모델·프롬프트를 묶어 반복 작업을 자동 실행'), 'tc-routines')}
     ${card('#/skills', TOOL_ICON.skills, t('스킬'), t('어떤 스킬이 어디 있고 언제 쓰였는지'), 'tc-skills')}
     ${card('#/mcp', TOOL_ICON.mcp, t('MCP 서버'), t('에이전트가 물고 있는 MCP와 실제 호출 기록'), 'tc-mcp')}
     ${card('#/usage', TOOL_ICON.usage, t('사용량 · 한도'), t('CLI별 남은 한도와 토큰'), 'tc-usage')}
@@ -5272,6 +5283,14 @@ async function viewTools() {
     ${card('#/trash', TOOL_ICON.trash, t('휴지통'), t('지운 세션 되살리기 (30일 보관)'), 'tc-trash')}
   </div>`;
   api('/api/ports').then((d) => { const sv = d.servers || [], on = sv.filter((s) => s.running).length, off = sv.length - on; $('#tc-ports') && ($('#tc-ports').textContent = t('개발 서버 {n}개 실행 중', { n: on }) + (off ? ` · ${t('꺼진 서버 {n}개', { n: off })}` : '')); }).catch(() => {});
+  api('/api/routines').then((d) => {
+    const active = (d.runs || []).filter((x) => x.status === 'running' || x.status === 'paused' || x.status === 'interrupted').length;
+    const mine = (d.routines || []).length;
+    const starters = (d.starters || []).length;
+    $('#tc-routines') && ($('#tc-routines').textContent = active
+      ? t('진행·확인 필요 {active}개 · 내 루틴 {mine}개', { active, mine })
+      : t('내 루틴 {mine}개 · 기본 스타터 {starters}개', { mine, starters }));
+  }).catch(() => {});
   api('/api/skills').then((d) => { const mine = d.skills.filter(isMySkill).length, sys = d.skills.length - mine; $('#tc-skills') && ($('#tc-skills').textContent = t('내 스킬 {mine}개 · 자동 제공 {sys}개', { mine, sys })); }).catch(() => {});
   api('/api/mcp').then((d) => { const mine = d.servers.filter(isMyMcp).length, sys = d.servers.length - mine; $('#tc-mcp') && ($('#tc-mcp').textContent = t('내 설정 {mine}개 · 자동 제공 {sys}개', { mine, sys })); }).catch(() => {});
   api('/api/cleanup').then((d) => { $('#tc-clean') && ($('#tc-clean').textContent = t('정리 후보 {n}개', { n: d.items.length })); }).catch(() => {});
@@ -8350,6 +8369,11 @@ async function viewScheduled() {
 WS = createDesktopWorkspace({
   app, G, TOOL, ICON, glyph, t, esc, ago, projectName, api, toast, sheet, pick, searchPick, folderPicker, store,
   mountChatPane, mountNewChatPane, mountProjectDrawer, drawRunPill, render, isKeyboardField,
+});
+ROUTINES = createRoutinesUI({
+  G, $, $$, esc, t, api, toast, shell, sheet, pick, promptSheet, folderPicker,
+  TOOL, toolOf, INSTALLED, TOOL_IDS, ICON, glyph, md, ago, fmtDur, shortPath, projectName,
+  permCatalog, permChipLabel, permTierClass, defaultPermOf, pickPermSheet, effectiveOpts, EFFORT_DESC,
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 navigator.serviceWorker?.addEventListener('message', (e) => {
