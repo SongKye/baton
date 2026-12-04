@@ -12,7 +12,7 @@ selfIsolate(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 7499;
 const BASE = `http://127.0.0.1:${PORT}`;
-const ENDPOINTS = ['/api/instance', '/api/state', '/api/home', '/api/sessions', '/api/projects', '/api/setup', '/api/ports', '/api/ports?again=1', '/api/servers', '/api/repos', '/api/skills', '/api/workspaces/inspect?cwd=~', '/api/workspaces/targets?cwd=~', '/api/mcp', '/api/mcp/effective?cwd=~', '/api/mcp/presets', '/api/mcp/targets?tools=codex,opencode', '/api/mention?tool=claude&cwd=~', '/api/usage', '/api/limits', '/api/settings', '/api/trash', '/api/cleanup', '/api/events/after/0', '/i18n.js', '/'];
+const ENDPOINTS = ['/api/instance', '/api/state', '/api/home', '/api/sessions', '/api/projects', '/api/setup', '/api/ports', '/api/ports?again=1', '/api/servers', '/api/repos', '/api/skills', '/api/routines', '/api/routines/context?cwd=~', '/api/routine-runs', '/api/workspaces/inspect?cwd=~', '/api/workspaces/targets?cwd=~', '/api/mcp', '/api/mcp/effective?cwd=~', '/api/mcp/presets', '/api/mcp/targets?tools=codex,opencode', '/api/mention?tool=claude&cwd=~', '/api/usage', '/api/limits', '/api/settings', '/api/trash', '/api/cleanup', '/api/events/after/0', '/i18n.js', '/'];
 
 const server = spawn(process.execPath, ['--no-warnings', 'server/index.js'], {
   cwd: ROOT, env: { ...process.env, BATON_PORT: String(PORT), BATON_NO_SHELL_ENV: '1' }, stdio: ['ignore', 'pipe', 'pipe'],

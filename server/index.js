@@ -13,6 +13,7 @@ import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, runTitle, ac
 import { permissionCatalogs, isValidPerm, normalizePerm, permTier } from './permissions.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
+import { listRoutines, getRoutine, createRoutine, updateRoutine, deleteRoutine, cloneRoutine, inspectRoutineContext, listRoutineRuns, getRoutineRun, getRoutineRunStep, startRoutineRun, continueRoutineRun, pauseRoutineRun, stopRoutineRun, initRoutines } from './routines.js';
 import { vapidPublicKey, notify, setPublicOrigin } from './push.js';
 import { allLimits } from './limits.js';
 import { trashSession, restoreSession, listTrash, emptyTrash, startTrashPurge, cleanupReason } from './trash.js';
@@ -969,6 +970,99 @@ route('POST', '/api/scheduled', async (req) => {
 });
 route('POST', '/api/scheduled/:id/cancel', async (req, url, { id }) => { cancelScheduled(id); return { ok: true }; });
 
+// ---------- user-customizable routines (#184) ----------
+route('GET', '/api/routines', async (req, url) => {
+  const projRaw = url.searchParams.get('project');
+  let project = null;
+  if (projRaw) { try { project = resolveCwd(projRaw); } catch { /* ignore */ } }
+  return { ...listRoutines({ project }), runs: listRoutineRuns({ limit: 20 }) };
+});
+route('GET', '/api/routines/context', async (req, url) => {
+  const rawCwd = url.searchParams.get('cwd');
+  const sessionKey = url.searchParams.get('sessionKey') || null;
+  let cwd;
+  try { cwd = resolveCwd(rawCwd || defaultCwd()); } catch (e) { return [400, { error: e.message }]; }
+  return inspectRoutineContext({ cwd, sessionKey });
+});
+route('GET', '/api/routines/:id', async (req, url, { id }) => {
+  const r = getRoutine(decodeURIComponent(id));
+  return r ? { routine: r } : [404, { error: tr('루틴을 찾을 수 없어요') }];
+});
+route('POST', '/api/routines', async (req) => {
+  const b = await body(req);
+  try { return { routine: createRoutine(b) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('PUT', '/api/routines/:id', async (req, url, { id }) => {
+  const b = await body(req);
+  try { return { routine: updateRoutine(decodeURIComponent(id), b) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('DELETE', '/api/routines/:id', async (req, url, { id }) => {
+  try { return deleteRoutine(decodeURIComponent(id)); }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('POST', '/api/routines/:id/clone', async (req, url, { id }) => {
+  const b = await body(req);
+  try { return { routine: cloneRoutine(decodeURIComponent(id), b) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('POST', '/api/routines/:id/run', async (req, url, { id }) => {
+  const b = await body(req);
+  let cwd;
+  try { cwd = resolveCwd(b.cwd || defaultCwd()); } catch (e) { return [400, { error: e.message }]; }
+  try {
+    const run = await startRoutineRun(decodeURIComponent(id), {
+      cwd,
+      originSessionKey: b.originSessionKey || null,
+      inputs: b.inputs && typeof b.inputs === 'object' ? b.inputs : {},
+      stepOverrides: Array.isArray(b.stepOverrides) ? b.stepOverrides : null,
+    });
+    return { run };
+  } catch (e) {
+    const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+    return [status, { error: e.message, ...(e.code ? { code: e.code } : {}) }];
+  }
+});
+route('GET', '/api/routine-runs', async (req, url) => ({
+  runs: listRoutineRuns({
+    routineId: url.searchParams.get('routineId') || null,
+    status: url.searchParams.get('status') || null,
+    limit: url.searchParams.get('limit') || 30,
+  }),
+}));
+route('GET', '/api/routine-runs/:id', async (req, url, { id }) => {
+  const run = getRoutineRun(decodeURIComponent(id), { lite: url.searchParams.get('lite') === '1' });
+  return run ? { run } : [404, { error: tr('루틴 실행 기록을 찾을 수 없어요') }];
+});
+route('GET', '/api/routine-runs/:id/steps/:stepId', async (req, url, { id, stepId }) => {
+  const step = getRoutineRunStep(decodeURIComponent(id), decodeURIComponent(stepId));
+  return step ? { step } : [404, { error: tr('루틴 실행 기록을 찾을 수 없어요') }];
+});
+route('POST', '/api/routine-runs/:id/continue', async (req, url, { id }) => {
+  const b = await body(req);
+  try {
+    const run = await continueRoutineRun(decodeURIComponent(id), {
+      mode: b.mode === 'retry' || b.mode === 'skip_as_done' ? b.mode : 'continue',
+      forceContinue: Boolean(b.forceContinue),
+      outputMode: ['head_tail', 'summary', 'full'].includes(b.outputMode) ? b.outputMode : null,
+      outputText: typeof b.outputText === 'string' ? b.outputText : null,
+    });
+    return { run };
+  } catch (e) {
+    const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+    return [status, { error: e.message, ...(e.code ? { code: e.code } : {}) }];
+  }
+});
+route('POST', '/api/routine-runs/:id/pause', async (req, url, { id }) => {
+  try { return { run: pauseRoutineRun(decodeURIComponent(id)) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('POST', '/api/routine-runs/:id/stop', async (req, url, { id }) => {
+  try { return { run: stopRoutineRun(decodeURIComponent(id)) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+
 // ---------- handoff between CLIs ----------
 route('POST', '/api/handoff', async (req) => {
   const b = await body(req);
@@ -1381,6 +1475,7 @@ await (async () => {
   if (process.platform === 'win32') setTimeout(() => listPorts().catch(() => {}), 3000).unref(); // first PowerShell start is slow (~7 s)
   if (envInfo.imported.length || envInfo.extra.length) console.log(`[baton] env: ${envInfo.imported.length} vars from ${envInfo.shell || 'shell'}, ${envInfo.extra.length} from settings`);
   startCompatWatch();
+  initRoutines();
   startScheduler();
   startWatcher();
   startTrashPurge();
