@@ -21,6 +21,7 @@ export function createRoutinesUI(ctx) {
   const PAUSE_PILL_LABELS = {
     awaiting_approval: () => t('승인 대기'),
     approval_stale: () => t('새 커밋 확인'),
+    commit_unavailable: () => t('커밋 확인 필요'),
     loop_exhausted: () => t('반복 한도 도달'),
     verdict_unclear: () => t('판정 확인 필요'),
     loop_needs_user: () => t('판단 필요'),
@@ -423,9 +424,11 @@ export function createRoutinesUI(ctx) {
     });
 
     const firstTool = INSTALLED()[0] || 'claude';
-    const stepSig = (s) => JSON.stringify([s.tool || '', s.model || '', s.perm || '', s.sessionMode || 'new', s.prompt || '']);
+    const stepSig = (s) => JSON.stringify([
+      s.tool, s.model || '', s.effort || '', s.perm, s.sessionMode || 'new', s.prompt || '', s.approval?.guardCommit !== false,
+    ]);
     const makeStep = (n, tool) => ({
-      id: `step-${n}`,
+      id: `step-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`,
       name: t('{n}단계', { n }),
       tool,
       model: '',
@@ -448,7 +451,7 @@ export function createRoutinesUI(ctx) {
         _origAutoApprove: Boolean(appr.required && appr.autoApprove),
         _origSig: stepSig(s),
         _autoApproveReset: false,
-        _autoApproveReconfirmed: false,
+        _confirmedSig: null,
       };
     };
 
@@ -491,14 +494,32 @@ export function createRoutinesUI(ctx) {
       const maxIdx = Math.max(0, state.steps.length - 1);
       state.loop.fromStep = Math.max(0, Math.min(state.loop.fromStep, maxIdx));
       state.loop.toStep = Math.max(state.loop.fromStep, Math.min(state.loop.toStep, maxIdx));
-      state.loop.checkStep = Math.max(state.loop.fromStep, Math.min(state.loop.checkStep, state.loop.toStep));
+      if (state.loop.checkStep < state.loop.fromStep || state.loop.checkStep > state.loop.toStep) state.loop.checkStep = null;
+    };
+
+    const changeStepOrder = (change) => {
+      const { enabled, fromStep, toStep, checkStep } = state.loop;
+      const members = state.steps.slice(fromStep, toStep + 1);
+      const check = state.steps[checkStep];
+      change();
+      if (enabled) {
+        const positions = members.map((step) => state.steps.indexOf(step)).filter((index) => index >= 0);
+        state.loop.fromStep = positions.length ? Math.min(...positions) : 0;
+        state.loop.toStep = positions.length ? Math.max(...positions) : 0;
+        const checkIndex = state.steps.indexOf(check);
+        const contiguous = positions.length === state.loop.toStep - state.loop.fromStep + 1;
+        state.loop.checkStep = contiguous && checkIndex >= 0 ? checkIndex : null;
+      }
+      draw();
     };
 
     const maybeResetAutoApprove = (st) => {
-      if (!st._origAutoApprove || !st.approval?.required || !st.approval?.autoApprove || st._autoApproveReconfirmed) return false;
-      if (stepSig(st) !== st._origSig) {
+      if (!st.approval?.required || !st.approval.autoApprove) return false;
+      const trusted = st._confirmedSig || (st._origAutoApprove ? st._origSig : null);
+      if (trusted && stepSig(st) !== trusted) {
         st.approval.autoApprove = false;
         st._autoApproveReset = true;
+        st._confirmedSig = null;
         return true;
       }
       return false;
@@ -649,7 +670,7 @@ export function createRoutinesUI(ctx) {
             </div>
             <div class="rt-row-inline">
               <label class="rt-field" style="flex:1.3"><span>${t('통과 판정 단계')}</span>
-                <select id="rt-loop-check">${state.steps.map((s, i) => (i >= state.loop.fromStep && i <= state.loop.toStep) ? `<option value="${i}"${i === state.loop.checkStep ? ' selected' : ''}>${esc(stepOptionLabel(s, i))}</option>` : '').join('')}</select>
+                <select id="rt-loop-check"><option value="" disabled${state.loop.checkStep === null ? ' selected' : ''}>${t('판정 단계를 선택해 주세요')}</option>${state.steps.map((s, i) => (i >= state.loop.fromStep && i <= state.loop.toStep) ? `<option value="${i}"${i === state.loop.checkStep ? ' selected' : ''}>${esc(stepOptionLabel(s, i))}</option>` : '').join('')}</select>
               </label>
               <label class="rt-field" style="flex:0.7"><span>${t('최대 반복 횟수')}</span>
                 <select id="rt-loop-max">${[2, 3, 4, 5, 6, 8, 10].map((n) => `<option value="${n}"${n === state.loop.maxRounds ? ' selected' : ''}>${t('{n}회', { n })}</option>`).join('')}</select>
@@ -659,7 +680,7 @@ export function createRoutinesUI(ctx) {
             <div class="rt-loop-hint">
               <div class="small muted">${t('판정 단계 프롬프트 끝에 아래 마커를 출력하도록 적으면 가장 정확해요:')}</div>
               <code>VERDICT: PASS</code> · <code>VERDICT: RETRY — 요약</code> · <code>VERDICT: NEEDS_USER — 사유</code>
-              <button type="button" class="btn sm ghost" id="rt-loop-guide">${glyph('plus', 'inl')}${t('{n}단계 프롬프트에 판정 지침 추가', { n: state.loop.checkStep + 1 })}</button>
+              ${state.loop.checkStep !== null ? `<button type="button" class="btn sm ghost" id="rt-loop-guide">${glyph('plus', 'inl')}${t('{n}단계 프롬프트에 판정 지침 추가', { n: state.loop.checkStep + 1 })}</button>` : ''}
             </div>
           </div>` : ''}
         </div>
@@ -704,13 +725,16 @@ export function createRoutinesUI(ctx) {
         state.steps.push(makeStep(state.steps.length + 1, tId));
         draw();
       };
-      $$('[data-del-step]', v).forEach((b) => (b.onclick = () => { state.steps.splice(+b.dataset.delStep, 1); draw(); }));
+      $$('[data-del-step]', v).forEach((b) => (b.onclick = () => changeStepOrder(() => {
+        state.steps.splice(+b.dataset.delStep, 1);
+      })));
       $$('[data-mv-step]', v).forEach((b) => (b.onclick = () => {
         const [i, d] = b.dataset.mvStep.split(':').map(Number);
         const j = i + d;
         if (j < 0 || j >= state.steps.length) return;
-        [state.steps[i], state.steps[j]] = [state.steps[j], state.steps[i]];
-        draw();
+        changeStepOrder(() => {
+          [state.steps[i], state.steps[j]] = [state.steps[j], state.steps[i]];
+        });
       }));
 
       $$('[data-st-idx]', v).forEach((card) => {
@@ -737,12 +761,13 @@ export function createRoutinesUI(ctx) {
             if (f.type === 'checkbox') {
               st.approval[k] = f.checked;
               if (k === 'autoApprove') {
-                if (f.checked && st._autoApproveReset) {
-                  st._autoApproveReconfirmed = true;
-                  st._autoApproveReset = false;
-                } else if (!f.checked) {
-                  st._autoApproveReconfirmed = false;
-                }
+                st._confirmedSig = f.checked ? stepSig(st) : null;
+                if (f.checked) st._autoApproveReset = false;
+              } else if (k === 'required' && !f.checked) {
+                st.approval.autoApprove = false;
+                st._confirmedSig = null;
+              } else {
+                maybeResetAutoApprove(st);
               }
               draw();
             } else {
@@ -806,6 +831,7 @@ export function createRoutinesUI(ctx) {
               : { value: '', label: `${t('기본값 ·')} ${defEffort || t('알 수 없음')}` })), st.effort);
             if (val === undefined) return;
             st.effort = val;
+            maybeResetAutoApprove(st);
             draw();
           } else if (what === 'perm') {
             const val = await pickPermSheet(st.tool, st.perm, true);
@@ -857,6 +883,11 @@ export function createRoutinesUI(ctx) {
 
       $('#rt-save', v).onclick = async () => {
         const saveBtn = $('#rt-save', v);
+        if (state.loop.enabled && state.loop.checkStep === null) {
+          toast(t('판정 단계를 선택해 주세요'), true);
+          $('#rt-loop-check', v)?.focus();
+          return;
+        }
         saveBtn.disabled = true;
         const payload = {
           name: state.name,
@@ -888,7 +919,7 @@ export function createRoutinesUI(ctx) {
                   autoApprove: Boolean(st.approval.autoApprove),
                   guardCommit: st.approval.guardCommit !== false,
                   label: st.approval.label || '',
-                  ...(st._autoApproveReconfirmed ? { reconfirmed: true } : {}),
+                  ...(st._confirmedSig === stepSig(st) ? { reconfirmed: true } : {}),
                 }
               : null,
             prompt: st.prompt,
@@ -984,7 +1015,8 @@ export function createRoutinesUI(ctx) {
       if (dead) return;
       const schedule = () => {
         clearTimeout(timer);
-        if (run.status === 'running' && !dead) timer = setTimeout(() => paint(), 2500);
+        const canAdvance = run.status === 'running' || (run.status === 'paused' && ['conflict_busy', 'needs_answer'].includes(run.pauseReason));
+        if (canAdvance && !dead) timer = setTimeout(() => paint(), 2500);
       };
 
       // Skip the repaint when nothing changed, so text selection and scroll inside open folds survive polling.
@@ -1027,13 +1059,14 @@ export function createRoutinesUI(ctx) {
           const commitRow = c
             ? `<div class="rt-commit-box">
                 ${c.prNumber ? `<div><b>PR #${esc(c.prNumber)}</b>${c.prTitle ? ` ${esc(c.prTitle)}` : ''}${c.prUrl ? ` <a href="${esc(c.prUrl)}" target="_blank" rel="noopener">${t('PR 열기')} ↗</a>` : ''}</div>` : ''}
-                <div class="small"><span>${t('검토한 커밋')}</span> <code>${esc(c.short || (c.sha || '').slice(0, 7))}</code>${c.subject ? ` <span class="muted">${esc(c.subject)}</span>` : ''}</div>
+                <div class="small"><span>${det.reviewedCommit ? t('검토한 커밋') : t('승인 대상 커밋')}</span> <code>${esc(c.short || (c.sha || '').slice(0, 7))}</code>${c.subject ? ` <span class="muted">${esc(c.subject)}</span>` : ''}</div>
               </div>`
             : '';
           const approveLabel = det.actionLabel || t('승인하고 실행');
           bannerHtml = `<div class="card rt-banner gate">
             <b>${glyph('lock', 'inl')}${t('실행 전 승인이 필요해요')}</b>
             <p class="small">${t('「{step}」 단계({tool} · {perm})를 실행할까요?', { step: det.stepName || t('{n}단계', { n: run.currentStep + 1 }), tool: toolOf(det.tool).name, perm: permChipLabel(det.tool, det.perm) })}</p>
+            ${det.loopBypassed ? `<p class="small">${t('통과 판정 없이 반복을 종료했어요. 미해결 항목을 확인한 뒤 승인해 주세요.')}</p>` : ''}
             ${commitRow}
             ${det.guardCommit !== false && c?.sha ? `<p class="small muted">${t('승인을 누르는 시점에 최신 커밋이 {sha}와 같을 때만 실행해요.', { sha: c.short || c.sha.slice(0, 7) })}</p>` : ''}
             <div class="rt-banner-acts">
@@ -1052,8 +1085,17 @@ export function createRoutinesUI(ctx) {
               <div class="small"><span>${t('검토한 커밋')}</span> <code>${esc(expShort)}</code> <span class="rt-arrow">→</span> <span>${t('최신 커밋')}</span> <code>${esc(curShort)}</code>${det.currentSubject ? ` <span class="muted">${esc(det.currentSubject)}</span>` : ''}</div>
             </div>
             <div class="rt-banner-acts">
-              <button type="button" class="btn sm primary" data-act="review_new_commit">${glyph('refresh', 'inl')}${t('새 커밋 리뷰하기')}</button>
+              ${det.hasReview ? `<button type="button" class="btn sm primary" data-act="review_new_commit">${glyph('refresh', 'inl')}${t('새 커밋 리뷰하기')}</button>` : ''}
               ${det.currentSha ? `<button type="button" class="btn sm ghost" data-act="approve_current">${t('최신 커밋({sha})으로 승인', { sha: curShort })}</button>` : ''}
+              <button type="button" class="btn sm ghost danger" data-act="stop">${t('중단')}</button>
+            </div>
+          </div>`;
+        } else if (run.pauseReason === 'commit_unavailable') {
+          bannerHtml = `<div class="card rt-banner warn">
+            <b>${glyph('alert', 'inl')}${t('대상 커밋 확인 필요')}</b>
+            <p class="small">${t('대상 커밋을 확인할 수 없어 「{step}」 실행을 멈췄어요', { step: esc(det.stepName) })}</p>
+            <div class="rt-banner-acts">
+              <button type="button" class="btn sm primary" data-act="continue">${t('지금 다시 확인')}</button>
               <button type="button" class="btn sm ghost danger" data-act="stop">${t('중단')}</button>
             </div>
           </div>`;
@@ -1109,6 +1151,7 @@ export function createRoutinesUI(ctx) {
               : t('단계 응답은 끝났지만 예상한 결과 링크를 찾지 못했어요.')}</p>
             <div class="rt-banner-acts">
               ${det.sessionKey ? `<a class="btn sm ghost" href="${sessHref(det.sessionKey)}">${t('세션 열기')}</a>` : ''}
+              ${isPrComment && det.prUrl ? `<a class="btn sm ghost" href="${esc(det.prUrl)}" target="_blank" rel="noopener">${t('PR 열기')} ↗</a>` : ''}
               <button type="button" class="btn sm primary" data-act="artifact_posted">${t('이미 게시됨 · 다음 진행')}</button>
               <button type="button" class="btn sm ghost" data-act="retry">${t('이 단계 다시 실행')}</button>
               <button type="button" class="btn sm ghost danger" data-act="stop">${t('중단')}</button>

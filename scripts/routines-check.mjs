@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
 
@@ -28,7 +30,22 @@ if (!process.argv.includes('--child')) {
     const fakeCli = path.join(tmp, 'fake-cli.mjs');
     await fs.writeFile(fakeCli, `
 import readline from 'node:readline';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 const [tool, ...args] = process.argv.slice(2);
+if (tool === 'gh') {
+  let fixture;
+  try { fixture = JSON.parse(readFileSync(homedir() + '/pr-fixture.json', 'utf8')); } catch { process.exit(1); }
+  if (fixture.unavailable) process.exit(1);
+  appendFileSync(homedir() + '/pr-lookups', 'lookup\\n');
+  if (fixture.delay) await new Promise((resolve) => setTimeout(resolve, fixture.delay));
+  const number = Number(args[2]) || 198;
+  process.stdout.write(JSON.stringify({
+    number, title: 'Fixture PR', url: 'https://github.com/test/target/pull/' + number,
+    headRefOid: fixture.sha, headRefName: 'feature', state: 'OPEN',
+  }));
+  process.exit(0);
+}
 const emit = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 const resumeAt = args.indexOf('--resume');
 const sid = resumeAt >= 0 ? args[resumeAt + 1] : tool + '-rt-' + Math.random().toString(36).slice(2, 8);
@@ -40,6 +57,9 @@ function respond(prompt) {
     if (prompt.includes('__AI_PASS__')) out = JSON.stringify({ verdict: 'PASS', summary: '' });
     else if (prompt.includes('__AI_RETRY__')) out = JSON.stringify({ verdict: 'RETRY', summary: 'ai found issue' });
     else out = JSON.stringify({ verdict: 'UNCLEAR', summary: 'ambiguous output' });
+  } else if (prompt.includes('__REVIEW_DELAY__')) {
+    setTimeout(() => finish(true, 'Reviewed https://github.com/test/target/pull/198#issuecomment-1\\nVERDICT: PASS'), 900);
+    return;
   } else if (prompt.includes('__FAIL_ONCE__')) {
     ok = false;
     out = 'simulated failure';
@@ -116,6 +136,16 @@ if (tool === 'claude' && args.includes('--input-format')) {
   }
 } else {
   assertIsolated(import.meta.url);
+  // Run the GitHub fixture through Node directly, including on Windows where execFile cannot run a .cmd.
+  const execFile = childProcess.execFile;
+  childProcess.execFile = (file, args, ...opts) => file === 'gh'
+    ? execFile(process.execPath, [path.join(os.tmpdir(), 'fake-cli.mjs'), 'gh', ...args], ...opts)
+    : execFile(file, args, ...opts);
+  const execFilePromise = promisify(execFile);
+  childProcess.execFile[promisify.custom] = (file, args, opts) => file === 'gh'
+    ? execFilePromise(process.execPath, [path.join(os.tmpdir(), 'fake-cli.mjs'), 'gh', ...args], opts)
+    : execFilePromise(file, args, opts);
+  syncBuiltinESMExports();
   const routines = await import('../server/routines.js');
   const { db } = await import('../server/store.js');
 
@@ -579,6 +609,123 @@ if (tool === 'claude' && args.includes('--input-format')) {
   assert.equal(judgedDone.steps[0].verdict, 'PASS');
   assert.equal(judgedDone.steps[0].verdictSource, 'manual');
   routines.deleteRoutine(unclearPipe.id);
+
+  // PR gates use the review attempt's target, even when the head changes while the reviewer or user is deciding.
+  const prFixture = path.join(os.homedir(), 'pr-fixture.json');
+  const prLookups = path.join(os.homedir(), 'pr-lookups');
+  const setPr = (fixture) => fs.writeFile(prFixture, JSON.stringify(fixture));
+  const oldHead = 'a'.repeat(40);
+  const newHead = 'b'.repeat(40);
+  const prInputs = [{ key: 'pr', kind: 'pr', required: true }];
+  const checkOnly = { enabled: true, fromStep: 0, toStep: 0, checkStep: 0, maxRounds: 2, useAiFallback: false };
+  const reviewStep = (prompt, expectArtifact = '') => ({ tool: 'codex', perm: 'auto', prompt, expectArtifact });
+  const gateStep = (autoApprove = false) => ({
+    tool: 'claude', perm: 'auto', prompt: '__ECHO_PROMPT__ {{approved.sha}} {{approved.prUrl}}',
+    approval: { required: true, guardCommit: true, autoApprove },
+  });
+  const startPr = (routine) => routines.startRoutineRun(routine.id, { cwd: repoDir, inputs: { pr: '198' } });
+  const waitPaused = (run) => waitForRun(run.id, (r) => r.status === 'paused');
+
+  await setPr({ sha: oldHead });
+  const movingHead = routines.createRoutine({
+    name: 'Head changes during review', inputs: prInputs, loop: checkOnly,
+    steps: [reviewStep('__REVIEW_DELAY__', 'pr_comment'), gateStep()],
+  });
+  const movingRun = await startPr(movingHead);
+  assert(movingRun.steps[0].renderedPrompt.includes(oldHead));
+  await setPr({ sha: newHead });
+  const moved = await waitPaused(movingRun);
+  assert.equal(moved.pauseReason, 'approval_stale');
+  assert.equal(moved.pauseDetail.expectedSha, oldHead);
+  assert.equal(moved.pauseDetail.currentSha, newHead);
+  assert.equal(moved.steps.length, 1);
+  routines.stopRoutineRun(movingRun.id);
+
+  await setPr({ sha: oldHead });
+  const manualVerdict = routines.createRoutine({
+    name: 'Human verdict keeps the review target', inputs: prInputs, loop: checkOnly,
+    steps: [reviewStep('__NO_MARKER_UNCLEAR__'), gateStep()],
+  });
+  const manualRun = await startPr(manualVerdict);
+  assert.equal((await waitPaused(manualRun)).pauseReason, 'verdict_unclear');
+  await setPr({ sha: newHead });
+  const manualResult = await routines.continueRoutineRun(manualRun.id, { mode: 'verdict', verdict: 'PASS' });
+  assert.equal(manualResult.pauseReason, 'approval_stale');
+  assert.equal(manualResult.pauseDetail.expectedSha, oldHead);
+  routines.stopRoutineRun(manualRun.id);
+
+  const prGate = routines.createRoutine({ name: 'Guarded PR action', inputs: prInputs, steps: [gateStep()] });
+  await setPr({ unavailable: true });
+  const unavailable = await startPr(prGate);
+  assert.equal(unavailable.pauseReason, 'commit_unavailable');
+  assert.equal(unavailable.steps.length, 0);
+  await assert.rejects(routines.continueRoutineRun(unavailable.id, { mode: 'approve' }));
+  await setPr({ sha: oldHead });
+  const ready = await routines.continueRoutineRun(unavailable.id);
+  assert.equal(ready.pauseReason, 'awaiting_approval');
+  await setPr({ unavailable: true });
+  const verifyFailed = await routines.continueRoutineRun(ready.id, { mode: 'approve', expectedSha: oldHead });
+  assert.equal(verifyFailed.pauseReason, 'commit_unavailable');
+  assert.equal(verifyFailed.steps.length, 0);
+  await setPr({ sha: oldHead });
+  const rechecked = await routines.continueRoutineRun(ready.id);
+  assert.equal(rechecked.pauseReason, 'awaiting_approval');
+  const verified = await routines.continueRoutineRun(ready.id, { mode: 'approve', expectedSha: oldHead });
+  assert.equal(verified.steps[0].approval.sha, oldHead);
+  assert(verified.steps[0].renderedPrompt.includes('https://github.com/test/target/pull/198'));
+  assert.equal((await settle(ready.id)).status, 'completed');
+
+  const cancelApproval = await startPr(prGate);
+  await fs.writeFile(prLookups, '');
+  await setPr({ sha: oldHead, delay: 450 });
+  const checkingApproval = routines.continueRoutineRun(cancelApproval.id, { mode: 'approve', expectedSha: oldHead });
+  const cancelDeadline = Date.now() + 5000;
+  while (!(await fs.readFile(prLookups, 'utf8')).includes('lookup') && Date.now() < cancelDeadline) await sleep(20);
+  assert((await fs.readFile(prLookups, 'utf8')).includes('lookup'));
+  assert.equal(routines.stopRoutineRun(cancelApproval.id).status, 'canceled');
+  const canceledApproval = await checkingApproval;
+  assert.equal(canceledApproval.status, 'canceled');
+  assert.equal(canceledApproval.steps.length, 0);
+
+  await setPr({ sha: oldHead });
+  const busyApproval = await startPr(prGate);
+  startRun({ tool: 'codex', cwd: repoDir, prompt: '__WAIT_LONG__', perm: 'auto' });
+  const stillBusy = await routines.continueRoutineRun(busyApproval.id, { mode: 'approve', expectedSha: oldHead });
+  assert.equal(stillBusy.pauseReason, 'conflict_busy');
+  assert.equal(stillBusy.steps.length, 0);
+  const resumedApproval = await waitForRun(busyApproval.id, (r) => r.status === 'completed');
+  assert.equal(resumedApproval.steps[0].approval.mode, 'manual');
+  assert.equal(resumedApproval.steps[0].approval.sha, oldHead);
+
+  const unresolvedGate = routines.createRoutine({
+    name: 'Loop exit needs manual approval', loop: checkOnly,
+    steps: [reviewStep('__ALWAYS_RETRY__'), gateStep(true)],
+  });
+  const unresolvedRun = await routines.startRoutineRun(unresolvedGate.id, { cwd: repoDir });
+  assert.equal((await waitPaused(unresolvedRun)).pauseReason, 'loop_exhausted');
+  const exitedLoop = await routines.continueRoutineRun(unresolvedRun.id, { mode: 'finish_loop' });
+  assert.equal(exitedLoop.pauseReason, 'awaiting_approval');
+  assert.equal(exitedLoop.pauseDetail.loopBypassed, true);
+  assert(!exitedLoop.steps.some((s) => s.stepIndex === 1));
+  routines.stopRoutineRun(unresolvedRun.id);
+
+  const wrongLink = routines.createRoutine({ name: 'Wrong PR link', inputs: prInputs, steps: [reviewStep('__LONG_6K__', 'pr_comment')] });
+  const linkRun = await startPr(wrongLink);
+  const badLink = await waitPaused(linkRun);
+  assert.equal(badLink.pauseReason, 'missing_artifact');
+  assert.equal(badLink.pauseDetail.prUrl, 'https://github.com/test/target/pull/198');
+  routines.stopRoutineRun(linkRun.id);
+
+  const autoGuard = routines.createRoutine({ name: 'Auto approval follows effective action', steps: [gateStep(true)] });
+  const overridden = await routines.startRoutineRun(autoGuard.id, { cwd: repoDir, stepOverrides: [{ tool: 'codex', perm: 'full' }] });
+  assert.equal(overridden.pauseReason, 'awaiting_approval');
+  assert.equal(overridden.steps.length, 0);
+  routines.stopRoutineRun(overridden.id);
+  const disabledGuard = routines.updateRoutine(autoGuard.id, {
+    steps: [{ ...autoGuard.steps[0], approval: { ...autoGuard.steps[0].approval, guardCommit: false } }],
+  });
+  assert.equal(disabledGuard.steps[0].approval.autoApprove, false);
+  assert.deepEqual(disabledGuard.autoApproveResetSteps, [0]);
 
   routines.deleteRoutine(updated.id);
   assert.equal(routines.getRoutine(updated.id), null);

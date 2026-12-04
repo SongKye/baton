@@ -119,11 +119,15 @@ try { db.exec('ALTER TABLE routine_runs ADD COLUMN current_round INTEGER NOT NUL
 try { db.exec('ALTER TABLE routine_runs ADD COLUMN max_rounds_override INTEGER'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE routine_runs ADD COLUMN reviewed_commit_json TEXT'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE routine_runs ADD COLUMN approved_sha TEXT'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_runs ADD COLUMN pending_approval_json TEXT'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_runs ADD COLUMN loop_bypassed INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN round INTEGER NOT NULL DEFAULT 1'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN verdict TEXT'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN verdict_source TEXT'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN verdict_summary TEXT'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN approval_json TEXT'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE routine_run_steps ADD COLUMN review_target_json TEXT'); } catch { /* exists */ }
+db.exec('CREATE INDEX IF NOT EXISTS idx_routine_run_steps_round ON routine_run_steps(routine_run_id, round, step_index, attempt)');
 
 const parseJson = (raw, fallback) => {
   if (!raw) return fallback;
@@ -188,8 +192,8 @@ export function builtinRoutines() {
           expectArtifact: 'pr_comment',
           approval: null,
           prompt: ko
-            ? 'PR #{{pr}}의 최신 변경사항을 꼼꼼히 리뷰해 주세요. (현재 {{round}}/{{maxRounds}}라운드)\n중점 확인 사항: {{focus}}\n\n확인 기준:\n1. 기능 결함, 회귀 위험, 엣지 케이스, 보안·권한 누수 여부\n2. 실제 유저 사용성(UX), 안내 문구 명확성, 예외·복구 흐름\n\n검토 내용을 PR #{{pr}}에 GitHub 코멘트(`gh pr comment {{pr}}`)로 게시해 주세요. 최종 응답에는 게시한 코멘트 URL과 핵심 요약(또는 문제 없음 확인)을 포함하고, 반드시 마지막 줄에 아래 형식 중 하나를 단독으로 적어 주세요:\n- `VERDICT: PASS` (치명적·보완 필요 이슈 없음, 머지 확인으로 진행 가능)\n- `VERDICT: RETRY — <수정해야 할 핵심 항목 한 줄 요약>` (수정 후 재리뷰 필요)\n- `VERDICT: NEEDS_USER — <사용자 판단이 필요한 사유>` (제품/설계 결정이 필요함)'
-            : 'Thoroughly review the latest changes on PR #{{pr}} (round {{round}}/{{maxRounds}}).\nFocus areas: {{focus}}\n\nCheck:\n1. Functional bugs, regression risks, edge cases, security/permission leaks\n2. End-user UX, copy clarity, error/recovery flows\n\nPost your review as a GitHub PR comment (`gh pr comment {{pr}}`). Include the posted comment URL and a concise summary in your final response, and end with exactly one of these lines on its own:\n- `VERDICT: PASS` (no blocking issues; ready for merge approval)\n- `VERDICT: RETRY — <one-line summary of fixes needed>` (needs fixes and re-review)\n- `VERDICT: NEEDS_USER — <reason human input is required>` (needs a product/design decision)',
+            ? 'PR #{{pr}}에서 위에 지정된 커밋의 변경사항을 꼼꼼히 리뷰해 주세요. (현재 {{round}}/{{maxRounds}}라운드)\n중점 확인 사항: {{focus}}\n\n확인 기준:\n1. 기능 결함, 회귀 위험, 엣지 케이스, 보안·권한 누수 여부\n2. 실제 유저 사용성(UX), 안내 문구 명확성, 예외·복구 흐름\n\n검토 내용을 PR #{{pr}}에 GitHub 코멘트(`gh pr comment {{pr}}`)로 게시해 주세요. 최종 응답에는 게시한 코멘트 URL과 핵심 요약(또는 문제 없음 확인)을 포함하고, 반드시 마지막 줄에 아래 형식 중 하나를 단독으로 적어 주세요:\n- `VERDICT: PASS` (치명적·보완 필요 이슈 없음, 머지 확인으로 진행 가능)\n- `VERDICT: RETRY — <수정해야 할 핵심 항목 한 줄 요약>` (수정 후 재리뷰 필요)\n- `VERDICT: NEEDS_USER — <사용자 판단이 필요한 사유>` (제품/설계 결정이 필요함)'
+            : 'Thoroughly review the changes at the specified commit for PR #{{pr}} (round {{round}}/{{maxRounds}}).\nFocus areas: {{focus}}\n\nCheck:\n1. Functional bugs, regression risks, edge cases, security/permission leaks\n2. End-user UX, copy clarity, error/recovery flows\n\nPost your review as a GitHub PR comment (`gh pr comment {{pr}}`). Include the posted comment URL and a concise summary in your final response, and end with exactly one of these lines on its own:\n- `VERDICT: PASS` (no blocking issues; ready for merge approval)\n- `VERDICT: RETRY — <one-line summary of fixes needed>` (needs fixes and re-review)\n- `VERDICT: NEEDS_USER — <reason human input is required>` (needs a product/design decision)',
         },
         {
           id: 'fix',
@@ -221,8 +225,8 @@ export function builtinRoutines() {
             label: tr('머지 승인하고 실행'),
           },
           prompt: ko
-            ? '사용자가 커밋 `{{approved.sha}}` 기준으로 PR #{{pr}} 머지를 승인했어요.\n\n1. PR #{{pr}}의 CI 검사 상태와 최신 커밋이 `{{approved.sha}}`와 일치하는지 확인해 주세요.\n2. 문제가 없으면 `gh pr merge {{pr}} --squash --match-head-commit {{approved.sha}}` (또는 저장소 기본 머지 방식, `{{approved.sha}}`가 비어 있으면 `--match-head-commit` 생략)로 머지해 주세요.\n3. 머지된 PR 링크와 머지 커밋 해시를 마지막 응답에 남겨 주세요.'
-            : 'The user approved merging PR #{{pr}} at commit `{{approved.sha}}`.\n\n1. Verify CI checks are passing and the PR head commit still matches `{{approved.sha}}`.\n2. If clear, merge PR #{{pr}} using `gh pr merge {{pr}} --squash --match-head-commit {{approved.sha}}` (or repo default; omit `--match-head-commit` if `{{approved.sha}}` is empty).\n3. Report the merged PR URL and merge commit hash in your final response.',
+            ? '사용자가 커밋 `{{approved.sha}}` 기준으로 PR #{{pr}} 머지를 승인했어요.\n\n1. SHA가 비어 있거나 PR 최신 커밋과 다르거나 CI를 확인할 수 없으면 멈추고 이유를 알려 주세요.\n2. CI가 통과했다면 `gh pr merge {{approved.prUrl}} --squash --match-head-commit {{approved.sha}}` (또는 저장소 기본 머지 방식)으로 머지해 주세요. 머지 방식과 관계없이 `--match-head-commit`은 반드시 사용하세요.\n3. 머지된 PR 링크와 머지 커밋 해시를 마지막 응답에 남겨 주세요.'
+            : 'The user approved merging PR #{{pr}} at commit `{{approved.sha}}`.\n\n1. Stop and explain if the SHA is missing, the PR head differs, or CI cannot be verified.\n2. If CI passes, merge PR #{{pr}} using `gh pr merge {{approved.prUrl}} --squash --match-head-commit {{approved.sha}}` (or the repository default merge method). Always use `--match-head-commit`.\n3. Report the merged PR URL and merge commit hash.',
         },
       ],
     },
@@ -516,6 +520,8 @@ function gatedStepChanged(prev, next) {
     || prev.perm !== next.perm
     || prev.prompt !== next.prompt
     || (prev.model || '') !== (next.model || '')
+    || (prev.effort || '') !== (next.effort || '')
+    || (prev.approval?.guardCommit !== false) !== (next.approval?.guardCommit !== false)
     || (prev.sessionMode || 'new') !== (next.sessionMode || 'new');
 }
 
@@ -677,6 +683,7 @@ export function renderTemplate(template, { inputs = {}, prevOutput = '', stepOut
     if (token === 'maxRounds') return String(context.maxRounds ?? 1);
     if (token === 'approved.sha') return String(context.approvedSha ?? '');
     if (token === 'approved.short') return String(context.approvedShort ?? '');
+    if (token === 'approved.prUrl') return String(context.approvedPrUrl ?? '');
     if (Object.prototype.hasOwnProperty.call(inputs, token)) return String(inputs[token] ?? '');
     return whole;
   });
@@ -804,7 +811,8 @@ export async function inspectTargetCommit(cwd, inputs = {}, snapshot = {}) {
   if (!cwd) return null;
   const prInput = (snapshot?.inputs || []).find((x) => x.kind === 'pr');
   const prNum = prInput ? String(inputs?.[prInput.key] || '').trim().replace(/^#/, '') : '';
-  if (prNum && /^\d+$/.test(prNum)) {
+  if (prInput) {
+    if (!/^\d+$/.test(prNum)) return null;
     try {
       const { stdout } = await execFileP(
         'gh',
@@ -812,8 +820,8 @@ export async function inspectTargetCommit(cwd, inputs = {}, snapshot = {}) {
         { cwd, timeout: 4000 },
       );
       const j = JSON.parse(stdout);
-      if (j?.headRefOid) {
-        const sha = String(j.headRefOid).trim();
+      const sha = String(j?.headRefOid || '').trim();
+      if (validCommitSha(sha) && j.url && String(j.number) === prNum.replace(/^0+(?=\d)/, '')) {
         return {
           sha,
           short: sha.slice(0, 7),
@@ -826,7 +834,8 @@ export async function inspectTargetCommit(cwd, inputs = {}, snapshot = {}) {
           source: 'pr',
         };
       }
-    } catch { /* fall back to local git HEAD */ }
+    } catch { /* The PR head could not be verified. */ }
+    return null;
   }
   try {
     const [{ stdout: shaOut }, { stdout: subjOut }, { stdout: brOut }] = await Promise.all([
@@ -835,7 +844,7 @@ export async function inspectTargetCommit(cwd, inputs = {}, snapshot = {}) {
       execFileP('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, timeout: 2500 }).catch(() => ({ stdout: '' })),
     ]);
     const sha = shaOut.trim();
-    if (!sha) return null;
+    if (!validCommitSha(sha)) return null;
     return {
       sha,
       short: sha.slice(0, 7),
@@ -850,6 +859,29 @@ export async function inspectTargetCommit(cwd, inputs = {}, snapshot = {}) {
   } catch {
     return null;
   }
+}
+
+function validCommitSha(sha) {
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha);
+}
+
+function sameCommitTarget(a, b) {
+  return Boolean(a?.sha && b?.sha && a.sha === b.sha && a.source === b.source && a.prUrl === b.prUrl);
+}
+
+function reviewPinsCommit(snapshot, stepIndex) {
+  const steps = snapshot.steps || [];
+  const loop = snapshot.loop?.enabled ? snapshot.loop : null;
+  const isReview = loop ? stepIndex === loop.checkStep : !steps[stepIndex]?.approval?.required && steps[stepIndex + 1]?.approval?.required;
+  return isReview && steps.slice(stepIndex + 1).some((step) => step.approval?.required && step.approval.guardCommit !== false);
+}
+
+function matchesPrArtifact(artifact, target) {
+  if (artifact.kind !== 'pr_comment' && artifact.kind !== 'pr_review') return false;
+  if (!target?.prUrl) return true;
+  const url = new URL(artifact.url);
+  const pr = new URL(target.prUrl);
+  return url.origin === pr.origin && url.pathname === pr.pathname;
 }
 
 // ---------- Git fingerprint & context inspection ----------
@@ -995,8 +1027,8 @@ function pubStep(row, { lite = false } = {}) {
     live: Boolean(active && active.status === 'running'),
     status: row.status,
     ...(lite ? {} : { renderedPrompt: row.rendered_prompt || '', outputText: row.output_text || '' }),
-    promptLength: (row.rendered_prompt || '').length,
-    outputLength: (row.output_text || '').length,
+    promptLength: row.prompt_length ?? (row.rendered_prompt || '').length,
+    outputLength: row.output_length ?? (row.output_text || '').length,
     outputClipped: Boolean(row.output_clipped),
     artifacts: parseJson(row.artifacts_json, []),
     verdict: row.verdict || null,
@@ -1042,8 +1074,13 @@ function pubRun(row, { withSteps = false, lite = false } = {}) {
     ended: row.ended,
   };
   if (withSteps) {
-    const steps = db.prepare('SELECT * FROM routine_run_steps WHERE routine_run_id = ? ORDER BY round ASC, step_index ASC, attempt ASC').all(row.id).map((r) => pubStep(r, { lite }));
-    out.steps = steps;
+    const columns = lite
+      ? `id, routine_run_id, step_index, round, attempt, step_name, tool, model, effort, perm, session_mode, session_key,
+         run_id, status, output_clipped, artifacts_json, verdict, verdict_source, verdict_summary, approval_json, error, started, ended,
+         length(rendered_prompt) AS prompt_length, length(output_text) AS output_length`
+      : '*';
+    const rows = db.prepare(`SELECT ${columns} FROM routine_run_steps WHERE routine_run_id = ? ORDER BY round, step_index, attempt`).all(row.id);
+    out.steps = rows.map((r) => pubStep(r, { lite }));
     out.pauseRequested = pendingPause.has(row.id);
   } else {
     // Summary metadata for list cards: last completed/active step
@@ -1091,7 +1128,11 @@ function setRunRow(id, patch) {
   if (!keys.length) return;
   patch.updated = Date.now();
   const cols = Object.keys(patch);
-  db.prepare(`UPDATE routine_runs SET ${cols.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...cols.map((k) => patch[k]), id);
+  db.prepare(`UPDATE routine_runs SET ${cols.map((k) => `${k} = ?`).join(', ')} WHERE id = ? AND status != 'canceled'`).run(...cols.map((k) => patch[k]), id);
+}
+
+function isCanceled(id) {
+  return db.prepare('SELECT status FROM routine_runs WHERE id = ?').get(id)?.status === 'canceled';
 }
 
 function setStepRow(id, patch) {
@@ -1100,18 +1141,34 @@ function setStepRow(id, patch) {
   db.prepare(`UPDATE routine_run_steps SET ${cols.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...cols.map((k) => patch[k]), id);
 }
 
-function latestStepOutputs(routineRunId, totalSteps) {
-  const rows = db.prepare("SELECT step_index, output_text FROM routine_run_steps WHERE routine_run_id = ? AND status = 'completed' ORDER BY round ASC, step_index ASC, attempt ASC").all(routineRunId);
+function latestStepOutputs(routineRunId, totalSteps, prompt, round, stepIndex) {
   const out = Array(totalSteps).fill('');
-  for (const r of rows) if (r.step_index >= 0 && r.step_index < totalSteps) out[r.step_index] = r.output_text || '';
-  return out;
+  const indices = new Set();
+  let usesPrevious = false;
+  for (const match of prompt.matchAll(VAR_RE)) {
+    if (match[1] === 'prev.output') usesPrevious = true;
+    const step = /^steps\.(\d+)\.output$/.exec(match[1]);
+    if (step) {
+      const index = Number(step[1]) - 1;
+      if (index >= 0 && index < totalSteps) indices.add(index);
+    }
+  }
+  if (indices.size) {
+    const lookup = db.prepare(`SELECT output_text FROM routine_run_steps WHERE rowid = (
+      SELECT rowid FROM routine_run_steps WHERE routine_run_id = ? AND status = 'completed' AND step_index = ?
+        AND (round < ? OR (round = ? AND step_index < ?)) ORDER BY round DESC, attempt DESC LIMIT 1
+    )`);
+    for (const index of indices) out[index] = lookup.get(routineRunId, index, round, round, stepIndex)?.output_text || '';
+  }
+  return { stepOutputs: out, prevRaw: usesPrevious ? lastCompletedOutput(routineRunId, round, stepIndex) : '' };
 }
 
 /** Most recent completed step's output before (round, stepIndex) — works across sequential, loop-back, and early-PASS exits. */
 function lastCompletedOutput(routineRunId, round, stepIndex) {
   const row = db.prepare(
-    "SELECT output_text FROM routine_run_steps WHERE routine_run_id = ? AND status = 'completed' AND NOT (round = ? AND step_index = ?) ORDER BY round DESC, step_index DESC, attempt DESC LIMIT 1",
-  ).get(routineRunId, round, stepIndex);
+    `SELECT output_text FROM routine_run_steps WHERE routine_run_id = ? AND status = 'completed'
+      AND (round < ? OR (round = ? AND step_index < ?)) ORDER BY round DESC, step_index DESC, attempt DESC LIMIT 1`,
+  ).get(routineRunId, round, round, stepIndex);
   return row?.output_text || '';
 }
 
@@ -1155,9 +1212,11 @@ async function summarizeOutput(text, tool, budget = OUTPUT_BUDGET) {
 }
 
 // ---------- Step execution & loop/gate state machine ----------
-async function executeStep(routineRunId, stepIndex, { round = null, forceContinue = false, outputMode = null, approvedCommit = null } = {}) {
+async function executeStep(routineRunId, stepIndex, { round = null, forceContinue = false, outputMode = null, approvedCommit = null, includeResult = true } = {}) {
+  const result = () => includeResult ? getRoutineRun(routineRunId) : null;
   const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(routineRunId);
   if (!runRow) throw new Error(tr('루틴 실행 기록을 찾을 수 없어요'));
+  if (runRow.status === 'canceled') return result();
   const snapshot = parseJson(runRow.snapshot_json, { steps: [], inputs: [], loop: null });
   const steps = snapshot.steps || [];
   const loop = snapshot.loop?.enabled ? snapshot.loop : null;
@@ -1165,7 +1224,7 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
   const maxRounds = loop ? (runRow.max_rounds_override || loop.maxRounds || 1) : 1;
 
   if (stepIndex >= steps.length) {
-    setRunRow(routineRunId, { status: 'completed', pause_reason: null, pause_detail: null, ended: Date.now(), current_step: steps.length, current_round: curRound, approved_sha: null });
+    setRunRow(routineRunId, { status: 'completed', pause_reason: null, pause_detail: null, ended: Date.now(), current_step: steps.length, current_round: curRound, approved_sha: null, pending_approval_json: null });
     notifyRoutine(runRow, {
       kind: 'routine_done',
       title: `✅ ${tr('루틴 완료')} · ${clip(runRow.routine_name, 40)}`,
@@ -1173,7 +1232,7 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
         ? tr('{rounds}라운드 · {n}개 단계를 마쳤어요', { rounds: curRound, n: steps.length })
         : tr('{n}개 단계를 모두 마쳤어요', { n: steps.length }),
     });
-    return getRoutineRun(routineRunId);
+    return result();
   }
 
   const step = steps[stepIndex];
@@ -1182,58 +1241,70 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
   if (!fs.existsSync(cwd)) throw new Error(tr('작업 폴더가 없어요: {p}', { p: shortHome(cwd) }));
   const inputs = parseJson(runRow.inputs_json, {});
 
-  // --- Approval Gate check (Stage 2: commit-pinned manual approval or opt-in auto-approve) ---
-  let effectiveApproval = approvedCommit;
-  if (step.approval?.required && !effectiveApproval) {
-    const guardCommit = step.approval.guardCommit !== false;
-    const liveCommit = guardCommit ? await inspectTargetCommit(cwd, inputs, snapshot) : null;
-    const reviewedCommit = parseJson(runRow.reviewed_commit_json, null);
+  const guardCommit = step.approval?.required && step.approval.guardCommit !== false;
+  const pinsReview = reviewPinsCommit(snapshot, stepIndex);
+  const checkReviewTarget = pinsReview
+    || (step.expectArtifact === 'pr_comment' && snapshot.inputs?.some((input) => input.kind === 'pr'));
+  const pauseForCommit = (reason, current = null, expected = null) => {
+    if (isCanceled(routineRunId)) return result();
+    setRunRow(routineRunId, {
+      status: 'paused',
+      current_step: stepIndex,
+      current_round: curRound,
+      pause_reason: reason,
+      pause_detail: JSON.stringify({
+        stepIndex,
+        round: curRound,
+        stepName: step.name,
+        tool: step.tool,
+        perm: step.perm,
+        actionLabel: step.approval?.label || '',
+        expectedSha: expected?.sha || '',
+        expectedSubject: expected?.subject || '',
+        currentSha: current?.sha || '',
+        currentSubject: current?.subject || '',
+        prNumber: current?.prNumber || expected?.prNumber || null,
+        prTitle: current?.prTitle || expected?.prTitle || '',
+        prUrl: current?.prUrl || expected?.prUrl || '',
+        currentCommit: current,
+        hasLoop: Boolean(loop),
+        hasReview: Boolean(runRow.reviewed_commit_json),
+      }),
+      ...(reason === 'approval_stale' ? { approved_sha: null, pending_approval_json: null } : {}),
+    });
+    notifyRoutine(runRow, {
+      kind: 'routine_paused',
+      title: reason === 'approval_stale' ? tr('새 커밋 감지 · 승인 보류') : tr('대상 커밋 확인 필요'),
+      body: reason === 'approval_stale'
+        ? tr('검토한 커밋({a})과 최신 커밋({b})이 달라 실행을 멈췄어요', { a: expected.short, b: current.short })
+        : tr('대상 커밋을 확인할 수 없어 「{step}」 실행을 멈췄어요', { step: step.name }),
+    });
+    return result();
+  };
 
-    // If the commit already changed since review, NEVER auto-approve and warn the user.
-    if (guardCommit && reviewedCommit?.sha && liveCommit?.sha && reviewedCommit.sha !== liveCommit.sha) {
-      setRunRow(routineRunId, {
-        status: 'paused',
-        current_step: stepIndex,
-        current_round: curRound,
-        pause_reason: 'approval_stale',
-        pause_detail: JSON.stringify({
-          stepIndex,
-          round: curRound,
-          stepName: step.name,
-          tool: step.tool,
-          perm: step.perm,
-          actionLabel: step.approval.label || '',
-          expectedSha: reviewedCommit.sha,
-          expectedShort: reviewedCommit.short || reviewedCommit.sha.slice(0, 7),
-          expectedSubject: reviewedCommit.subject || '',
-          currentSha: liveCommit.sha,
-          currentShort: liveCommit.short || liveCommit.sha.slice(0, 7),
-          currentSubject: liveCommit.subject || '',
-          prNumber: liveCommit.prNumber || reviewedCommit.prNumber || null,
-          prTitle: liveCommit.prTitle || reviewedCommit.prTitle || '',
-          prUrl: liveCommit.prUrl || reviewedCommit.prUrl || '',
-          hasLoop: Boolean(loop),
-          loopFromStep: loop ? loop.fromStep : 0,
-          autoApproveWasOn: Boolean(step.approval.autoApprove),
-        }),
-      });
-      notifyRoutine(runRow, {
-        kind: 'routine_paused',
-        title: `⚠️ ${tr('새 커밋 감지 · 승인 보류')} · ${clip(runRow.routine_name, 34)}`,
-        body: tr('검토한 커밋({a})과 최신 커밋({b})이 달라 실행을 멈췄어요', { a: reviewedCommit.short || reviewedCommit.sha.slice(0, 7), b: liveCommit.short || liveCommit.sha.slice(0, 7) }),
-      });
-      return getRoutineRun(routineRunId);
+  const pending = parseJson(runRow.pending_approval_json, null);
+  let effectiveApproval = approvedCommit || (pending?.stepIndex === stepIndex && pending.round === curRound ? pending : null);
+  let liveCommit = null;
+  if (checkReviewTarget || guardCommit) {
+    liveCommit = await inspectTargetCommit(cwd, inputs, snapshot);
+    if (isCanceled(routineRunId)) return result();
+    if (!liveCommit) return pauseForCommit('commit_unavailable');
+    if (guardCommit && effectiveApproval && !sameCommitTarget(effectiveApproval.target, liveCommit)) {
+      return pauseForCommit('approval_stale', liveCommit, effectiveApproval.target);
+    }
+  }
+  const reviewTarget = checkReviewTarget ? liveCommit : null;
+
+  if (step.approval?.required && !effectiveApproval) {
+    const reviewedCommit = parseJson(runRow.reviewed_commit_json, null);
+    if (guardCommit && reviewedCommit && !sameCommitTarget(reviewedCommit, liveCommit)) {
+      return pauseForCommit('approval_stale', liveCommit, reviewedCommit);
     }
 
-    if (step.approval.autoApprove) {
-      effectiveApproval = {
-        mode: 'auto',
-        sha: liveCommit?.sha || '',
-        short: liveCommit?.short || '',
-        at: Date.now(),
-      };
+    if (step.approval.autoApprove && !runRow.loop_bypassed) {
+      effectiveApproval = { mode: 'auto', target: guardCommit ? liveCommit : null, at: Date.now() };
     } else {
-      const targetCommit = liveCommit || reviewedCommit || null;
+      const targetCommit = guardCommit ? liveCommit : null;
       setRunRow(routineRunId, {
         status: 'paused',
         current_step: stepIndex,
@@ -1244,31 +1315,36 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
           round: curRound,
           stepName: step.name,
           tool: step.tool,
-          model: step.model || '',
           perm: step.perm,
           actionLabel: step.approval.label || '',
           guardCommit,
           commit: targetCommit,
           reviewedCommit,
-          hasLoop: Boolean(loop),
-          loopFromStep: loop ? loop.fromStep : 0,
+          loopBypassed: Boolean(runRow.loop_bypassed),
         }),
       });
-      const commitSummary = targetCommit?.prNumber
-        ? `PR #${targetCommit.prNumber} (${targetCommit.short})`
-        : (targetCommit?.short ? targetCommit.short : '');
       notifyRoutine(runRow, {
         kind: 'routine_paused',
-        title: `🔐 ${tr('루틴 승인 필요')} · ${clip(runRow.routine_name, 36)}`,
-        body: commitSummary
-          ? tr('{target} · 「{step}」 실행 전 확인이 필요해요', { target: commitSummary, step: step.name })
+        title: '🔐 ' + tr('루틴 승인 필요') + ' · ' + clip(runRow.routine_name, 36),
+        body: targetCommit
+          ? tr('{target} · 「{step}」 실행 전 확인이 필요해요', {
+            target: targetCommit.prNumber ? 'PR #' + targetCommit.prNumber + ' (' + targetCommit.short + ')' : targetCommit.short,
+            step: step.name,
+          })
           : tr('「{step}」 단계 실행 전 확인이 필요해요', { step: step.name }),
       });
-      return getRoutineRun(routineRunId);
+      return result();
     }
   }
   if (effectiveApproval) {
-    setRunRow(routineRunId, { approved_sha: effectiveApproval.sha || '' });
+    effectiveApproval = {
+      ...effectiveApproval,
+      sha: effectiveApproval.target?.sha || '',
+      short: effectiveApproval.target?.short || '',
+      stepIndex,
+      round: curRound,
+    };
+    setRunRow(routineRunId, { approved_sha: effectiveApproval.sha, pending_approval_json: JSON.stringify(effectiveApproval) });
   }
 
   // Resolve target session for this step
@@ -1293,88 +1369,63 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
 
   const isWriteStep = permTier(step.tool, step.perm) !== 'plan';
 
-  // --- Conflict checks (Codex review #2) ---
-  // The target session check runs even on a forced continue: one session can't run two turns at once.
-  {
-    if (targetSessionKey) {
-      const busy = activeRunFor(targetSessionKey);
-      if (busy) {
-        setRunRow(routineRunId, {
-          status: 'paused',
-          current_step: stepIndex,
-          current_round: curRound,
-          pause_reason: 'conflict_busy',
-          pause_detail: JSON.stringify({
-            reason: 'target_session',
-            stepIndex,
-            round: curRound,
-            sessionKey: targetSessionKey,
-            runId: busy.id,
-            tool: busy.tool,
-            title: busy.title || targetSessionKey,
-          }),
-        });
-        notifyRoutine(runRow, {
-          kind: 'routine_paused',
-          title: `⏸️ ${tr('루틴 확인 필요')} · ${clip(runRow.routine_name, 36)}`,
-          body: tr('대상 세션이 아직 실행 중이라 {n}단계 앞에서 멈췄어요', { n: stepIndex + 1 }),
-        });
-        return getRoutineRun(routineRunId);
-      }
-    }
-  }
-  if (!forceContinue) {
-    if (isWriteStep) {
-      // Other sessions AND other routines working in this folder count; only this routine's own steps don't.
-      const other = listRuns().find((r) => r.status === 'running' && r.cwd && sameDir(r.cwd, cwd) && activeSteps.get(r.id)?.routineRunId !== routineRunId);
-      if (other) {
-        setRunRow(routineRunId, {
-          status: 'paused',
-          current_step: stepIndex,
-          current_round: curRound,
-          pause_reason: 'conflict_busy',
-          pause_detail: JSON.stringify({
-            reason: 'same_folder',
-            stepIndex,
-            round: curRound,
-            sessionKey: other.sessionId ? `${other.tool}:${other.sessionId}` : null,
-            runId: other.id,
-            tool: other.tool,
-            title: other.title || other.prompt || TOOLS[other.tool]?.name || other.tool,
-          }),
-        });
-        notifyRoutine(runRow, {
-          kind: 'routine_paused',
-          title: `⏸️ ${tr('루틴 확인 필요')} · ${clip(runRow.routine_name, 36)}`,
-          body: tr('같은 작업 폴더에서 다른 세션이 실행 중이라 {n}단계 앞에서 멈췄어요', { n: stepIndex + 1 }),
-        });
-        return getRoutineRun(routineRunId);
-      }
-      if ((stepIndex > 0 || curRound > 1) && runRow.git_sig) {
-        const curSig = await gitFingerprint(cwd);
-        const diff = diffGitFingerprint(runRow.git_sig, curSig);
-        if (diff) {
-          setRunRow(routineRunId, {
-            status: 'paused',
-            current_step: stepIndex,
-            current_round: curRound,
-            pause_reason: 'conflict_dirty',
-            pause_detail: JSON.stringify({ stepIndex, round: curRound, ...diff }),
-          });
-          notifyRoutine(runRow, {
-            kind: 'routine_paused',
-            title: `⏸️ ${tr('루틴 확인 필요')} · ${clip(runRow.routine_name, 36)}`,
-            body: tr('이전 단계 이후 작업 폴더에 외부 변경이 감지되어 {n}단계 앞에서 멈췄어요', { n: stepIndex + 1 }),
-          });
-          return getRoutineRun(routineRunId);
-        }
-      }
+  const pauseIfBusy = () => {
+    const target = targetSessionKey ? activeRunFor(targetSessionKey) : null;
+    const other = !target && isWriteStep && (!forceContinue || effectiveApproval)
+      ? listRuns().find((r) => r.status === 'running' && r.cwd && sameDir(r.cwd, cwd) && activeSteps.get(r.id)?.routineRunId !== routineRunId)
+      : null;
+    const busy = target || other;
+    if (!busy) return false;
+
+    setRunRow(routineRunId, {
+      status: 'paused',
+      current_step: stepIndex,
+      current_round: curRound,
+      pause_reason: 'conflict_busy',
+      pause_detail: JSON.stringify({
+        reason: target ? 'target_session' : 'same_folder',
+        stepIndex,
+        round: curRound,
+        sessionKey: target ? targetSessionKey : (busy.sessionId ? busy.tool + ':' + busy.sessionId : null),
+        runId: busy.id,
+        tool: busy.tool,
+        title: busy.title || busy.prompt || TOOLS[busy.tool]?.name || busy.tool,
+      }),
+    });
+    notifyRoutine(runRow, {
+      kind: 'routine_paused',
+      title: '⏸️ ' + tr('루틴 확인 필요') + ' · ' + clip(runRow.routine_name, 36),
+      body: target
+        ? tr('대상 세션이 아직 실행 중이라 {n}단계 앞에서 멈췄어요', { n: stepIndex + 1 })
+        : tr('같은 작업 폴더에서 다른 세션이 실행 중이라 {n}단계 앞에서 멈췄어요', { n: stepIndex + 1 }),
+    });
+    return true;
+  };
+  if (pauseIfBusy()) return result();
+
+  if (!forceContinue && isWriteStep && (stepIndex > 0 || curRound > 1 || effectiveApproval) && runRow.git_sig) {
+    const curSig = await gitFingerprint(cwd);
+    if (isCanceled(routineRunId)) return result();
+    const diff = diffGitFingerprint(runRow.git_sig, curSig);
+    if (diff) {
+      setRunRow(routineRunId, {
+        status: 'paused',
+        current_step: stepIndex,
+        current_round: curRound,
+        pause_reason: 'conflict_dirty',
+        pause_detail: JSON.stringify({ stepIndex, round: curRound, ...diff }),
+      });
+      notifyRoutine(runRow, {
+        kind: 'routine_paused',
+        title: '⏸️ ' + tr('루틴 확인 필요') + ' · ' + clip(runRow.routine_name, 36),
+        body: tr('이전 단계 이후 작업 폴더에 외부 변경이 감지되어 {n}단계 앞에서 멈췄어요', { n: stepIndex + 1 }),
+      });
+      return result();
     }
   }
 
   // --- Resolve previous outputs & guard large handoffs (Codex review #4) ---
-  const stepOutputs = latestStepOutputs(routineRunId, steps.length);
-  const prevRaw = lastCompletedOutput(routineRunId, curRound, stepIndex);
+  const { stepOutputs, prevRaw } = latestStepOutputs(routineRunId, steps.length, step.prompt, curRound, stepIndex);
   const refs = referencedOutputs(step.prompt, { prevOutput: prevRaw, stepOutputs });
   const totalRefLen = refs.reduce((sum, r) => sum + r.text.length, 0);
   const budget = handoffBudget(step.tool);
@@ -1398,7 +1449,7 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
       title: `⏸️ ${tr('전달할 결과가 길어요')} · ${clip(runRow.routine_name, 36)}`,
       body: tr('이전 단계 결과({chars}자)를 다음 단계로 어떻게 넘길지 골라주세요', { chars: totalRefLen.toLocaleString() }),
     });
-    return getRoutineRun(routineRunId);
+    return result();
   }
 
   if (totalRefLen > budget && (outputMode === 'head_tail' || outputMode === 'summary')) {
@@ -1434,7 +1485,7 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
 
   const git = await gitInfo(cwd).catch(() => null);
   const approvedSha = effectiveApproval?.sha || '';
-  const renderedPrompt = renderTemplate(step.prompt, {
+  const prompt = renderTemplate(step.prompt, {
     inputs,
     prevOutput: effectivePrev,
     stepOutputs: effectiveOutputs,
@@ -1446,8 +1497,18 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
       maxRounds,
       approvedSha,
       approvedShort: approvedSha ? approvedSha.slice(0, 7) : '',
+      approvedPrUrl: effectiveApproval?.target?.prUrl || '',
     },
   });
+
+  const reviewInstruction = reviewTarget && (pinsReview || loop?.checkStep === stepIndex)
+    ? tr('이 단계의 검토 대상은 {target} 커밋 {sha}입니다. 해당 커밋의 변경사항을 검토하고, 확인할 수 없으면 VERDICT: NEEDS_USER를 반환하세요.', {
+      target: reviewTarget.prUrl || cwd,
+      sha: reviewTarget.sha,
+    })
+    : '';
+  const renderedPrompt = reviewInstruction ? reviewInstruction + '\n\n' + prompt : prompt;
+  if (isCanceled(routineRunId)) return result();
 
   // Create attempt row
   const prevAttempt = db.prepare('SELECT COALESCE(MAX(attempt), 0) AS n FROM routine_run_steps WHERE routine_run_id = ? AND step_index = ?').get(routineRunId, stepIndex)?.n || 0;
@@ -1472,14 +1533,30 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
       throw new Error(tr('{name}는 프롬프트를 명령줄로 받아서 이 단계의 프롬프트가 너무 길어요. 입력값을 줄이거나 이 단계를 다른 CLI로 바꿔 주세요', { name: TOOLS[step.tool]?.name || step.tool }));
     }
 
+    const verified = guardCommit ? await inspectTargetCommit(cwd, inputs, snapshot) : null;
+    if (isCanceled(routineRunId)) {
+      releaseWorkspace();
+      return result();
+    }
+    if (guardCommit && (!verified || !sameCommitTarget(verified, effectiveApproval?.target))) {
+      releaseWorkspace();
+      const expected = effectiveApproval?.target || null;
+      return verified && expected ? pauseForCommit('approval_stale', verified, expected) : pauseForCommit('commit_unavailable');
+    }
+    if (pauseIfBusy()) {
+      releaseWorkspace();
+      return result();
+    }
+
     db.prepare(`INSERT INTO routine_run_steps
-      (id, routine_run_id, step_index, round, attempt, step_name, tool, model, effort, perm, session_mode, session_key, status, rendered_prompt, approval_json, started)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`).run(
+      (id, routine_run_id, step_index, round, attempt, step_name, tool, model, effort, perm, session_mode, session_key, status, rendered_prompt, approval_json, review_target_json, started)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`).run(
       stepRowId, routineRunId, stepIndex, curRound, prevAttempt + 1, step.name, step.tool, step.model || null, step.effort || null,
-      step.perm, step.sessionMode, targetSessionKey, renderedPrompt, effectiveApproval ? JSON.stringify(effectiveApproval) : null, now,
+      step.perm, step.sessionMode, targetSessionKey, renderedPrompt, effectiveApproval ? JSON.stringify(effectiveApproval) : null,
+      reviewTarget ? JSON.stringify(reviewTarget) : null, now,
     );
     if (handoffNote) setStepRow(stepRowId, { error: handoffNote });
-    setRunRow(routineRunId, { status: 'running', current_step: stepIndex, current_round: curRound, pause_reason: null, pause_detail: null, error: null, ended: null });
+    setRunRow(routineRunId, { status: 'running', current_step: stepIndex, current_round: curRound, pause_reason: null, pause_detail: null, pending_approval_json: null, error: null, ended: null });
 
     const run = startRun({
       tool: step.tool,
@@ -1518,9 +1595,10 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
       }
     };
     run.listeners.add(listener);
-    return getRoutineRun(routineRunId);
+    return result();
   } catch (e) {
     releaseWorkspace();
+    if (isCanceled(routineRunId)) return result();
     setStepRow(stepRowId, { status: 'failed', error: e.message, ended: Date.now() });
     setRunRow(routineRunId, { status: 'failed', current_step: stepIndex, current_round: curRound, error: e.message, ended: Date.now() });
     throw e;
@@ -1537,11 +1615,13 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
  */
 async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, storedOutput, artifacts, {
   verdictOverride = null,
+  includeResult = true,
   skipArtifactCheck = false,
   forceContinue = false,
 } = {}) {
+  const result = () => includeResult ? getRoutineRun(routineRunId) : null;
   const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(routineRunId);
-  if (!runRow || runRow.status === 'canceled') return getRoutineRun(routineRunId);
+  if (!runRow || runRow.status === 'canceled') return result();
   const snapshot = parseJson(runRow.snapshot_json, { steps: [], inputs: [], loop: null });
   const steps = snapshot.steps || [];
   const totalSteps = steps.length;
@@ -1557,23 +1637,20 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
   const wroteFiles = !doneDef || permTier(doneDef.tool, doneDef.perm) !== 'plan';
   const sig = wroteFiles ? await gitFingerprint(runRow.cwd) : runRow.git_sig;
 
-  // Record the commit that was actually reviewed so downstream approval gates can verify it didn't drift.
-  let reviewedCommitJson = runRow.reviewed_commit_json;
-  const hasDownstreamCommitGate = steps.slice(stepIndex + 1).some((s) => s.approval?.required && s.approval?.guardCommit !== false);
-  const shouldPinCommit = hasDownstreamCommitGate && ((loop && stepIndex === loop.checkStep) || (!loop && steps[stepIndex + 1]?.approval?.required));
-  if (shouldPinCommit) {
-    const commit = await inspectTargetCommit(runRow.cwd, inputs, snapshot);
-    if (commit) reviewedCommitJson = JSON.stringify(commit);
-  }
+  // A manual verdict and other resume paths use the target of this same attempt.
+  const reviewTarget = parseJson(stepRow?.review_target_json, null);
+  const reviewedCommitJson = reviewPinsCommit(snapshot, stepIndex)
+    ? (reviewTarget ? JSON.stringify(reviewTarget) : null)
+    : runRow.reviewed_commit_json;
 
   // Re-check cancellation after async git/gh calls
   const alive = db.prepare('SELECT status FROM routine_runs WHERE id = ?').get(routineRunId);
-  if (!alive || alive.status === 'canceled') return getRoutineRun(routineRunId);
+  if (!alive || alive.status === 'canceled') return result();
 
   // 1. Expected artifact check (e.g. PR comment link missing when gh auth/permission failed)
   if (!skipArtifactCheck && doneDef?.expectArtifact) {
     const hasExpected = doneDef.expectArtifact === 'pr_comment'
-      ? (artifacts || []).some((a) => a.kind === 'pr_comment' || a.kind === 'pr_review')
+      ? (artifacts || []).some((artifact) => matchesPrArtifact(artifact, reviewTarget))
       : (artifacts || []).length > 0;
     if (!hasExpected) {
       const quickVerdict = loop && stepIndex === loop.checkStep ? parseVerdict(storedOutput) : null;
@@ -1594,6 +1671,7 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
           expected: doneDef.expectArtifact,
           sessionKey: stepSessionKey,
           prNumber: prNum || null,
+          prUrl: reviewTarget?.prUrl || '',
           detectedVerdict: quickVerdict?.verdict || null,
         }),
       });
@@ -1604,13 +1682,14 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
           ? tr('리뷰는 끝났지만 PR 댓글 링크가 확인되지 않았어요')
           : tr('{n}단계 결과에서 확인 링크를 찾지 못했어요', { n: stepIndex + 1 }),
       });
-      return getRoutineRun(routineRunId);
+      return result();
     }
   }
 
   // 2. Determine next step & next round (evaluating conditional loop if inside [fromStep, toStep])
   let nextIndex = stepIndex + 1;
   let nextRound = round;
+  let loopBypassed = runRow.loop_bypassed;
 
   if (loop && stepIndex >= loop.fromStep && stepIndex <= loop.toStep) {
     if (stepIndex === loop.checkStep) {
@@ -1629,12 +1708,13 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
       }
       // Re-check cancellation after potential oneShot AI call
       const stillAlive = db.prepare('SELECT status FROM routine_runs WHERE id = ?').get(routineRunId);
-      if (!stillAlive || stillAlive.status === 'canceled') return getRoutineRun(routineRunId);
+      if (!stillAlive || stillAlive.status === 'canceled') return result();
 
       if (vRes.verdict === 'PASS') {
         // Exit loop immediately, skipping any fix steps after checkStep inside the loop range
         nextIndex = loop.toStep + 1;
         nextRound = round;
+        loopBypassed = 0;
       } else if (vRes.verdict === 'NEEDS_USER') {
         setRunRow(routineRunId, {
           status: 'paused',
@@ -1661,7 +1741,7 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
           title: `🤔 ${tr('사용자 판단 필요')} · ${clip(runRow.routine_name, 36)}`,
           body: clip(vRes.summary || tr('{round}라운드 결과에 직접 판단이 필요해요', { round }), 140),
         });
-        return getRoutineRun(routineRunId);
+        return result();
       } else if (vRes.verdict === 'UNCLEAR') {
         setRunRow(routineRunId, {
           status: 'paused',
@@ -1687,7 +1767,7 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
           title: `❓ ${tr('판정 확인 필요')} · ${clip(runRow.routine_name, 36)}`,
           body: tr('{round}라운드 결과에서 통과 여부를 자동으로 확정하지 못했어요', { round }),
         });
-        return getRoutineRun(routineRunId);
+        return result();
       } else {
         // VERDICT: RETRY
         if (round >= maxRounds) {
@@ -1721,7 +1801,7 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
               ? tr('{step} {round}회 사용 · 마지막 {unexec} 미실행', { step: doneDef.name, round, unexec: unexecutedSteps[0] })
               : tr('{round}회 반복 후에도 미해결 항목이 남아 있어요', { round }),
           });
-          return getRoutineRun(routineRunId);
+          return result();
         }
         if (stepIndex < loop.toStep) {
           nextIndex = stepIndex + 1;
@@ -1749,13 +1829,13 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
   // 3. Complete run if past the last step
   if (nextIndex >= totalSteps) {
     const now = Date.now();
-    setRunRow(routineRunId, { status: 'completed', current_step: totalSteps, current_round: nextRound, git_sig: sig, reviewed_commit_json: reviewedCommitJson, approved_sha: null, pause_reason: null, pause_detail: null, ended: now });
+    setRunRow(routineRunId, { status: 'completed', current_step: totalSteps, current_round: nextRound, git_sig: sig, reviewed_commit_json: reviewedCommitJson, approved_sha: null, pending_approval_json: null, loop_bypassed: loopBypassed, pause_reason: null, pause_detail: null, ended: now });
     notifyRoutine(runRow, {
       kind: 'routine_done',
       title: `✅ ${tr('루틴 완료')} · ${clip(runRow.routine_name, 40)}`,
       body: clip(String(storedOutput || '').replace(/\s+/g, ' '), 140) || tr('{n}개 단계를 모두 마쳤어요', { n: totalSteps }),
     });
-    return getRoutineRun(routineRunId);
+    return result();
   }
 
   // 4. Respect manual pause request
@@ -1768,10 +1848,12 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
       git_sig: sig,
       reviewed_commit_json: reviewedCommitJson,
       approved_sha: null,
+      pending_approval_json: null,
+      loop_bypassed: loopBypassed,
       pause_reason: 'manual',
       pause_detail: JSON.stringify({ stepIndex: nextIndex, round: nextRound }),
     });
-    return getRoutineRun(routineRunId);
+    return result();
   }
 
   setRunRow(routineRunId, {
@@ -1780,10 +1862,12 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
     git_sig: sig,
     reviewed_commit_json: reviewedCommitJson,
     approved_sha: null,
+    pending_approval_json: null,
+    loop_bypassed: loopBypassed,
     pause_reason: null,
     pause_detail: null,
   });
-  return executeStep(routineRunId, nextIndex, { round: nextRound, forceContinue });
+  return executeStep(routineRunId, nextIndex, { round: nextRound, forceContinue, includeResult });
 }
 
 // ---------- Public lifecycle API ----------
@@ -1799,7 +1883,7 @@ export async function startRoutineRun(routineId, { cwd, originSessionKey = null,
     if (!ov || typeof ov !== 'object') return { ...st };
     const tool = ov.tool && TOOL_IDS.includes(ov.tool) ? ov.tool : st.tool;
     const perm = ov.perm && isValidPerm(tool, ov.perm) ? normalizePerm(tool, ov.perm) : (isValidPerm(tool, st.perm) ? normalizePerm(tool, st.perm) : defaultPermForTool(tool));
-    return {
+    const effective = {
       ...st,
       tool,
       model: ov.model !== undefined ? String(ov.model || '') : st.model,
@@ -1807,6 +1891,10 @@ export async function startRoutineRun(routineId, { cwd, originSessionKey = null,
       perm,
       sessionMode: SESSION_MODES.includes(ov.sessionMode) ? ov.sessionMode : st.sessionMode,
     };
+    if (st.approval?.autoApprove && gatedStepChanged(st, effective)) {
+      effective.approval = { ...st.approval, autoApprove: false };
+    }
+    return effective;
   });
 
   // Validate required inputs
@@ -1891,60 +1979,28 @@ async function continueUnlocked(routineRunId, {
   const curRound = runRow.current_round || 1;
   const maxRounds = loop ? (runRow.max_rounds_override || loop.maxRounds || 1) : 1;
   const det = parseJson(runRow.pause_detail, {}) || {};
-  const inputs = parseJson(runRow.inputs_json, {});
 
   if (mode === 'approve') {
     const step = steps[idx];
-    if (!step?.approval?.required) throw new Error(tr('승인이 필요한 단계가 아니에요'));
-    const guardCommit = step.approval.guardCommit !== false;
-    const pinnedSha = String(expectedSha || det.commit?.sha || det.currentSha || '').trim();
-    if (guardCommit && pinnedSha) {
-      const liveCommit = await inspectTargetCommit(runRow.cwd, inputs, snapshot);
-      if (liveCommit?.sha && liveCommit.sha !== pinnedSha) {
-        setRunRow(routineRunId, {
-          status: 'paused',
-          current_step: idx,
-          current_round: curRound,
-          pause_reason: 'approval_stale',
-          pause_detail: JSON.stringify({
-            ...det,
-            stepIndex: idx,
-            round: curRound,
-            stepName: step.name,
-            tool: step.tool,
-            perm: step.perm,
-            actionLabel: step.approval.label || '',
-            expectedSha: pinnedSha,
-            expectedShort: pinnedSha.slice(0, 7),
-            currentSha: liveCommit.sha,
-            currentShort: liveCommit.short || liveCommit.sha.slice(0, 7),
-            currentSubject: liveCommit.subject || '',
-            prNumber: liveCommit.prNumber || det.commit?.prNumber || det.prNumber || null,
-            prTitle: liveCommit.prTitle || det.commit?.prTitle || det.prTitle || '',
-            prUrl: liveCommit.prUrl || det.commit?.prUrl || det.prUrl || '',
-            hasLoop: Boolean(loop),
-            loopFromStep: loop ? loop.fromStep : 0,
-          }),
-        });
-        return getRoutineRun(routineRunId);
-      }
+    if (!step?.approval?.required || !['awaiting_approval', 'approval_stale'].includes(runRow.pause_reason)) {
+      throw new Error(tr('승인 대기 중인 단계가 아니에요'));
     }
-    const sig = await gitFingerprint(runRow.cwd);
-    setRunRow(routineRunId, { git_sig: sig, pause_reason: null, pause_detail: null, error: null });
+    const guardCommit = step.approval.guardCommit !== false;
+    const target = runRow.pause_reason === 'approval_stale' ? det.currentCommit : det.commit;
+    if (guardCommit && (!target?.sha || (expectedSha && expectedSha !== target.sha))) {
+      throw new Error(tr('승인 대상이 바뀌었어요. 화면에서 커밋을 다시 확인해 주세요'));
+    }
     return executeStep(routineRunId, idx, {
       round: curRound,
-      forceContinue: true,
       outputMode,
-      approvedCommit: {
-        mode: 'manual',
-        sha: pinnedSha,
-        short: pinnedSha ? pinnedSha.slice(0, 7) : '',
-        at: Date.now(),
-      },
+      approvedCommit: { mode: 'manual', target: guardCommit ? target : null, at: Date.now() },
     });
   }
 
   if (mode === 'review_new_commit') {
+    if (runRow.pause_reason !== 'approval_stale' || !det.hasReview) {
+      throw new Error(tr('새 커밋으로 다시 검토할 수 있는 상태가 아니에요'));
+    }
     const targetStep = loop ? loop.fromStep : 0;
     const nextRound = curRound + 1;
     const nextMax = Math.max(maxRounds, nextRound);
@@ -1956,11 +2012,12 @@ async function continueUnlocked(routineRunId, {
       git_sig: sig,
       reviewed_commit_json: null,
       approved_sha: null,
+      pending_approval_json: null,
       pause_reason: null,
       pause_detail: null,
       error: null,
     });
-    return executeStep(routineRunId, targetStep, { round: nextRound, forceContinue: true });
+    return executeStep(routineRunId, targetStep, { round: nextRound });
   }
 
   if (mode === 'verdict') {
@@ -2002,7 +2059,6 @@ async function continueUnlocked(routineRunId, {
   if (mode === 'extra_round') {
     if (runRow.pause_reason !== 'loop_exhausted' || !loop) throw new Error(tr('반복 한도 도달 상태가 아니에요'));
     const nextMax = maxRounds + 1;
-    const sig = await gitFingerprint(runRow.cwd);
     const hasRemainingInRound = idx < loop.toStep;
     const targetStep = hasRemainingInRound ? idx + 1 : loop.fromStep;
     const targetRound = hasRemainingInRound ? curRound : curRound + 1;
@@ -2010,30 +2066,29 @@ async function continueUnlocked(routineRunId, {
       max_rounds_override: nextMax,
       current_step: targetStep,
       current_round: targetRound,
-      git_sig: sig,
       pause_reason: null,
       pause_detail: null,
       error: null,
     });
-    return executeStep(routineRunId, targetStep, { round: targetRound, forceContinue: true });
+    return executeStep(routineRunId, targetStep, { round: targetRound });
   }
 
   if (mode === 'finish_loop') {
     if (!['loop_exhausted', 'loop_needs_user'].includes(runRow.pause_reason) || !loop) {
       throw new Error(tr('루프를 종료할 수 있는 상태가 아니에요'));
     }
-    const sig = await gitFingerprint(runRow.cwd);
     const nextIdx = loop.toStep + 1;
     setRunRow(routineRunId, {
       current_step: nextIdx,
       current_round: curRound,
-      git_sig: sig,
       approved_sha: null,
+      pending_approval_json: null,
+      loop_bypassed: 1,
       pause_reason: null,
       pause_detail: null,
       error: null,
     });
-    return executeStep(routineRunId, nextIdx, { round: curRound, forceContinue });
+    return executeStep(routineRunId, nextIdx, { round: curRound });
   }
 
   if (mode === 'skip_as_done') {
@@ -2060,54 +2115,15 @@ async function continueUnlocked(routineRunId, {
     return executeStep(routineRunId, idx, { round: curRound, forceContinue: true, outputMode });
   }
 
-  // Default: continue paused step (cannot silently bypass approval/verdict/exhausted/artifact gates)
+  // Conflicts and oversized handoffs may be resumed with the approval for this same step and round.
   if (GATED_PAUSE_REASONS.has(runRow.pause_reason)) {
     throw new Error(tr('현재 대기 상태에서는 전용 확인 버튼을 선택해 주세요'));
   }
-  if (forceContinue) {
+  if (forceContinue && runRow.pause_reason === 'conflict_dirty') {
     const sig = await gitFingerprint(runRow.cwd);
     setRunRow(routineRunId, { git_sig: sig });
   }
-  const nextIdx = idx < totalSteps ? idx : totalSteps;
-  // Preserve prior approval if the step was already approved and then paused on conflict/output_too_large,
-  // re-verifying the pinned commit so a new push during the wait still triggers approval_stale.
-  let priorApproval = null;
-  const stepDef = steps[nextIdx];
-  if (stepDef?.approval?.required && runRow.approved_sha !== null && runRow.approved_sha !== undefined) {
-    const guardCommit = stepDef.approval.guardCommit !== false;
-    if (guardCommit && runRow.approved_sha) {
-      const liveCommit = await inspectTargetCommit(runRow.cwd, inputs, snapshot);
-      if (liveCommit?.sha && liveCommit.sha !== runRow.approved_sha) {
-        setRunRow(routineRunId, {
-          status: 'paused',
-          current_step: nextIdx,
-          current_round: curRound,
-          pause_reason: 'approval_stale',
-          pause_detail: JSON.stringify({
-            stepIndex: nextIdx,
-            round: curRound,
-            stepName: stepDef.name,
-            tool: stepDef.tool,
-            perm: stepDef.perm,
-            actionLabel: stepDef.approval.label || '',
-            expectedSha: runRow.approved_sha,
-            expectedShort: runRow.approved_sha.slice(0, 7),
-            currentSha: liveCommit.sha,
-            currentShort: liveCommit.short || liveCommit.sha.slice(0, 7),
-            currentSubject: liveCommit.subject || '',
-            prNumber: liveCommit.prNumber || null,
-            prTitle: liveCommit.prTitle || '',
-            prUrl: liveCommit.prUrl || '',
-            hasLoop: Boolean(loop),
-            loopFromStep: loop ? loop.fromStep : 0,
-          }),
-        });
-        return getRoutineRun(routineRunId);
-      }
-    }
-    priorApproval = { mode: 'manual', sha: runRow.approved_sha, short: runRow.approved_sha ? runRow.approved_sha.slice(0, 7) : '', at: Date.now() };
-  }
-  return executeStep(routineRunId, nextIdx, { round: curRound, forceContinue, outputMode, approvedCommit: priorApproval });
+  return executeStep(routineRunId, Math.min(idx, totalSteps), { round: curRound, forceContinue, outputMode });
 }
 
 export function pauseRoutineRun(routineRunId) {
@@ -2133,7 +2149,7 @@ export function stopRoutineRun(routineRunId) {
   }
   const now = Date.now();
   if (runningStep) setStepRow(runningStep.id, { status: 'canceled', error: tr('사용자가 중단했어요'), ended: now });
-  setRunRow(routineRunId, { status: 'canceled', pause_reason: null, pause_detail: null, error: tr('사용자가 중단했어요'), ended: now });
+  setRunRow(routineRunId, { status: 'canceled', pause_reason: null, pause_detail: null, pending_approval_json: null, approved_sha: null, error: tr('사용자가 중단했어요'), ended: now });
   return getRoutineRun(routineRunId);
 }
 
@@ -2216,8 +2232,9 @@ bus.on('run_end', async (run) => {
       ended: now,
     });
     try {
-      await withLaunchLock(routineRunId, () => advanceAfterStep(routineRunId, stepIndex, trackerRound, stepRowId, storedOutput, artifacts));
+      await withLaunchLock(routineRunId, () => advanceAfterStep(routineRunId, stepIndex, trackerRound, stepRowId, storedOutput, artifacts, { includeResult: false }));
     } catch (e) {
+      if (isCanceled(routineRunId)) return;
       const latest = db.prepare('SELECT current_step, current_round FROM routine_runs WHERE id = ?').get(routineRunId);
       setRunRow(routineRunId, { status: 'failed', current_step: latest?.current_step ?? stepIndex, current_round: latest?.current_round ?? trackerRound, error: e.message, ended: Date.now() });
       notifyRoutine(runRow, {
