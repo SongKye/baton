@@ -3490,12 +3490,17 @@ function releaseLegacyPermIfNarrower(tool, targetPerm) {
   }
   return false;
 }
-function rawComposerPrefs(tool) {
-  const saved = store.get(`prefs:${tool}`, null);
+// prefs:<tool> = the latest pick, used by new chats. session-prefs:<tool>:<id> = what that session last used,
+// so a change in one chat never changes the buttons (or the next send) of another chat that already ran.
+const sessionPrefsKey = (tool, id) => `session-prefs:${tool}:${id}`;
+function rawComposerPrefs(tool, sessionId) {
+  const saved = (sessionId && store.get(sessionPrefsKey(tool, sessionId), null)) || store.get(`prefs:${tool}`, null);
   return saved && typeof saved === 'object' ? { ...saved } : {};
 }
-function composerPrefs(tool) {
-  const raw = rawComposerPrefs(tool);
+function composerPrefs(tool, sessionId) {
+  return prefsFromRaw(tool, rawComposerPrefs(tool, sessionId));
+}
+function prefsFromRaw(tool, raw) {
   const def = defaultPermOf(tool);
   const opts = permCatalog(tool);
   const validSaved = raw.perm && opts.some((o) => o.id === raw.perm);
@@ -3599,10 +3604,11 @@ function effectiveOpts(tool, p) {
   const defEffort = variantEffort || model?.defaultEffort || cat.defaults?.effort || null;
   return { cat, model, defEffort, effort: p.effort || defEffort };
 }
-function drawOpts(root, tool) {
+/** state = { raw, sessionId }: what this composer shows and sends. A pick also becomes the default for new chats. */
+function drawOpts(root, tool, state) {
   const optsEl = $('[data-ref="opts"]', root);
   if (!optsEl) return;
-  const p = composerPrefs(tool);
+  const p = prefsFromRaw(tool, state.raw);
   const { cat, model, defEffort, effort } = effectiveOpts(tool, p);
   const mShort = model?.short || model?.label || t('기본');
   const mTag = !p.model ? ` <i class="def">${t('기본')}</i>` : ['fable', 'opus', 'sonnet', 'haiku'].includes(p.model) ? ` <i class="def">${t('최신')}</i>` : '';
@@ -3630,20 +3636,25 @@ function drawOpts(root, tool) {
         : { value: '', label: `${t('기본값 ·')} ${defEffort || t('알 수 없음')}`, desc: src })), p.effort);
     } else v = await pickPermSheet(tool, p.perm, p.permPinned);
     if (v === undefined) return;
-    // Only persist the field the user actually changed so editing model/effort never pins perm.
-    const raw = rawComposerPrefs(tool);
-    if (k === 'perm') {
-      if (!v) { delete raw.perm; delete raw.permPinned; }
-      else { raw.perm = v; raw.permPinned = true; }
-    } else {
-      raw[k] = v;
-      if (tool === 'agy' && (k === 'model' || k === 'effort')) {
-        const selected = effectiveOpts(tool, { ...p, [k]: v }).model;
-        if (selected?.efforts?.length && raw.effort && !selected.efforts.includes(raw.effort)) raw.effort = '';
-        if (raw.model && selected?.variants?.[raw.effort]) raw.model = selected.variants[raw.effort];
+    // Only change the field the user actually picked so editing model/effort never pins perm.
+    const apply = (raw) => {
+      if (k === 'perm') {
+        if (!v) { delete raw.perm; delete raw.permPinned; }
+        else { raw.perm = v; raw.permPinned = true; }
+      } else {
+        raw[k] = v;
+        if (tool === 'agy' && (k === 'model' || k === 'effort')) {
+          const selected = effectiveOpts(tool, { model: raw.model || '', effort: raw.effort || '' }).model;
+          if (selected?.efforts?.length && raw.effort && !selected.efforts.includes(raw.effort)) raw.effort = '';
+          if (raw.model && selected?.variants?.[raw.effort]) raw.model = selected.variants[raw.effort];
+        }
       }
-    }
-    store.set(`prefs:${tool}`, raw); drawOpts(root, tool);
+      return raw;
+    };
+    state.raw = apply({ ...state.raw });
+    if (state.sessionId) store.set(sessionPrefsKey(tool, state.sessionId), state.raw);
+    store.set(`prefs:${tool}`, apply(rawComposerPrefs(tool)));
+    drawOpts(root, tool, state);
   }));
 }
 
@@ -4183,7 +4194,8 @@ function wireMention(root, tool, ta, ctx, onChange) {
   };
 }
 
-function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = false } = {}) {
+function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = false, sessionId = null } = {}) {
+  const prefs = { sessionId, raw: rawComposerPrefs(tool, sessionId) };
   const ta = $('[data-ref="input"]', root), btn = $('[data-ref="send"]', root);
   let atts = [];
   const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, window.innerHeight * 0.38) + 'px'; btn.disabled = !ta.value.trim() && !atts.length; };
@@ -4264,12 +4276,20 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = 
     const text = ta.value.trim() || (imgs.length ? t('이 사진을 봐줘.') : '');
     if (!text) return;
     btn.disabled = true;
-    const ok = await onSend(text, composerPrefs(tool), imgs);
+    const ok = await onSend(text, prefsFromRaw(tool, prefs.raw), imgs);
     if (ok) { ta.value = ''; atts = []; drawThumbs(); saveDraft(''); fit(); if (!DESK_KEYS.matches) ta.blur(); } else btn.disabled = false;
   };
-  drawOpts(root, tool);
+  drawOpts(root, tool, prefs);
   fit();
   return {
+    /** The model/effort/perm shown under this message box (= what the next message sends). */
+    getPrefs: () => prefsFromRaw(tool, prefs.raw),
+    /** Keep the shown settings for this session after a message was sent, or once a new chat gets its session id. */
+    remember(id = prefs.sessionId) {
+      if (!id) return;
+      prefs.sessionId = id;
+      store.set(sessionPrefsKey(tool, id), prefs.raw);
+    },
     setBusy(b) { ta.placeholder = b ? t('응답이 끝나면 이어서 보낼 수 있어요') : t('{name}에게 이어서 물어보기…', { name: toolOf(tool).name }); },
     focus() { ta.focus(); },
     insert(text) {
@@ -4356,7 +4376,7 @@ function mountChatPane(root, opts = {}) {
     $$('[data-handoff]', alertsEl).forEach((b) => (b.onclick = () => handoffSheet(session, links, outcome?.kind === 'limited' ? { reason: t('한도에 걸렸어요. 어디서 이어갈까요?') } : {})));
     $$('[data-newhere], [data-ws-gone-new]', alertsEl).forEach((b) => (b.onclick = () => newSessionHere(session)));
     $$('[data-sched-now]', alertsEl).forEach((b) => (b.onclick = async () => { if (await scheduleSheet(session)) load({ keepScroll: true }); }));
-    $$('[data-retryfull]', alertsEl).forEach((b) => (b.onclick = () => send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...composerPrefs(tool), perm: 'full' })));
+    $$('[data-retryfull]', alertsEl).forEach((b) => (b.onclick = () => send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...comp.getPrefs(), perm: 'full' })));
     $$('[data-oc-close]', alertsEl).forEach((b) => (b.onclick = () => {
       outcome = null; renderAlerts();
       api(`/api/sessions/${tool}/${encodeURIComponent(id)}/outcome`, { method: 'DELETE' }).then(() => loadState()).catch(() => {});
@@ -4409,7 +4429,7 @@ function mountChatPane(root, opts = {}) {
     if (hasPendingAsk) {
       const card = pendingAskCard(
         d.pendingAsk,
-        (text, reqId) => send(text, composerPrefs(tool), [], reqId),
+        (text, reqId) => send(text, comp.getPrefs(), [], reqId),
         async (reqId) => {
           try {
             const qs = reqId ? `?requestId=${encodeURIComponent(reqId)}` : '';
@@ -4430,13 +4450,13 @@ function mountChatPane(root, opts = {}) {
     const strictTextAsk = Boolean(d.askMcpStrict);
     const mq = asked ? parseQuestions(lastMsg.text, { strict: strictTextAsk }) : null;
     const ch = asked && !mq ? parseChoices(lastMsg.text, { strict: strictTextAsk }) : null;
-    if (mq && lastAi) lastAi.after(textAskCard(mq, (text) => send(text, composerPrefs(tool), [])));
+    if (mq && lastAi) lastAi.after(textAskCard(mq, (text) => send(text, comp.getPrefs(), [])));
     if (ch && lastAi) {
       lastAi.insertAdjacentHTML('afterend', `<div class="quick-replies"><span>💬 ${t('눌러서 바로 답하기')}</span><div class="qr-opts">${ch.options.map((o, k) => `<button class="btn sm" data-qr-i="${k}" title="${esc(o.full)}">${esc(o.label)}</button>`).join('')}</div></div>`);
       $$('[data-qr-i]', msgsEl).forEach((b) => (b.onclick = async () => {
         const box = b.closest('.quick-replies');
         $$('button', box).forEach((x) => { x.disabled = true; });
-        if (await send(ch.options[Number(b.dataset.qrI)].label, composerPrefs(tool), [])) box.remove();
+        if (await send(ch.options[Number(b.dataset.qrI)].label, comp.getPrefs(), [])) box.remove();
         else $$('button', box).forEach((x) => { x.disabled = false; });
       }));
     }
@@ -4498,6 +4518,7 @@ function mountChatPane(root, opts = {}) {
       const body = { tool, sessionId: id, prompt: text, model: prefs.model, effort: prefs.effort, perm: prefs.perm, images: imgPayload(imgs) };
       if (askRequestId) body.askRequestId = askRequestId;
       const { run } = await api('/api/run', { body });
+      comp.remember();
       $('.empty', msgsEl)?.remove();
       attachRun(run.id, text, imgs);
       loadState();
@@ -4509,7 +4530,7 @@ function mountChatPane(root, opts = {}) {
       return false;
     } finally { sending = false; }
   };
-  const comp = wireComposer(root, tool, send, `draft:${key}`, () => ({ session: id }));
+  const comp = wireComposer(root, tool, send, `draft:${key}`, () => ({ session: id }), { sessionId: id });
   $('[data-ref="cmore"]', root).onclick = () => session && sessionMenu(session, () => load({ keepScroll: true }), {
     onTrashed: () => {
       if (opts.onClosePane) opts.onClosePane();
@@ -5470,6 +5491,7 @@ function mountNewChatPane(root, opts = {}) {
     live = liveRun(msgs, run.id, {
       onSession: (id) => {
         sid = id;
+        comp?.remember(id);
         if (opts.onSessionCreated) opts.onSessionCreated(tool, id);
         else { const h = `#/s/${tool}/${encodeURIComponent(id)}`; G.skipHash = h; history.replaceState(null, '', h); }
       },
@@ -8794,9 +8816,9 @@ async function handoffSheet(session, links = { from: [], to: [] }, { reason = ''
     if (!m) return;
     mode = m;
   }
-  const prefs = composerPrefs(toTool);
+  const prefs = composerPrefs(toTool, toSessionId);
   // Preserve read-only intent using the session's server-recorded lastPerm (falling back to composer only if never run via Baton).
-  const srcPerm = session.lastPerm || composerPrefs(session.tool).perm;
+  const srcPerm = session.lastPerm || composerPrefs(session.tool, session.id).perm;
   const srcReadOnly = permOptionOf(session.tool, srcPerm)?.tier === 'plan';
   const handoffPerm = (srcReadOnly && permOptionOf(toTool, prefs.perm)?.tier !== 'plan') ? 'plan' : prefs.perm;
   const handoffPermLabel = permChipLabel(toTool, handoffPerm);
@@ -9005,7 +9027,7 @@ async function scheduleSheet(session, { prompt = '' } = {}) {
   }
   const msg = await promptSheet(t('보낼 메시지'), prompt || t('계속해줘. 한도 때문에 멈춘 작업을 이어서 진행해줘.'), { multiline: true, okLabel: t('예약') });
   if (!msg || !msg.trim()) return false;
-  const prefs = composerPrefs(session.tool);
+  const prefs = composerPrefs(session.tool, session.id);
   try {
     const { item } = await api('/api/scheduled', { body: { tool: session.tool, sessionId: session.id, prompt: msg.trim(), model: prefs.model, effort: prefs.effort, perm: prefs.perm, when, at } });
     toast(t('⏰ {when}에 보낼게요', { when: whenFull(item.runAt) }));

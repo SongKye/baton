@@ -1,6 +1,6 @@
 // Baton service worker: app-shell cache + web push.
-const CACHE = 'baton-v62';
-const SHELL = ['/', '/style.css?v=47', '/app.js?v=79', '/routines.js?v=7', '/workspace.js?v=5', '/choice-parser.js?v=3', '/server-card-parser.js?v=1', '/theme.js?v=5', '/palettes.css?v=5', '/studio.css?v=12', '/studio.js?v=8', '/vendor/marked.js', '/vendor/purify.js', '/icon.svg?v=2', '/baton-mark.svg', '/icon-handoff-180-v1.png', '/icon-handoff-192-v1.png', '/icon-handoff-512-v1.png', '/manifest.webmanifest'];
+const CACHE = 'baton-v63';
+const SHELL = ['/', '/style.css?v=47', '/app.js?v=80', '/routines.js?v=7', '/workspace.js?v=5', '/choice-parser.js?v=3', '/server-card-parser.js?v=1', '/theme.js?v=5', '/palettes.css?v=5', '/studio.css?v=12', '/studio.js?v=8', '/vendor/marked.js', '/vendor/purify.js', '/icon.svg?v=2', '/baton-mark.svg', '/icon-handoff-180-v1.png', '/icon-handoff-192-v1.png', '/icon-handoff-512-v1.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
