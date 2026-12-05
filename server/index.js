@@ -1099,14 +1099,23 @@ route('GET', '/api/routine-runs/:id/steps/:stepId', async (req, url, { id, stepI
   const step = getRoutineRunStep(decodeURIComponent(id), decodeURIComponent(stepId));
   return step ? { step } : [404, { error: tr('루틴 실행 기록을 찾을 수 없어요') }];
 });
+const ROUTINE_CONTINUE_MODES = new Set([
+  'continue', 'retry', 'skip_as_done', 'approve', 'review_new_commit',
+  'verdict', 'artifact_posted', 'extra_round', 'finish_loop',
+]);
 route('POST', '/api/routine-runs/:id/continue', async (req, url, { id }) => {
   const b = await body(req);
   try {
+    const mode = ROUTINE_CONTINUE_MODES.has(b.mode) ? b.mode : 'continue';
     const run = await continueRoutineRun(decodeURIComponent(id), {
-      mode: b.mode === 'retry' || b.mode === 'skip_as_done' ? b.mode : 'continue',
+      mode,
       forceContinue: Boolean(b.forceContinue),
       outputMode: ['head_tail', 'summary', 'full'].includes(b.outputMode) ? b.outputMode : null,
       outputText: typeof b.outputText === 'string' ? b.outputText : null,
+      expectedSha: typeof b.expectedSha === 'string' ? b.expectedSha : null,
+      verdict: typeof b.verdict === 'string' ? b.verdict : null,
+      stepIndex: Number.isInteger(b.stepIndex) ? b.stepIndex : null,
+      round: Number.isInteger(b.round) ? b.round : null,
     });
     return { run };
   } catch (e) {
