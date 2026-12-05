@@ -7,11 +7,13 @@ import path from 'node:path';
 import os from 'node:os';
 import { ROOT, HOME, DAY, clip, shortHome } from './util.js';
 import * as store from './store.js';
-import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
-import { gitInfo, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
-import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
+import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, getSessionLiveState, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
+import { gitInfo, gitDirtyCount, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
+import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, runTitle, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
+import { permissionCatalogs, isValidPerm, normalizePerm, permTier } from './permissions.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
+import { listRoutines, getRoutine, createRoutine, updateRoutine, deleteRoutine, cloneRoutine, inspectRoutineContext, listRoutineRuns, getRoutineRun, getRoutineRunStep, startRoutineRun, continueRoutineRun, pauseRoutineRun, stopRoutineRun, initRoutines } from './routines.js';
 import { vapidPublicKey, notify, setPublicOrigin } from './push.js';
 import { allLimits } from './limits.js';
 import { trashSession, restoreSession, listTrash, emptyTrash, startTrashPurge, cleanupReason } from './trash.js';
@@ -28,10 +30,11 @@ import { handoff, linksOf, buildHandoffNote } from './handoff.js';
 import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, TERMINAL_MOVE } from './move.js';
 import { isLocal, authorized } from './auth.js';
 import { toolsMeta, binFor, TOOL_IDS } from './tools.js';
-import { OS_NAME, openBrowser } from './platform.js';
+import { IS_WIN, OS_NAME, openBrowser, isInside } from './platform.js';
+import { expandHome, vscodeUrl, vscodeStatus, VSCODE_OS } from './vscode.js';
 import { tr, lang } from './i18n.js';
 import { listBoxes, saveBox, deleteBox, boxMatcher } from './boxes.js';
-import { providersSummary, resetProviderCache } from './providers.js';
+import { providersSummary } from './providers.js';
 import { connect, testConnection, probeModels, findLocalLlms } from './connect.js';
 import { presets as mcpPresets, addMcp, copyMcp, removeMcp, planInstall, previewInstall, mcpSource, updateMcp } from './mcp-install.js';
 import { startMcpDraft, startInstall, mcpJob, cancelMcpJob, testExisting, probeDraft, parsePastedMcp } from './mcp-create.js';
@@ -44,6 +47,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, listWorkspaceTargets, createWorkspace, openBranchWorkspace, verifyExistingWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, hasGitDir, inspectRepoSync, syncRepoFastForward, listSwitchBranches, switchRepoBranch, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -76,13 +80,22 @@ function sessionView(s) {
     lastPrompt: s.lastPrompt, lastReply: s.lastReply, firstPrompt: s.firstPrompt, model: s.model, automated: s.automated, delegated: s.delegated, background: Boolean(s.background),
     origCwd: s.moved ? shortHome(s.origCwd) : null, moved: Boolean(s.moved),
     pinned: s.pinned, hidden: s.hidden, terminal: s.terminal, running: s.running, live: s.live, unseen: s.unseen, agentName: s.agentName, notify: s.notify || 0,
+    lastPerm: s.lastPerm || null,
     attention: s.attention || null,
+    workspace: workspaceView(s.cwd), // separate work area (#137): its branch, and whether its folder is gone
+    folderMissing: folderMissing(s), // list rows need it too, so their menus don't offer schedule/handoff for a deleted folder
   };
+}
+/** Neither the session's folder nor its project folder exists any more: the chat is read-only. */
+function folderMissing(s) {
+  return Boolean((s.cwd || s.project) && !(s.cwd && fs.existsSync(s.cwd)) && !(s.project && fs.existsSync(s.project)));
 }
 function matches(s, q, projectNames) {
   if (!q) return true;
-  // Also match what the UI shows: the project's display name and ~-shortened paths
-  const extra = projectNames ? `\n${projectNames.get(s.project) || ''}\n${shortHome(s.cwd || '')}\n${s.project ? shortHome(s.project) : ''}` : '';
+  // Also match what the UI shows: the project's display name, work-area name/branch, and ~-shortened paths
+  const ws = workspaceView(s.cwd);
+  const extra = (projectNames ? `\n${projectNames.get(s.project) || ''}\n${shortHome(s.cwd || '')}\n${s.project ? shortHome(s.project) : ''}` : '')
+    + (ws ? `\n${ws.name || ''}\n${ws.branch || ''}` : '');
   const hay = `${s.title}\n${s.firstPrompt}\n${s.lastPrompt}\n${s.lastReply}\n${s.cwd}${extra}`.toLowerCase();
   return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
 }
@@ -105,10 +118,16 @@ const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(ROOT,
 const routes = [];
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn });
 
+const defaultPermFor = (tool, s = store.getSettings()) => {
+  const tp = s.toolPerms?.[tool];
+  return tp && isValidPerm(tool, tp) ? tp : (s.defaultPerm || 'auto');
+};
+
 route('GET', '/api/state', async () => ({
   attention: await attentionSummary(), // { count, sig } — same items as Home's "Needs you" list
   settings: store.getSettings(),
   catalogs: catalogs(),
+  permissions: permissionCatalogs({ t: tr }),
   vapidPublicKey,
   unread: store.unreadCount(),
   lastEventId: store.lastEventId(),
@@ -122,41 +141,15 @@ route('GET', '/api/state', async () => ({
   os: OS_NAME,
 }));
 
-// ---------- CLI environment (company setups: Bedrock, gateways, proxies…) ----------
-const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH/i;
-const ENV_HINT = /^(CLAUDE_|ANTHROPIC_|AWS_|CLOUD_ML|GOOGLE_|VERTEX|AZURE_|OPENAI_|CODEX_|GEMINI_|OPENCODE|CURSOR_|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT|REQUESTS_CA)/i;
-route('GET', '/api/env', async () => {
-  const extra = store.getKV('extra_env', {}) || {};
-  return {
-    shell: envInfo.shell, shellError: envInfo.error,
-    imported: envInfo.imported.filter((k) => ENV_HINT.test(k)).sort(),
-    extraText: Object.entries(extra).map(([k, v]) => `${k}=${SECRET_KEY.test(k) ? '__KEEP__' : v}`).join('\n'),
-    providers: await providersSummary(),
-  };
-});
-route('POST', '/api/env', async (req) => {
-  const b = await body(req);
-  const prev = store.getKV('extra_env', {}) || {};
-  const next = {};
-  for (const raw of String(b.text || '').split(/\r?\n/)) {
-    const line = raw.trim().replace(/^export\s+/, '');
-    if (!line || line.startsWith('#')) continue;
-    const i = line.indexOf('=');
-    if (i <= 0) return [400, { error: tr('이 줄을 읽을 수 없어요: {line}', { line: clip(line, 60) }) }];
-    const k = line.slice(0, i).trim();
-    let v = line.slice(i + 1).trim().replace(/^(["'])(.*)\1$/, '$2');
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) return [400, { error: tr('변수 이름이 올바르지 않아요: {k}', { k }) }];
-    if (v === '__KEEP__') v = prev[k] ?? '';
-    next[k] = v;
-  }
-  for (const k of Object.keys(prev)) if (!(k in next)) delete process.env[k];
-  for (const [k, v] of Object.entries(next)) process.env[k] = v;
-  store.setKV('extra_env', next);
-  resetProviderCache();
-  return { ok: true, keys: Object.keys(next), providers: await providersSummary() };
+// "Open in VS Code" (#179): the vscode:// link for a folder plus whether VS Code looks installed (setup guide if not).
+// Only meaningful on this PC: the link opens the VS Code of whichever device clicks it.
+route('GET', '/api/vscode', async (req, url) => {
+  const abs = expandHome(url.searchParams.get('path') || '');
+  if (!fs.existsSync(abs)) return [404, { error: tr('폴더가 없어요: {p}', { p: shortHome(abs) }) }];
+  return { url: vscodeUrl(abs), os: VSCODE_OS, ...(await vscodeStatus({ fresh: url.searchParams.get('fresh') === '1' })) };
 });
 
-// ---------- connect without a subscription (API keys, Bedrock, Vertex, gateways, own servers) ----------
+// ---------- connect without a subscription (API keys, own servers) ----------
 route('POST', '/api/setup/connect', async (req) => {
   const b = await body(req);
   try { return { ok: true, ...(await connect(String(b.tool), String(b.kind), b.fields || {})), providers: await providersSummary() }; }
@@ -204,7 +197,7 @@ route('GET', '/api/home', async () => {
   const bg = sessions.filter((s) => !s.live && unattended(s));
   const dayStart = new Date().setHours(0, 0, 0, 0);
   const pinned = sessions.filter((s) => s.pinned).slice(0, 10);
-  const visibleProjects = projects.filter((p) => !p.archived);
+  const visibleProjects = projects.filter((p) => !p.archived && !p.missing);
   const activeProjects = [...visibleProjects].sort((a, b) => b.lastActivity - a.lastActivity).slice(0, 6);
   const week = sessions.filter((s) => !unattended(s) && Date.now() - s.updated < 7 * DAY);
   return {
@@ -257,24 +250,32 @@ route('GET', '/api/sessions', async (req, url) => {
     list = list.filter((s) => matches(s, q, projectNames));
   }
   // sort=recent: plain newest-first (pickers); default keeps pinned and live sessions on top (session list)
-  if (sp.get('sort') === 'recent') list.sort((a, b) => b.updated - a.updated);
-  else list.sort((a, b) => (b.pinned - a.pinned) || (b.live - a.live) || (b.updated - a.updated));
+  if (sp.get('sort') === 'recent') list.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  else list.sort((a, b) => (b.pinned - a.pinned) || (b.live - a.live) || ((b.updated || 0) - (a.updated || 0)));
   const offset = Number(sp.get('offset') || 0), limit = Math.min(200, Number(sp.get('limit') || 60));
   return { total: list.length, items: list.slice(offset, offset + limit).map(sessionView) };
 });
 
 route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
-  const s = await findSession(tool, decodeURIComponent(id));
+  const sid = decodeURIComponent(id);
+  const metaOnly = url.searchParams.get('meta') === '1';
+  const s = await findSession(tool, sid);
   if (!s) {
     // A brand-new Baton run can ask before its session file is indexed: open it from the run so the question shows.
-    const run = activeRunFor(`${tool}:${decodeURIComponent(id)}`);
-    const row = run && runOnlySession(run);
-    if (!row) return [404, { error: tr('세션을 찾을 수 없어요') }];
-    return { session: sessionView(row), ...pageMessages([], null, 80), messages: [], run: publicRun(run), outcome: null, pendingAsk: null, askMcpStrict: false, links: { from: [], to: [] } };
+    const run = activeRunFor(`${tool}:${sid}`);
+    if (!run) return [404, { error: tr('세션을 찾을 수 없어요') }];
+    if (metaOnly) return { session: { terminal: null, background: false, running: run.id } };
+    const row = runOnlySession(run);
+    return { session: { ...sessionView(row), inGit: hasGitDir(row.cwd) }, ...pageMessages([], null, 80), messages: [], run: publicRun(run), outcome: null, pendingAsk: null, askMcpStrict: false, links: { from: [], to: [] } };
   }
+  if (metaOnly) return { session: await getSessionLiveState(s) };
   const before = url.searchParams.has('before') ? Number(url.searchParams.get('before')) : null;
+  const from = Number(url.searchParams.get('from') || NaN);
   const msgs = await readMessages(s);
-  const page = pageMessages(msgs, before, Number(url.searchParams.get('limit') || 80));
+  const limit = Number(url.searchParams.get('limit') || 80);
+  // A chat refresh can keep history the user has already paged into view.
+  const pageSize = before === null && Number.isSafeInteger(from) && from >= 0 ? Math.max(limit, msgs.length - from) : limit;
+  const page = pageMessages(msgs, before, pageSize);
   const list = await decoratedSessions({ includeHidden: true });
   const view = list.find((x) => x.key === s.key) || s;
   if (url.searchParams.get('seen') !== '0') store.patchSessionMeta(s.key, { last_seen: Math.max(Date.now(), s.updated) });
@@ -298,7 +299,7 @@ route('GET', '/api/sessions/:tool/:id', async (req, url, { tool, id }) => {
   // Runs where Baton verified structured ask tooling (Claude AskUserQuestion or loaded MCP ask_user) use strict plain-text fallback
   // unless the session was later continued outside Baton (e.g. PC terminal).
   const askMcpStrict = Boolean(metaRow?.ask_mcp_at && !continuedOutside(s, metaRow.ask_mcp_at));
-  return { session: sessionView(view), ...page, messages: page.messages.map((message) => {
+  return { session: { ...sessionView(view), inGit: hasGitDir(view.cwd) }, ...page, messages: page.messages.map((message) => {
     const { imageRefs, ...m } = slimMessage(message);
     return { ...m, ...(imageRefs?.length ? { imageUrls: imageRefs.map((ref) => `/api/sessions/claude/${encodeURIComponent(s.id)}/images/${ref}`) } : {}) };
   }), run: run ? publicRun(run) : null, outcome, pendingAsk, askMcpStrict, links };
@@ -340,20 +341,26 @@ route('POST', '/api/sessions/:tool/:id/memory', async (req, url, { tool, id }) =
 // Images from the composer: claude/codex take them as files/blocks from Baton's data dir;
 // agy can only read files inside its workspace, so those go to <cwd>/.baton-uploads (git-ignored).
 const IMG_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
-async function saveImages(tool, cwd, list) {
+function decodeImages(list) {
   if (!Array.isArray(list) || !list.length) return [];
   if (list.length > 8) throw new Error(tr('이미지는 한 번에 8장까지 보낼 수 있어요'));
-  const dir = tool === 'agy' ? path.join(cwd, '.baton-uploads') : path.join(ROOT, 'data', 'uploads', new Date().toISOString().slice(0, 10));
-  await fsp.mkdir(dir, { recursive: true });
-  if (tool === 'agy') await fsp.writeFile(path.join(dir, '.gitignore'), '*\n').catch(() => {});
-  const out = [];
-  for (const im of list) {
+  return list.map((im) => {
     const ext = IMG_EXT[im?.mime];
     if (!ext || typeof im.data !== 'string') throw new Error(tr('지원하지 않는 이미지 형식이에요'));
     const buf = Buffer.from(im.data, 'base64');
     if (buf.length > 12e6) throw new Error(tr('이미지가 너무 커요'));
-    const file = path.join(dir, `img-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}.${ext}`);
-    await fsp.writeFile(file, buf);
+    return { ext, mime: im.mime, buf };
+  });
+}
+async function saveImages(tool, cwd, decoded) {
+  if (!decoded.length) return [];
+  const dir = tool === 'agy' ? path.join(cwd, '.baton-uploads') : path.join(ROOT, 'data', 'uploads', new Date().toISOString().slice(0, 10));
+  await fsp.mkdir(dir, { recursive: true });
+  if (tool === 'agy') await fsp.writeFile(path.join(dir, '.gitignore'), '*\n').catch(() => {});
+  const out = [];
+  for (const im of decoded) {
+    const file = path.join(dir, `img-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}.${im.ext}`);
+    await fsp.writeFile(file, im.buf);
     out.push({ path: file, mime: im.mime });
   }
   return out;
@@ -361,23 +368,72 @@ async function saveImages(tool, cwd, list) {
 
 route('POST', '/api/run', async (req) => {
   const b = await body(req);
-  let cwd = null, title = null;
+  let cwd = null, title = null, created = null, decodedImages = [], runPerm;
+  if (!TOOL_IDS.includes(b.tool)) return [400, { error: 'unknown tool' }];
+  try { runPerm = normalizePerm(b.tool, b.perm || defaultPermFor(b.tool)); } catch (e) { return [400, { error: e.message }]; }
+  try { decodedImages = decodeImages(b.images); } catch (e) { return [400, { error: e.message }]; }
   if (b.sessionId) {
     const s = await findSession(b.tool, b.sessionId);
     if (!s) return [404, { error: tr('세션을 찾을 수 없어요') }];
-    cwd = s.cwd && fs.existsSync(s.cwd) ? s.cwd : (s.project || HOME);
-    title = s.title;
+    // A session in a removed work area must not continue in the original project folder.
+    try { cwd = sessionFolder(s, HOME); } catch (e) { return [409, { error: e.message, code: e.code }]; }
+    if (!cwd || !fs.existsSync(cwd)) return [400, { error: tr('폴더가 없어요: {p}', { p: shortHome(cwd || s.cwd || s.project || '') }), code: 'NO_DIR' }];
+    title = store.sessionTitle(s.key, s.title);
   } else {
     cwd = resolveCwd(b.cwd || defaultCwd());
+    try { assertWorkspaceUsable(cwd); } catch (e) { return [409, { error: e.message, code: e.code }]; } // never re-create a removed work area as a plain folder
     if (!fs.existsSync(cwd)) {
       if (!b.mkdir) return [400, { error: tr('폴더가 없어요: {p}', { p: shortHome(cwd) }), code: 'NO_DIR' }];
       await fsp.mkdir(cwd, { recursive: true });
     }
+    if (b.workspace && typeof b.workspace === 'object') {
+      // Validate tool/prompt before creating a git worktree so invalid requests never leave empty work areas behind.
+      if (!TOOL_IDS.includes(b.tool)) return [400, { error: 'unknown tool' }];
+      if (!String(b.prompt || '').trim()) return [400, { error: 'empty prompt' }];
+      if (!binFor(b.tool)) return [400, { error: tr('{name}가 설치되어 있지 않아요. 설정 → 시작하기에서 설치할 수 있어요', { name: b.tool }) }];
+      // Work area (#137): verify an existing worktree, open an existing branch, or create a fresh worktree.
+      // If that fails, stop — never silently fall back to the original folder.
+      try {
+        if (b.workspace.mode === 'existing') {
+          let targetPath = '';
+          try { targetPath = resolveCwd(String(b.workspace.path || '')); } catch (e) { return [400, { error: e.message }]; }
+          created = await verifyExistingWorkspace({
+            cwd,
+            path: targetPath,
+            branch: String(b.workspace.branch || ''),
+            detached: Boolean(b.workspace.detached),
+          });
+        } else if (b.workspace.mode === 'branch') {
+          created = await openBranchWorkspace({
+            cwd,
+            branch: String(b.workspace.branch || ''),
+            ref: b.workspace.ref ? String(b.workspace.ref) : '',
+            copySettings: b.workspace.copySettings !== false,
+          });
+        } else {
+          created = await createWorkspace({
+            cwd, name: String(b.workspace.name || ''), prompt: String(b.prompt || ''),
+            base: b.workspace.base === 'current' ? 'current' : 'default',
+            prefix: b.workspace.prefix !== undefined ? String(b.workspace.prefix) : undefined,
+            copySettings: b.workspace.copySettings !== false,
+          });
+        }
+      } catch (e) {
+        const status = (e.code === 'WORKSPACE_CHANGED' || e.code === 'BRANCH_CONFLICT' || e.code === 'BRANCH_IN_USE' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+        return [status, { error: e.message, code: e.code || 'WORKSPACE_FAILED' }];
+      }
+      cwd = created.cwd;
+    }
     title = clip(b.prompt, 60);
   }
-  let images = [];
-  try { images = await saveImages(b.tool, cwd, b.images); } catch (e) { return [400, { error: e.message }]; }
+  let releaseWorkspace = () => {};
+  try { releaseWorkspace = holdWorkspace(cwd, { tool: b.tool, title }); } catch (e) { return [409, { error: e.message, code: e.code }]; }
   try {
+    let images = [];
+    if (decodedImages.length) {
+      assertWorkspaceUsable(cwd);
+      try { images = await saveImages(b.tool, cwd, decodedImages); } catch (e) { return [400, { error: e.message }]; }
+    }
     const prompt0 = String(b.prompt || '');
     const sessionKey = b.sessionId ? `${b.tool}:${b.sessionId}` : null;
     if (sessionKey && b.askRequestId) {
@@ -387,22 +443,154 @@ route('POST', '/api/run', async (req) => {
       }
     }
     const prompt1 = sessionKey ? consumeMoveNote(sessionKey, prompt0) : prompt0;
+    const splitMeta = sessionKey ? store.getKV(`split_ws_note:${sessionKey}`, null) : null;
     const mem = await memory.withMemory({ tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt1 });
+    assertWorkspaceUsable(cwd);
+    // First turn of a new or newly-split session in a work area: which folder/branch it owns and how to push (hidden from the chat).
+    const readOnly = permTier(b.tool, runPerm) === 'plan';
+    const joiningExisting = !b.sessionId && !splitMeta && (!created || Boolean(created.reused));
+    const wsNote = (!b.sessionId || splitMeta)
+      ? workspaceNote(cwd, { ...(created || splitMeta || {}), existing: joiningExisting, readOnly })
+      : '';
     const run = startRun({
-      tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0, wirePrompt: mem.wirePrompt,
-      model: b.model || null, effort: b.effort || null, perm: b.perm || store.getSettings().defaultPerm,
+      tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
+      model: b.model || null, effort: b.effort || null, perm: runPerm,
       title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
     });
-    // Consume pending_ask only after the new run is accepted and spawned (4xx failures preserve it).
-    if (sessionKey) store.clearPendingAsk(sessionKey);
+    // Consume pending_ask and split note only after the new run is accepted and spawned (4xx failures preserve them).
+    if (sessionKey) {
+      store.clearPendingAsk(sessionKey);
+      if (splitMeta) store.setKV(`split_ws_note:${sessionKey}`, null);
+    }
     if (run.sessionId) mem.markSeen(run.sessionId);
     else {
       const listener = (ev) => { if (ev.t === 'session') { mem.markSeen(ev.id); run.listeners.delete(listener); } };
       run.listeners.add(listener);
     }
-    return { run: publicRun(run) };
+    const workspace = created
+      ? {
+          name: created.name,
+          branch: created.branch,
+          current: created.current,
+          moved: Boolean(created.moved),
+          path: created.path,
+          repo: created.repo,
+          project: shortHome(created.repo),
+          base: created.base,
+          copied: created.copied,
+          warnings: created.warnings,
+          reused: Boolean(created.reused),
+          isMain: Boolean(created.isMain),
+          externalBranch: Boolean(created.externalBranch),
+        }
+      : undefined;
+    return { run: publicRun(run), workspace };
   } catch (e) {
-    return [e.code === 'BUSY' ? 409 : 400, { error: e.message, runId: e.runId }];
+    const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+    return [status, { error: e.message, ...(e.code ? { code: e.code } : {}), ...(e.runId ? { runId: e.runId } : {}) }];
+  } finally {
+    releaseWorkspace();
+  }
+});
+
+// New-chat screen: can this folder get a separate work area, and is another AI working in it right now? (#137)
+route('GET', '/api/workspaces/inspect', async (req, url) => {
+  let cwd;
+  try { cwd = resolveCwd(url.searchParams.get('cwd') || defaultCwd()); } catch { return { git: false }; }
+  const w = workspaceFor(cwd);
+  if (w && isGone(w)) return { git: false, gone: true, branch: w.branch, project: shortHome(w.repo) };
+  if (!fs.existsSync(cwd)) return { git: false };
+  const live = (await decoratedSessions()).filter((s) => s.live);
+  const includeDirty = url.searchParams.get('includeDirty') === '1';
+  try { return await inspectFolder(cwd, { liveSessions: live, includeDirty }); } catch { return { git: false }; }
+});
+
+// New-chat screen: active worktrees + unchecked-out local/remote branches of this project.
+route('GET', '/api/workspaces/targets', async (req, url) => {
+  let cwd;
+  try { cwd = resolveCwd(url.searchParams.get('cwd') || defaultCwd()); } catch { return { git: false, worktrees: [], branches: [] }; }
+  const w = workspaceFor(cwd);
+  if (w && isGone(w)) cwd = w.repo;
+  if (!fs.existsSync(cwd)) return { git: false, worktrees: [], branches: [] };
+  const live = (await decoratedSessions()).filter((s) => s.live);
+  const fetch = url.searchParams.get('fetch') === '1';
+  try { return await listWorkspaceTargets(cwd, { liveSessions: live, fetch }); }
+  catch { return { git: false, worktrees: [], branches: [] }; }
+});
+
+// Phase 2 (#137): check merge/dirty/.env/running status before removing a Baton work area.
+route('GET', '/api/workspaces/removal-check', async (req, url) => {
+  const raw = url.searchParams.get('path');
+  if (!raw) return [400, { error: tr('작업 공간 경로가 필요해요') }];
+  let cwd;
+  try { cwd = resolveCwd(raw); } catch (e) { return [400, { error: e.message }]; }
+  const activeRuns = listRuns().filter((r) => r.status === 'running');
+  const [live, servers] = await Promise.all([
+    decoratedSessions({ includeHidden: true }).then((xs) => xs.filter((s) => s.live || s.running)),
+    listServers().catch(() => []),
+  ]);
+  try { return await inspectWorkspaceForRemoval(cwd, { liveSessions: live, activeRuns, runningServers: servers }); }
+  catch (e) { return [e.code === 'NOT_FOUND' ? 404 : 400, { error: e.message, code: e.code || null }]; }
+});
+
+// Phase 2 (#137): remove a Baton work area (and optionally its local branch), keeping its DB row so old chats stay read-only.
+route('POST', '/api/workspaces/remove', async (req) => {
+  const b = await body(req);
+  if (!b?.path) return [400, { error: tr('작업 공간 경로가 필요해요') }];
+  let cwd;
+  try { cwd = resolveCwd(String(b.path)); } catch (e) { return [400, { error: e.message }]; }
+  const getActiveRuns = () => listRuns().filter((r) => r.status === 'running');
+  const [live, servers] = await Promise.all([
+    decoratedSessions({ includeHidden: true }).then((xs) => xs.filter((s) => s.live || s.running)),
+    listServers().catch(() => []),
+  ]);
+  const stopServersFn = async (list) => {
+    const failed = [];
+    for (const s of list) {
+      try {
+        if (s.id) await stopServer(s.id);
+        else if (s.pid) {
+          const r = await stopPort(s.pid);
+          if (r && r.ok === false) failed.push(s);
+        }
+      } catch {
+        failed.push(s);
+      }
+    }
+    invalidatePorts();
+    const after = await listServers().catch(() => []);
+    for (const s of list) {
+      if (failed.includes(s)) continue;
+      const stillUp = after.some((x) => x.running && x.port === s.port && x.rawCwd && isInside(realDir(x.rawCwd), realDir(cwd)));
+      if (stillUp) failed.push(s);
+    }
+    return { failed };
+  };
+  try {
+    const wRepo = workspaceFor(cwd)?.repo || null;
+    const r = await removeWorkspace(cwd, {
+      force: Boolean(b.force),
+      deleteBranch: b.deleteBranch !== false,
+      forceDeleteBranch: Boolean(b.forceDeleteBranch),
+      confirmToken: b.confirmToken ? String(b.confirmToken) : null,
+      liveSessions: live,
+      activeRuns: getActiveRuns(),
+      getActiveRuns,
+      runningServers: servers,
+      stopServersFn,
+    });
+    // Saved dev servers of the removed folder would stay listed (and be restarted on boot) in a folder that is gone.
+    for (const s of servers) {
+      if (!s.saved || !s.id || !s.rawCwd || !isInside(realDir(s.rawCwd), r.rawPath)) continue;
+      await removeServer(s.id).catch(() => {});
+    }
+    const repoSync = (!b.skipSyncCheck && wRepo) ? await inspectRepoSync(wRepo, { fetch: true }).catch(() => null) : null;
+    await forceRefresh();
+    return { ...r, repoSync };
+  } catch (e) {
+    const status = e.code === 'NOT_FOUND' ? 404
+      : (e.code === 'RUNNING' || e.code === 'NEEDS_CONFIRM' || e.code === 'STATE_CHANGED' || e.code === 'SERVER_STOP_FAILED' ? 409 : 400);
+    return [status, { error: e.message, code: e.code || null, ...(e.check ? { check: e.check } : {}) }];
   }
 });
 
@@ -416,6 +604,16 @@ route('GET', '/api/projects', async () => {
   return { items: projects };
 });
 
+/** Resolve a project's Git root: the original folder by default, or one of its live Baton work areas (#137 phase 2). */
+function resolveProjectGitTarget(projectId, areaParam) {
+  if (!areaParam) return { root: projectId, workspace: null };
+  let target;
+  try { target = resolveCwd(areaParam); } catch { return null; }
+  const w = workspacesOf(projectId).find((x) => !isGone(x) && sameDir(x.path, target));
+  if (!w) return null;
+  return { root: w.path, workspace: workspaceView(w.path) };
+}
+
 route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const id = decodeURIComponent(pid);
   const projects = await projectsList();
@@ -424,15 +622,123 @@ route('GET', '/api/projects/:pid', async (req, url, { pid }) => {
   const fresh = url.searchParams.get('fresh') === '1';
   const all = await decoratedSessions();
   const sessions = all.filter((s) => s.project === id).map(sessionView);
-  const [git, services, servers] = await Promise.all([gitInfo(id, { fresh }), projectServices(id).catch(() => []), listServers({ project: id }).catch(() => [])]);
-  return { project: p, sessions, git, services, servers };
+  const activeAreas = workspacesOf(id).filter((w) => !isGone(w)).slice().reverse(); // newest first, never hide recent areas
+  const loadAreas = async () => {
+    const [mergedMap] = await Promise.all([mergedStatesOf(id, activeAreas, { fresh }).catch(() => new Map())]);
+    const out = [];
+    for (let i = 0; i < activeAreas.length; i += 6) {
+      // the chips only show the changed-file count and merge badge: one `git status` per work area, not a full gitInfo
+      const batch = await Promise.all(activeAreas.slice(i, i + 6).map(async (w) => {
+        const view = workspaceView(w.path);
+        const dirty = await gitDirtyCount(w.path, { fresh });
+        const m = mergedMap.get(w.path);
+        return {
+          ...view,
+          dirty,
+          merged: Boolean(m?.merged && dirty === 0),
+          prNumber: m?.pr?.number || null,
+          prUrl: m?.pr?.url || null,
+        };
+      }));
+      out.push(...batch);
+    }
+    return out;
+  };
+  const [git, services, servers, workAreas, repoSync] = await Promise.all([
+    p.missing ? null : gitInfo(id, { fresh }),
+    p.missing ? [] : projectServices(id).catch(() => []),
+    listServers({ project: id }).catch(() => []),
+    p.missing ? [] : loadAreas(),
+    p.missing ? null : inspectRepoSync(id, { fetch: fresh }).catch(() => null),
+  ]);
+  return { project: p, sessions, git, services, servers, workspaces: activeAreas.length, workAreas, repoSync };
+});
+
+// Phase 3 (#137): check or safely fast-forward the original project checkout to origin/<default> after merging work areas.
+route('GET', '/api/projects/:pid/git/sync', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const repoSync = await inspectRepoSync(id, { fetch: url.searchParams.get('fetch') === '1' }).catch(() => null);
+  return { repoSync };
+});
+route('POST', '/api/projects/:pid/git/sync', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const activeRuns = listRuns().filter((r) => r.status === 'running');
+  const live = (await decoratedSessions({ includeHidden: true })).filter((s) => s.live || s.running);
+  try {
+    const r = await syncRepoFastForward(id, { liveSessions: live, activeRuns });
+    await gitInfo(id, { fresh: true }).catch(() => null);
+    await forceRefresh();
+    return r;
+  } catch (e) {
+    const status = (e.code === 'RUNNING' || e.code === 'DIRTY' || e.code === 'DIVERGED') ? 409 : 400;
+    return [status, { error: e.message, code: e.code || null }];
+  }
+});
+
+// The original folder's branch switcher: everything that could be mid-work there (an AI session or routine
+// running in it, the user's own CLI open on this PC) blocks the switch.
+async function originalFolderActivity() {
+  const activeRuns = [
+    ...listRuns().filter((r) => r.status === 'running'),
+    ...listRoutineRuns({ status: 'running', limit: 100 }).map((r) => ({
+      status: 'running',
+      cwd: r.cwd,
+      id: `routine:${r.id}`,
+      sessionKey: r.lastStep?.status === 'running' ? r.lastStep.sessionKey : null,
+    })),
+  ];
+  const liveSessions = (await decoratedSessions({ includeHidden: true })).filter((s) => s.live || s.running);
+  return { liveSessions, activeRuns };
+}
+route('GET', '/api/projects/:pid/git/branches', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  const p = projects.find((x) => x.id === id);
+  if (!p || p.missing) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const query = url.searchParams.get('q') || '';
+  const fetch = url.searchParams.get('fetch') === '1';
+  try { return await listSwitchBranches(id, { ...(await originalFolderActivity()), query, fetch }); }
+  catch (e) { return [400, { error: e.message, code: e.code || null }]; }
+});
+route('POST', '/api/projects/:pid/git/switch', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  const p = projects.find((x) => x.id === id);
+  if (!p || p.missing) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const b = await body(req);
+  try {
+    const preview = typeof b.preview === 'string';
+    const r = await switchRepoBranch(id, preview ? b.preview : b.branch, { getActivity: originalFolderActivity, preview });
+    await gitInfo(id, { fresh: true }).catch(() => null);
+    await forceRefresh();
+    return r;
+  } catch (e) {
+    const conflict = ['RUNNING', 'DIRTY', 'GIT_BUSY', 'DETACHED_COMMITS', 'IN_USE'].includes(e.code);
+    return [conflict ? 409 : 400, { error: e.message, code: e.code || null }];
+  }
+});
+
+route('GET', '/api/projects/:pid/git', async (req, url, { pid }) => {
+  const id = decodeURIComponent(pid);
+  const projects = await projectsList();
+  if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
+  const target = resolveProjectGitTarget(id, url.searchParams.get('area') || '');
+  if (!target) return [404, { error: tr('작업 공간을 찾을 수 없어요') }];
+  const fresh = url.searchParams.get('fresh') === '1';
+  return { git: await gitInfo(target.root, { fresh }), workspace: target.workspace };
 });
 
 route('GET', '/api/projects/:pid/git/diff', async (req, url, { pid }) => {
   const id = decodeURIComponent(pid);
   const projects = await projectsList();
   if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
-  try { return await gitWorkingDiff(id, url.searchParams.get('file') || null); }
+  const target = resolveProjectGitTarget(id, url.searchParams.get('area') || '');
+  if (!target) return [404, { error: tr('작업 공간을 찾을 수 없어요') }];
+  try { return await gitWorkingDiff(target.root, url.searchParams.get('file') || null); }
   catch (e) { return [400, { error: e.message }]; }
 });
 
@@ -440,7 +746,9 @@ route('GET', '/api/projects/:pid/git/commit/:hash', async (req, url, { pid, hash
   const id = decodeURIComponent(pid);
   const projects = await projectsList();
   if (!projects.some((x) => x.id === id)) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
-  try { return await gitCommitDiff(id, hash, url.searchParams.get('file') || null); }
+  const target = resolveProjectGitTarget(id, url.searchParams.get('area') || '');
+  if (!target) return [404, { error: tr('작업 공간을 찾을 수 없어요') }];
+  try { return await gitCommitDiff(target.root, hash, url.searchParams.get('file') || null); }
   catch (e) { return [400, { error: e.message }]; }
 });
 
@@ -533,7 +841,7 @@ route('GET', '/api/mention', async (req, url) => {
     if (sid) { // same folder rule as /api/run
       const s = await findSession(tool, sid);
       if (!s) return [404, { error: tr('세션을 찾을 수 없어요') }];
-      cwd = s.cwd && fs.existsSync(s.cwd) ? s.cwd : (s.project || HOME);
+      cwd = sessionFolder(s, HOME); // throws for a removed work area -> nothing to pick
     } else cwd = resolveCwd(url.searchParams.get('cwd') || defaultCwd());
     const home = await fsp.realpath(HOME);
     const real = await fsp.realpath(cwd);
@@ -556,30 +864,87 @@ route('GET', '/api/dirs', async (req, url) => {
   const projects = await projectsList();
   const seen = new Set();
   const out = [];
+  // Work areas (#137) are listed under their project by branch; their folders (and the <project>-worktrees folder
+  // holding them) are not scanned as unrelated folders.
+  const areas = allWorkspaces();
+  const containers = [...new Set(areas.map((w) => path.dirname(w.path)))];
+  let projCount = 0;
   for (const p of projects.sort((a, b) => b.lastActivity - a.lastActivity)) {
-    if (q && !p.id.toLowerCase().includes(q) && !p.name.toLowerCase().includes(q)) continue;
-    seen.add(p.id);
+    if (p.missing) continue;
+    const own = workspacesOf(p.id).filter((w) => !isGone(w));
+    const hit = (w) => !q || w.path.toLowerCase().includes(q) || w.branch.toLowerCase().includes(q) || String(w.name || '').toLowerCase().includes(q);
+    if (q && !p.id.toLowerCase().includes(q) && !p.name.toLowerCase().includes(q) && !own.some(hit)) continue;
+    seen.add(realDir(p.id));
     out.push({ path: shortHome(p.id), name: p.name, known: true, lastActivity: p.lastActivity });
-    if (out.length >= 30) break;
+    for (const w of own.filter(hit).slice(0, 8)) {
+      seen.add(realDir(w.path));
+      out.push({ path: shortHome(w.path), name: `${p.name} · ${w.branch}`, known: true, workspace: { branch: w.branch, name: w.name || w.branch } });
+    }
+    if (++projCount >= 30 || out.length >= 50) break;
   }
-  for (const rootRaw of new Set([defaultCwd(), ...store.getSettings().workspaceRoots])) {
-    let root;
-    try { root = resolveCwd(rootRaw); } catch { continue; }
-    const walk = async (dir, depth) => {
-      if (depth > 2 || out.length >= 60) return;
-      let ents = [];
-      try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
-      for (const e of ents) {
-        if (out.length >= 60) break;
-        if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
-        const full = path.join(dir, e.name);
-        if (!seen.has(full) && (!q || full.toLowerCase().includes(q))) { seen.add(full); out.push({ path: shortHome(full), name: e.name, known: false }); }
-        await walk(full, depth + 1);
+  const MAX_OUT = 60;
+  const MAX_READS = 300;
+  const HOME_SKIP = new Set(['applications', 'library', 'pictures', 'movies', 'music', 'public', 'appdata', 'snap', 'templates', 'videos']);
+  const homeReal = await fsp.realpath(HOME).catch(() => path.resolve(HOME));
+  const insideHome = (p) => { const rel = path.relative(homeReal, p); return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel); };
+  const normReal = (p) => (IS_WIN ? p.toLowerCase() : p);
+  const containerReals = new Set(containers.map((c) => normReal(realDir(c))));
+  const areaReals = areas.map((w) => realDir(w.path));
+  const roots = [];
+  const visited = new Set();
+  for (const rootRaw of new Set([defaultCwd(), ...(store.getSettings().workspaceRoots || [])])) {
+    let root, rootReal;
+    try {
+      root = resolveCwd(rootRaw);
+      rootReal = await fsp.realpath(root);
+      if (!insideHome(rootReal) || !(await fsp.stat(rootReal)).isDirectory()) continue;
+    } catch { continue; }
+    if (visited.has(rootReal)) continue;
+    visited.add(rootReal);
+    const isHome = sameDir(rootReal, homeReal);
+    roots.push({ dir: root, depth: 0, maxDepth: isHome ? 1 : 2, isHome });
+  }
+  // Scan dedicated workspace roots before ~ so direct project folders appear first.
+  roots.sort((a, b) => Number(a.isHome) - Number(b.isHome));
+  const queue = [...roots];
+  let reads = 0;
+  for (let head = 0; head < queue.length && out.length < MAX_OUT && reads < MAX_READS; head++) {
+    const { dir, depth, maxDepth, isHome } = queue[head];
+    reads++;
+    let ents = [];
+    try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+    ents.sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of ents) {
+      if (out.length >= MAX_OUT) break;
+      if ((!e.isDirectory() && !e.isSymbolicLink()) || e.name.startsWith('.') || e.name === 'node_modules') continue;
+      // Avoid following Windows legacy home junctions (Application Data, Documents/My Music, etc.) during ~ scan.
+      if (isHome && ((IS_WIN && e.isSymbolicLink()) || (depth === 0 && HOME_SKIP.has(e.name.toLowerCase())))) continue;
+      const full = path.join(dir, e.name);
+      let realFull;
+      if (e.isSymbolicLink()) {
+        try {
+          realFull = await fsp.realpath(full);
+          if (!insideHome(realFull) || !(await fsp.stat(realFull)).isDirectory()) continue;
+        } catch { continue; }
+      } else {
+        realFull = realDir(full);
+        if (!insideHome(realFull)) continue;
       }
-    };
-    await walk(root, 0);
+      if (containerReals.has(normReal(realFull)) || areaReals.some((a) => isInside(realFull, a))) continue;
+      // Skip orphaned `<repo>-worktrees` containers even when their DB rows are gone.
+      if (e.name.endsWith('-worktrees') && e.name.length > '-worktrees'.length && fs.existsSync(path.join(dir, e.name.slice(0, -'-worktrees'.length)))) continue;
+      const short = shortHome(full);
+      if (!seen.has(realFull) && (!q || short.toLowerCase().includes(q))) {
+        seen.add(realFull);
+        out.push({ path: short, name: e.name, known: false });
+      }
+      if (depth < maxDepth && !visited.has(realFull)) {
+        visited.add(realFull);
+        queue.push({ dir: full, depth: depth + 1, maxDepth, isHome });
+      }
+    }
   }
-  return { items: out.slice(0, 60) };
+  return { items: out.slice(0, MAX_OUT) };
 });
 
 route('GET', '/api/events', async () => ({ items: store.listEvents(60), unread: store.unreadCount() }));
@@ -606,28 +971,195 @@ route('POST', '/api/sessions/:tool/:id/move', async (req, url, { tool, id }) => 
   catch (e) { return [400, { error: e.message }]; }
 });
 
+// Phase 3 (#137): split an existing session in the original folder into its own Baton work area (+ optional change transfer).
+route('POST', '/api/sessions/:tool/:id/split-workspace', async (req, url, { tool, id }) => {
+  const b = await body(req);
+  const sid = decodeURIComponent(id);
+  const s = await findSession(tool, sid);
+  if (!s) return [404, { error: tr('세션을 찾을 수 없어요') }];
+  const all = await decoratedSessions({ includeHidden: true });
+  const live = all.filter((x) => x.live || x.running);
+  const self = live.find((x) => x.key === `${tool}:${sid}`);
+  const activeRuns = listRuns().filter((r) => r.status === 'running');
+  if (self || activeRuns.some((r) => r.tool === tool && r.sessionId === sid)) {
+    return [409, { error: tr('AI 응답이 끝난 뒤 작업 공간으로 분리할 수 있어요'), code: 'RUNNING' }];
+  }
+  if (workspaceFor(s.cwd)) {
+    return [400, { error: tr('이미 독립 작업 공간에서 작업 중인 대화예요'), code: 'ALREADY_WORKSPACE' }];
+  }
+  try {
+    let move = null;
+    const res = await prepareSplitWorkspace({
+      cwd: s.cwd,
+      name: String(b?.name || ''),
+      prefix: b?.prefix !== undefined ? String(b.prefix) : undefined,
+      base: b?.base === 'default' ? 'default' : 'current',
+      copySettings: b?.copySettings !== false,
+      moveChanges: b?.moveChanges !== false,
+      liveSessions: live,
+      activeRuns,
+      // Move the session BEFORE touching the original folder so any moveSession error rolls back the new work area cleanly.
+      beforeCleanup: async (ws) => {
+        move = await moveSession({ tool, id: sid, cwd: ws.cwd, live: false });
+      },
+    });
+    store.setKV(`split_ws_note:${tool}:${sid}`, {
+      copied: res.workspace.copied || [],
+      skipped: res.workspace.skipped || [],
+    });
+    return {
+      ok: true,
+      workspace: {
+        name: res.workspace.name,
+        branch: res.workspace.branch,
+        path: res.workspace.path,
+        repo: res.workspace.repo,
+        base: res.workspace.base,
+        copied: res.workspace.copied,
+        warnings: res.workspace.warnings,
+      },
+      movedChanges: res.movedChanges,
+      movedFilesCount: res.movedFilesCount,
+      keptInOriginalCount: res.keptInOriginalCount,
+      originalCleaned: res.originalCleaned,
+      move,
+    };
+  } catch (e) {
+    const status = (e.code === 'BUSY_ORIGINAL' || e.code === 'RUNNING' || e.code === 'GIT_IN_PROGRESS') ? 409 : 400;
+    return [status, { error: e.message, code: e.code || null }];
+  }
+});
+
 // ---------- scheduled messages (send when the limit resets) ----------
 route('GET', '/api/scheduled', async (req, url) => ({ items: listScheduled({ key: url.searchParams.get('key'), all: url.searchParams.get('all') === '1' }) }));
 route('GET', '/api/scheduled/reset/:tool', async (req, url, { tool }) => ({ reset: await nextReset(tool, { force: true }).catch(() => null) }));
 route('POST', '/api/scheduled', async (req) => {
   const b = await body(req);
-  try { return { item: await schedule({ tool: b.tool, sessionId: b.sessionId, prompt: b.prompt, model: b.model, effort: b.effort, perm: b.perm, when: b.when, at: b.at }) }; }
+  try { return { item: await schedule({ tool: b.tool, sessionId: b.sessionId, prompt: b.prompt, model: b.model, effort: b.effort, perm: b.perm || defaultPermFor(b.tool), when: b.when, at: b.at }) }; }
   catch (e) { return [400, { error: e.message }]; }
 });
 route('POST', '/api/scheduled/:id/cancel', async (req, url, { id }) => { cancelScheduled(id); return { ok: true }; });
 
+// ---------- user-customizable routines (#184) ----------
+route('GET', '/api/routines', async (req, url) => {
+  const projRaw = url.searchParams.get('project');
+  let project = null;
+  if (projRaw) { try { project = resolveCwd(projRaw); } catch { /* ignore */ } }
+  return { ...listRoutines({ project }), runs: listRoutineRuns({ limit: 20 }) };
+});
+route('GET', '/api/routines/context', async (req, url) => {
+  const rawCwd = url.searchParams.get('cwd');
+  const sessionKey = url.searchParams.get('sessionKey') || null;
+  let cwd;
+  try { cwd = resolveCwd(rawCwd || defaultCwd()); } catch (e) { return [400, { error: e.message }]; }
+  return inspectRoutineContext({ cwd, sessionKey });
+});
+route('GET', '/api/routines/:id', async (req, url, { id }) => {
+  const r = getRoutine(decodeURIComponent(id));
+  return r ? { routine: r } : [404, { error: tr('루틴을 찾을 수 없어요') }];
+});
+route('POST', '/api/routines', async (req) => {
+  const b = await body(req);
+  try { return { routine: createRoutine(b) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('PUT', '/api/routines/:id', async (req, url, { id }) => {
+  const b = await body(req);
+  try { return { routine: updateRoutine(decodeURIComponent(id), b) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('DELETE', '/api/routines/:id', async (req, url, { id }) => {
+  try { return deleteRoutine(decodeURIComponent(id)); }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('POST', '/api/routines/:id/clone', async (req, url, { id }) => {
+  const b = await body(req);
+  try { return { routine: cloneRoutine(decodeURIComponent(id), b) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('POST', '/api/routines/:id/run', async (req, url, { id }) => {
+  const b = await body(req);
+  let cwd;
+  try { cwd = resolveCwd(b.cwd || defaultCwd()); } catch (e) { return [400, { error: e.message }]; }
+  try {
+    const run = await startRoutineRun(decodeURIComponent(id), {
+      cwd,
+      originSessionKey: b.originSessionKey || null,
+      inputs: b.inputs && typeof b.inputs === 'object' ? b.inputs : {},
+      stepOverrides: Array.isArray(b.stepOverrides) ? b.stepOverrides : null,
+    });
+    return { run };
+  } catch (e) {
+    const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+    return [status, { error: e.message, ...(e.code ? { code: e.code } : {}) }];
+  }
+});
+route('GET', '/api/routine-runs', async (req, url) => ({
+  runs: listRoutineRuns({
+    routineId: url.searchParams.get('routineId') || null,
+    status: url.searchParams.get('status') || null,
+    limit: url.searchParams.get('limit') || 30,
+  }),
+}));
+route('GET', '/api/routine-runs/:id', async (req, url, { id }) => {
+  const run = getRoutineRun(decodeURIComponent(id), { lite: url.searchParams.get('lite') === '1' });
+  return run ? { run } : [404, { error: tr('루틴 실행 기록을 찾을 수 없어요') }];
+});
+route('GET', '/api/routine-runs/:id/steps/:stepId', async (req, url, { id, stepId }) => {
+  const step = getRoutineRunStep(decodeURIComponent(id), decodeURIComponent(stepId));
+  return step ? { step } : [404, { error: tr('루틴 실행 기록을 찾을 수 없어요') }];
+});
+const ROUTINE_CONTINUE_MODES = new Set([
+  'continue', 'retry', 'skip_as_done', 'approve', 'review_new_commit',
+  'verdict', 'artifact_posted', 'extra_round', 'finish_loop',
+]);
+route('POST', '/api/routine-runs/:id/continue', async (req, url, { id }) => {
+  const b = await body(req);
+  try {
+    const mode = ROUTINE_CONTINUE_MODES.has(b.mode) ? b.mode : 'continue';
+    const run = await continueRoutineRun(decodeURIComponent(id), {
+      mode,
+      forceContinue: Boolean(b.forceContinue),
+      outputMode: ['head_tail', 'summary', 'full'].includes(b.outputMode) ? b.outputMode : null,
+      outputText: typeof b.outputText === 'string' ? b.outputText : null,
+      expectedSha: typeof b.expectedSha === 'string' ? b.expectedSha : null,
+      verdict: typeof b.verdict === 'string' ? b.verdict : null,
+      stepIndex: Number.isInteger(b.stepIndex) ? b.stepIndex : null,
+      round: Number.isInteger(b.round) ? b.round : null,
+    });
+    return { run };
+  } catch (e) {
+    const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+    return [status, { error: e.message, ...(e.code ? { code: e.code } : {}) }];
+  }
+});
+route('POST', '/api/routine-runs/:id/pause', async (req, url, { id }) => {
+  try { return { run: pauseRoutineRun(decodeURIComponent(id)) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('POST', '/api/routine-runs/:id/stop', async (req, url, { id }) => {
+  try { return { run: stopRoutineRun(decodeURIComponent(id)) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+
 // ---------- handoff between CLIs ----------
 route('POST', '/api/handoff', async (req) => {
   const b = await body(req);
+  let handoffPerm;
+  if (!TOOL_IDS.includes(b.toTool)) return [400, { error: 'unknown tool' }];
+  try { handoffPerm = normalizePerm(b.toTool, b.perm || defaultPermFor(b.toTool)); } catch (e) { return [400, { error: e.message }]; }
   try {
     const r2 = await handoff({
       fromTool: b.fromTool, fromId: b.fromId, toTool: b.toTool, toSessionId: b.toSessionId || null,
-      prompt: String(b.prompt || ''), model: b.model || null, effort: b.effort || null, perm: b.perm || store.getSettings().defaultPerm,
+      prompt: String(b.prompt || ''), model: b.model || null, effort: b.effort || null, perm: handoffPerm,
       mode: b.mode === 'summary' ? 'summary' : 'extract',
     });
     const { run, note } = r2;
     return { run: publicRun(run), note, summarized: r2.summarized, summaryFailed: r2.summaryFailed };
-  } catch (e) { return [e.code === 'BUSY' ? 409 : 400, { error: e.message }]; }
+  } catch (e) {
+    const status = (e.code === 'BUSY' || e.code === 'WORKSPACE_GONE' || e.code === 'WORKSPACE_REMOVING') ? 409 : 400;
+    return [status, { error: e.message, ...(e.code ? { code: e.code } : {}) }];
+  }
 });
 route('GET', '/api/handoff/preview/:tool/:id', async (req, url, { tool, id }) => {
   const s = await findSession(tool, decodeURIComponent(id));
@@ -680,7 +1212,8 @@ route('GET', '/api/ports', async () => {
   invalidatePorts();
   const d = await listPortsCached();
   await observeServers(d.ports).catch(() => {});
-  return { ...d, ports: d.ports.map(({ argv, dir, ...p }) => p), servers: await listServers() };
+  // a port opened in a separate work area belongs to the original project's page (#137)
+  return { ...d, ports: d.ports.map(({ argv, dir, ...p }) => ({ ...p, project: groupOf(p.project), workspace: workspaceView(dir) })), servers: await listServers() };
 });
 route('GET', '/api/servers', async (req, url) => ({ items: await listServers({ project: url.searchParams.get('project') || undefined }) }));
 route('POST', '/api/servers', async (req) => {
@@ -848,7 +1381,7 @@ bus.on('run_ask', (run) => {
   if (run.listeners.size > 0 || !runNotifies(run)) return;
   const q = run.pendingAsk?.input?.questions?.[0]?.question || run.deferredAsk?.questions?.[0]?.question || '';
   const url = run.sessionId ? `/#/s/${run.tool}/${encodeURIComponent(run.sessionId)}` : '/#/';
-  notify({ kind: 'ask', title: fromLine(run.tool, run.model), body: `❓ ${clip(run.title || run.prompt, 40)}\n${clip(q, 140)}`, url, tag: `ask-${run.sessionId || run.id}` }).catch(() => {});
+  notify({ kind: 'ask', title: fromLine(run.tool, run.model), body: `❓ ${clip(runTitle(run) || run.prompt, 40)}\n${clip(q, 140)}`, url, tag: `ask-${run.sessionId || run.id}` }).catch(() => {});
 });
 
 // ---------- remember how a session's last run ended (limit / blocked / error / pending MCP ask) until the next run ----------
@@ -873,7 +1406,7 @@ bus.on('run_end', (run) => {
   const settings = store.getSettings();
   const watching = run.listeners.size > 0;
   const url = run.sessionId ? `/#/s/${run.tool}/${encodeURIComponent(run.sessionId)}` : '/#/';
-  const label = clip(run.title || run.prompt, 40);
+  const label = clip(runTitle(run) || run.prompt, 40);
   const ok = run.status === 'done';
   // title = who answered ("From Claude Code - Opus 5.5"); body = which session + the reply
   const title = fromLine(run.tool, run.model);
@@ -1021,6 +1554,7 @@ await (async () => {
   if (process.platform === 'win32') setTimeout(() => listPorts().catch(() => {}), 3000).unref(); // first PowerShell start is slow (~7 s)
   if (envInfo.imported.length || envInfo.extra.length) console.log(`[baton] env: ${envInfo.imported.length} vars from ${envInfo.shell || 'shell'}, ${envInfo.extra.length} from settings`);
   startCompatWatch();
+  initRoutines();
   startScheduler();
   startWatcher();
   startTrashPurge();

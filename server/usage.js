@@ -173,8 +173,9 @@ async function listAgyDbs(minMtime) {
     try {
       const st = await fsp.stat(p);
       const wal = await fsp.stat(p + '-wal').catch(() => null);
-      const m = Math.max(st.mtimeMs, wal?.mtimeMs || 0);
-      if (m >= minMtime) out.push({ p, st: { mtimeMs: m, size: st.size + (wal?.size || 0) } });
+      const hasWal = Boolean(wal?.size > 0);
+      const m = hasWal ? Math.max(st.mtimeMs, wal.mtimeMs) : st.mtimeMs;
+      if (m >= minMtime) out.push({ p, st: { mtimeMs: m, size: st.size + (hasWal ? wal.size : 0) } });
     } catch { /* gone */ }
   }
   return out;
@@ -257,7 +258,7 @@ export async function mcpUses() {
 export async function usageReport() {
   if (!lastScan) await refreshUsage();
   else if (Date.now() - lastScan > 60_000) refreshUsage(); // stale-while-revalidate
-  const merged = { claude: {}, codex: {}, agy: {}, opencode: {}, cursor: {} };
+  const merged = { claude: {}, codex: {}, agy: {}, opencode: {} };
   for (const f of Object.values(cache.files)) for (const [k, v] of Object.entries(f.b)) add(merged[f.t], k, v);
 
   noteClaudeModels(Object.keys(merged.claude).map((k) => k.split('|')[1]));

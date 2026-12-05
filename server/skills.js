@@ -105,9 +105,8 @@ async function discover() {
   all.push(...await skillsIn(path.join(HOME, '.gemini', 'config', 'skills'), { tool: 'agy', scope: 'global', scopeLabel: tr('내 전역 스킬') }));
   all.push(...await skillsIn(path.join(G, 'skills'), { tool: 'agy', scope: 'global', scopeLabel: tr('내 전역 스킬') }));
   all.push(...await skillsIn(path.join(HOME, '.gemini', 'skills'), { tool: 'agy', scope: 'global', scopeLabel: tr('내 전역 스킬 (~/.gemini)') }));
-  // ---- OpenCode / Cursor (their own folders; the shared ~/.claude and ~/.agents ones are listed above)
+  // ---- OpenCode (its own folder; the shared ~/.claude and ~/.agents ones are listed above)
   all.push(...await skillsIn(path.join(XDG_CONFIG, 'opencode', 'skills'), { tool: 'opencode', scope: 'global', scopeLabel: tr('내 전역 스킬') }));
-  all.push(...await skillsIn(path.join(HOME, '.cursor', 'skills'), { tool: 'cursor', scope: 'global', scopeLabel: tr('내 전역 스킬') }));
   // ---- per project (every project Baton knows about)
   const projects = await projectsList();
   const roots = [...new Set(projects.map((p) => p.id).filter((r) => r && r !== HOME))];
@@ -121,7 +120,6 @@ async function discover() {
     all.push(...await skillsIn(path.join(root, '.agent', 'skills'), { ...base, tool: 'agy' }));
     all.push(...await skillsIn(path.join(root, '.gemini', 'skills'), { ...base, tool: 'agy' }));
     all.push(...await skillsIn(path.join(root, '.opencode', 'skills'), { ...base, tool: 'opencode' }));
-    all.push(...await skillsIn(path.join(root, '.cursor', 'skills'), { ...base, tool: 'cursor' }));
   }
   // de-dupe by path
   const seen = new Set();
@@ -139,19 +137,35 @@ export const PICK_DIRS = {
   agy: { mine: () => [path.join(HOME, '.gemini', 'config', 'skills'), path.join(HOME, '.gemini', 'antigravity-cli', 'skills'), path.join(HOME, '.gemini', 'skills')], builtin: () => [path.join(HOME, '.gemini', 'antigravity-cli', 'builtin', 'skills')], project: ['.agents/skills', '.agent/skills', '.gemini/skills'] },
   // OpenCode also reads the Claude- and agents-style folders
   opencode: { mine: () => [path.join(XDG_CONFIG, 'opencode', 'skills'), path.join(CLAUDE_HOME, 'skills'), path.join(HOME, '.agents', 'skills')], builtin: () => [], project: ['.opencode/skills', '.claude/skills', '.agents/skills'] },
-  cursor: { mine: () => [path.join(HOME, '.cursor', 'skills')], builtin: () => [], project: ['.cursor/skills', '.claude/skills'] },
 };
 const pickCache = new Map();
 const notSynced = (s) => !s.dir.includes(`${path.sep}synced${path.sep}`);
 
+// ~/.codex/plugins/cache/<marketplace>/<plugin>/<version>/skills/<skill>/SKILL.md. Codex names these <plugin>:<skill>
+// (so `$<plugin>:<skill>` is what it recognises), and an update can leave older version folders behind: read the newest only.
+async function codexPluginSkills(base) {
+  const out = [];
+  const cache = path.join(CODEX_HOME, 'plugins', 'cache');
+  const subdirs = async (d) => (await fsp.readdir(d, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
+  for (const mkt of await subdirs(cache)) {
+    for (const plugin of await subdirs(path.join(cache, mkt))) {
+      const versions = (await subdirs(path.join(cache, mkt, plugin))).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      if (!versions.length) continue;
+      for (const s of await skillsIn(path.join(cache, mkt, plugin, versions[0], 'skills'), base)) out.push({ ...s, alias: `${plugin}:${s.name}` });
+    }
+  }
+  return out;
+}
+
 async function ownSkills(tool, bases) {
   const conf = PICK_DIRS[tool];
   const all = [];
-  for (const g of [...conf.mine(), ...conf.builtin()]) all.push(...(await skillsIn(g, { scope: 'global' })).filter(notSynced));
+  // Project skills first so project overrides win on same-name deduplication.
   for (const b of bases) for (const rel of conf.project) all.push(...await skillsIn(path.join(b, rel), { scope: 'project' }));
+  for (const g of conf.mine()) all.push(...(await skillsIn(g, { scope: 'global' })).filter(notSynced));
   if (tool === 'claude') {
-    all.push(...await commandsIn(path.join(CLAUDE_HOME, 'commands'), { scope: 'global' }));
     for (const b of bases) all.push(...await commandsIn(path.join(b, '.claude', 'commands'), { scope: 'project' }));
+    all.push(...await commandsIn(path.join(CLAUDE_HOME, 'commands'), { scope: 'global' }));
     const synced = path.join(CLAUDE_HOME, 'skills', 'synced');
     for (const d of await fsp.readdir(synced).catch(() => [])) for (const s of await skillsIn(path.join(synced, d), { scope: 'synced' })) all.push({ ...s, alias: `anthropic-skills:${s.name}` });
     const installed = readJson(path.join(CLAUDE_HOME, 'plugins', 'installed_plugins.json'))?.plugins || {};
@@ -162,7 +176,10 @@ async function ownSkills(tool, bases) {
         for (const s of await skillsIn(path.join(ent.installPath, 'skills'), { scope: 'plugin' })) all.push({ ...s, alias: `${plugin}:${s.name}` });
       }
     }
+  } else if (tool === 'codex') {
+    all.push(...await codexPluginSkills({ scope: 'plugin' }));
   }
+  for (const g of conf.builtin()) all.push(...(await skillsIn(g, { scope: 'builtin' })).filter(notSynced));
   return all;
 }
 
@@ -172,8 +189,8 @@ async function otherSkills(tool, bases) {
   for (const other of Object.keys(PICK_DIRS)) {
     if (other === tool) continue;
     const conf = PICK_DIRS[other];
-    for (const g of conf.mine()) for (const s of (await skillsIn(g, {})).filter(notSynced)) all.push({ ...s, from: other });
-    for (const b of bases) for (const rel of conf.project) for (const s of await skillsIn(path.join(b, rel), {})) all.push({ ...s, from: other });
+    for (const b of bases) for (const rel of conf.project) for (const s of await skillsIn(path.join(b, rel), { scope: 'project' })) all.push({ ...s, from: other });
+    for (const g of conf.mine()) for (const s of (await skillsIn(g, { scope: 'global' })).filter(notSynced)) all.push({ ...s, from: other });
   }
   return all;
 }
@@ -202,10 +219,12 @@ export async function pickableSkills(tool, cwd, root) {
   for (const s of await otherSkills(tool, bases)) {
     if (ownPaths.has(s.path) || seen.has(s.name)) continue; // this CLI already sees it (shared folder or same name)
     seen.add(s.name);
-    others.push({ name: s.name, description: String(s.description || '').slice(0, 160), from: s.from, path: shortHome(s.path) });
+    others.push({ name: s.name, description: String(s.description || '').slice(0, 160), from: s.from, path: shortHome(s.path), scope: s.scope });
   }
-  skills.sort((a, b) => a.name.localeCompare(b.name));
-  others.sort((a, b) => a.name.localeCompare(b.name));
+  const scopeRank = { project: 0, global: 1, synced: 2, plugin: 3, builtin: 4 };
+  const byScope = (a, b) => ((scopeRank[a.scope] ?? 9) - (scopeRank[b.scope] ?? 9)) || a.name.localeCompare(b.name);
+  skills.sort(byScope);
+  others.sort(byScope);
   const data = { skills, others };
   pickCache.set(key, { at: Date.now(), data });
   return data;

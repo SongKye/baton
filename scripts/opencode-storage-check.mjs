@@ -3,6 +3,7 @@
 // transcript, usage report, trash, restore and permanent deletion must see each session exactly once.
 // Runs the real modules in a throwaway copy (Baton's data/ is ROOT/data) with a fake HOME.
 import assert from 'node:assert/strict';
+import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,13 +20,14 @@ try {
     for (const d of ['server', 'scripts', path.join('public', 'locales')]) await fs.cp(path.join(repo, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(repo, 'package.json'), path.join(app, 'package.json'));
     await fs.symlink(path.join(repo, 'node_modules'), path.join(app, 'node_modules'), 'junction').catch(() => {});
-    const home = path.join(tmp, 'home');
-    await fs.mkdir(home, { recursive: true });
+    const env = createTestEnv(tmp, import.meta.url);
+    const home = env.HOME;
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'opencode-storage-check.mjs'), '--child'], {
       stdio: 'inherit', cwd: app,
-      env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), XDG_DATA_HOME: path.join(home, 'data'), BATON_NO_SHELL_ENV: '1', PATH: path.dirname(process.execPath) },
+      env: { ...env, XDG_DATA_HOME: path.join(home, 'data'), PATH: path.dirname(process.execPath) },
     });
   } else {
+    assertIsolated(import.meta.url);
     const { DatabaseSync } = await import('node:sqlite');
     const { opencodeFixture, assistant } = await import('./lib-opencode-fixture.mjs');
     const base = path.join(process.env.XDG_DATA_HOME, 'opencode');
@@ -147,9 +149,24 @@ try {
     await restoreSession('opencode:ses_v2');
     assert.ok((await listOpencode()).some((r) => r.id === 'ses_v2'));
 
+    // Even if Baton was relocated (old trash.dir now outside data/trash), emptyTrash still purges opencode.db
+    // while refusing to delete the external directory.
+    const { db: batonDb } = await import(pathToFileURL(path.join(process.cwd(), 'server', 'store.js')).href);
+    const relocatedDir = path.join(os.homedir(), 'relocated-keep');
+    await fs.mkdir(relocatedDir, { recursive: true });
+    await fs.writeFile(path.join(relocatedDir, 'keep.txt'), 'keep');
+    await trashSession({ ...rows.get('ses_v2'), key: 'opencode:ses_v2' });
+    batonDb.prepare('UPDATE trash SET dir = ? WHERE key = ?').run(relocatedDir, 'opencode:ses_v2');
+    assert.equal(await emptyTrash(), 1);
+    assert.equal(await fs.readFile(path.join(relocatedDir, 'keep.txt'), 'utf8'), 'keep');
+    assert.equal(listTrash().length, 0);
+    c = check();
+    assert.equal(c.prepare("SELECT count(*) AS n FROM session_v2 WHERE id = 'ses_v2'").get().n, 0, 'opencode row purged despite out-of-bounds dir');
+    c.close();
+
     console.log('PASS: OpenCode 2 sessions (migrated + new): list, transcript, usage, trash, restore and permanent deletion');
     process.exit(0);
   }
 } finally {
-  if (tmp) await fs.rm(tmp, { recursive: true, force: true });
+  if (tmp) await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
 }

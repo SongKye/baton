@@ -200,6 +200,7 @@ export async function reposReport(projects) {
   const queue = [...projects];
   const worker = async () => {
     for (let p = queue.shift(); p; p = queue.shift()) {
+      if (p.missing) continue;
       const remotes = await gitRemotes(p.id);
       if (!remotes.length) {
         if (exists(path.join(p.id, '.git'))) noRemote.push({ id: p.id, name: p.name, path: shortHome(p.id), lastActivity: p.lastActivity });

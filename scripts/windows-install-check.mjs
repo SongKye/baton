@@ -5,6 +5,9 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, exis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { selfIsolate } from './lib-test-home.mjs';
+
+selfIsolate(import.meta.url);
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 for (const file of readdirSync(path.join(root, 'scripts')).filter(f => f.endsWith('.ps1'))) {
@@ -47,7 +50,16 @@ function success(label) {
 try {
   mkdirSync(path.join(repo, 'scripts'), { recursive: true });
   mkdirSync(path.join(repo, 'server'));
-  copyFileSync(path.join(root, 'scripts/setup.ps1'), path.join(repo, 'scripts/setup.ps1'));
+  // Windows known folders can be redirected to a real desktop, independently of USERPROFILE.
+  // Run the real setup with explicit fixture folders and inspect the resulting .lnk there.
+  for (const name of ['Programs', 'Desktop']) mkdirSync(path.join(temp, name));
+  env.BATON_TEST_SHORTCUT_ROOT = temp;
+  copyFileSync(path.join(root, 'scripts/setup.ps1'), path.join(repo, 'scripts/setup-fixture.ps1'));
+  writeFileSync(path.join(repo, 'scripts/setup.ps1'), [
+    "$places = @((Join-Path $env:BATON_TEST_SHORTCUT_ROOT 'Programs'), (Join-Path $env:BATON_TEST_SHORTCUT_ROOT 'Desktop'))",
+    "& (Join-Path $PSScriptRoot 'setup-fixture.ps1') -ShortcutFolders $places",
+    'exit $LASTEXITCODE',
+  ].join('\r\n'));
   writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'baton-installer-fixture', version: '0.0.1', private: true }));
   writeFileSync(path.join(repo, 'server/index.js'), "require('node:fs').writeFileSync(process.env.BATON_TEST_MARKER, 'started'); process.exit(Number(process.env.BATON_TEST_SERVER_EXIT || 0));\n");
   git('init');
@@ -58,7 +70,7 @@ try {
   {
     // the Start menu shortcut (found by Start search) points at this install and opens the dashboard
     const lnk = run('powershell.exe', ['-NoProfile', '-Command',
-      "$l = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Baton.lnk')); $l.TargetPath; $l.Arguments; $l.WorkingDirectory"]);
+      "$l = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:BATON_TEST_SHORTCUT_ROOT 'Programs/Baton.lnk')); $l.TargetPath; $l.Arguments; $l.WorkingDirectory"]);
     assert.equal(lnk.status, 0, lnk.output);
     const [target, args, cwd] = lnk.stdout.split(/\r?\n/).filter(Boolean);
     assert.match(target, /node\.exe$/i, lnk.output);

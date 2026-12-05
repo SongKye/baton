@@ -42,7 +42,7 @@ async function claudeTokenState(cred) {
   } catch { return true; }
 }
 
-export const TOOL_IDS = ['claude', 'codex', 'agy', 'opencode', 'cursor'];
+export const TOOL_IDS = ['claude', 'codex', 'agy', 'opencode'];
 
 export const TOOLS = {
   claude: {
@@ -96,18 +96,6 @@ export const TOOLS = {
     loggedIn: async () => (await import('./sources/opencode.js')).opencodeSignedIn(), // lazy: that module opens Baton's db
     optionalLogin: true,
     note: { ko: '무료 모델은 로그인 없이 바로 쓸 수 있어요. Ollama·vLLM 같은 OpenAI 호환 서버도 연결할 수 있어서 자체 서빙 모델에 가장 잘 맞아요.', en: 'Free models work without signing in. Also connects to any OpenAI-compatible server (Ollama, vLLM…) — the best fit for self-hosted models.' },
-  },
-  cursor: {
-    id: 'cursor', name: 'Cursor', short: 'U', vendor: 'Cursor',
-    bins: ['cursor-agent', 'agent'],
-    docs: 'https://cursor.com/docs/cli/overview',
-    install: { unix: 'curl https://cursor.com/install -fsS | bash', windows: "irm 'https://cursor.com/install?win32=true' | iex" },
-    login: { args: ['login'], kind: 'url' },
-    loggedIn: async (bin) => {
-      const r = await runCli(bin, ['status'], { timeout: 15000 });
-      return /logged in|authenticated/i.test(r.stdout + r.stderr) && !/not logged in|not authenticated/i.test(r.stdout + r.stderr);
-    },
-    note: { ko: 'Cursor 계정 전용이에요 (외부 LLM 연결은 지원하지 않아요).', en: 'Cursor account only (no external LLMs).' },
   },
 };
 

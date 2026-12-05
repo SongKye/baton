@@ -4,9 +4,9 @@ import { listClaude, readClaude } from './sources/claude.js';
 import { listCodex, readCodex } from './sources/codex.js';
 import { listAgy, readAgy } from './sources/agy.js';
 import { listOpencode, readOpencode } from './sources/opencode.js';
-import { listCursor, readCursor, noteCursorDirs } from './sources/cursor.js';
 import { liveSessions } from './live.js';
-import { projectRoot, groupProjects } from './projects.js';
+import { groupProjects } from './projects.js';
+import { projectOf } from './worktrees.js';
 import { allSessionMeta, allProjectMeta, allPendingAsks, allRunOutcomes, clearPendingAsk, clearRunOutcome, cwdOverrides } from './store.js';
 import { activeRunFor, childPids, listRuns } from './runner.js';
 import { trashedKeys } from './trash.js';
@@ -80,9 +80,9 @@ export function runOnlySession(run) {
   const key = `${run.tool}:${run.sessionId}`;
   const title = run.title || clip(String(run.prompt || '').replace(/\s+/g, ' ').trim(), 80) || tr('(제목 없음)');
   return {
-    key, tool: run.tool, id: run.sessionId, title, cwd: run.cwd, project: run.cwd ? projectRoot(run.cwd) : null,
+    key, tool: run.tool, id: run.sessionId, title, cwd: run.cwd, project: run.cwd ? projectOf(run.cwd) : null,
     created: run.startedAt, updated: run.startedAt, progress: 0, lastPrompt: clip(String(run.prompt || ''), 240), firstPrompt: clip(String(run.prompt || ''), 240),
-    model: run.model || null, pinned: false, hidden: false, running: run.id, live: true, runOnly: true,
+    model: run.model || null, lastPerm: run.perm || null, pinned: false, hidden: false, running: run.id, live: true, runOnly: true,
   };
 }
 
@@ -120,14 +120,13 @@ async function rebuild() {
     listAgy().catch((e) => { console.warn('[agy]', e.message); return []; }),
     listOpencode().catch((e) => { console.warn('[opencode]', e.message); return []; }),
   ]);
-  noteCursorDirs([...cl, ...cx, ...ag, ...oc].map((s) => s.cwd));
-  const cu = await listCursor().catch((e) => { console.warn('[cursor]', e.message); return []; });
   const moved = cwdOverrides(); // sessions the user moved to another folder in Baton
   // Baton's own one-shot calls (and their older copies under data/) are not the user's sessions: never list them.
-  const sessions = [...cl, ...cx, ...ag, ...oc, ...cu].filter((s) => !isInternalCwd(s.cwd)).map((s) => {
+  const sessions = [...cl, ...cx, ...ag, ...oc].filter((s) => !isInternalCwd(s.cwd)).map((s) => {
     const key = `${s.tool}:${s.id}`;
     const cwd = moved.get(key) || s.cwd;
-    return { ...s, key, cwd, origCwd: s.cwd, moved: moved.has(key), project: projectRoot(cwd) };
+    // A Baton work area (#137) is grouped under its original project, not shown as a project of its own.
+    return { ...s, key, cwd, origCwd: s.cwd, moved: moved.has(key), project: projectOf(cwd) };
   });
   const byKey = new Map(sessions.map((s) => [s.key, s]));
   const byFile = new Map(sessions.map((s) => [s.file, s]));
@@ -150,6 +149,21 @@ export async function forceRefresh() {
   return refreshing;
 }
 
+function sessionLiveState(s, lv, run) {
+  const terminal = lv && !run && !childPids.has(lv.pid) ? lv : null; // Baton's own child processes are shown as runs instead
+  return {
+    terminal: terminal?.status || null,
+    background: Boolean(s.background || terminal?.background),
+    running: run?.id || null,
+  };
+}
+
+export async function getSessionLiveState(s) {
+  const snap = await getSnapshot();
+  const liveMap = await liveSessions(snap.byFile);
+  return sessionLiveState(s, liveMap.get(s.key), activeRunFor(s.key));
+}
+
 /** Sessions decorated with user meta, live/terminal state and running Baton runs. */
 export async function decoratedSessions({ includeHidden } = {}) {
   const snap = await getSnapshot();
@@ -166,9 +180,8 @@ export async function decoratedSessions({ includeHidden } = {}) {
     if (hidden && !includeHidden) continue;
     // Automated sessions (scripts, `codex exec`, another tool's `claude -p`) are listed like any other, tagged
     // "Auto"; the user hides the ones they don't want (one by one or in bulk).
-    const lv = liveMap.get(s.key);
     const run = activeRunFor(s.key);
-    const terminal = lv && !run && !childPids.has(lv.pid) ? lv : null; // Baton's own child processes are shown as runs instead
+    const state = sessionLiveState(s, liveMap.get(s.key), run);
     const attention = !hidden ? attentionOf(s, {
       run,
       pendingAsk: asks.get(s.key) || null,
@@ -184,16 +197,15 @@ export async function decoratedSessions({ includeHidden } = {}) {
       pinned: Boolean(m?.pinned),
       hidden,
       lastSeen: m?.last_seen || null,
+      lastPerm: m?.last_perm || null,
       notify: m?.notify || 0,
-      terminal: terminal ? terminal.status : null,
-      background: Boolean(s.background || terminal?.background), // run by another tool with no terminal of its own
-      running: run ? run.id : null,
-      live: Boolean(terminal || run || (s.tool === 'agy' && s.busy && Date.now() - s.updated < 10 * 60_000)),
+      ...state,
+      live: Boolean(state.terminal || run || (s.tool === 'agy' && s.busy && Date.now() - s.updated < 10 * 60_000)),
       unseen: Boolean(m?.last_seen && s.updated > m.last_seen + 2000),
       attention,
     });
   }
-  out.sort((a, b) => b.updated - a.updated);
+  out.sort((a, b) => (b.updated || 0) - (a.updated || 0));
   return out;
 }
 
@@ -249,7 +261,6 @@ export async function readMessages(s) {
   if (s.tool === 'codex') return readCodex(s.file);
   if (s.tool === 'agy') return readAgy(s.file);
   if (s.tool === 'opencode') return readOpencode(s.file);
-  if (s.tool === 'cursor') return readCursor(s.file);
   return [];
 }
 

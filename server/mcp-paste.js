@@ -1,5 +1,5 @@
 // Reading what someone gave you to set up an MCP server — usually a developer's "add this" note: a config snippet
-// for some client (Claude Desktop / Claude Code / Cursor / VS Code / OpenCode JSON, Codex TOML), an install command
+// for some client (Claude Desktop / Claude Code / VS Code / OpenCode JSON, Codex TOML), an install command
 // (`claude mcp add …`, `codex mcp add …`, `agy mcp add …`), a URL and a token.
 //   quickParse(text)  -> the server(s) in a snippet or command, without any AI; secrets become inputs (prefilled)
 //   maskPasted(text)  -> the same text with token-looking values replaced by {{PASTED_SECRET_n}} (for the AI)

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 
 export const IS_WIN = process.platform === 'win32';
 export const IS_MAC = process.platform === 'darwin';
@@ -13,16 +13,30 @@ export const IS_WSL = IS_LINUX && (() => {
 })();
 export const OS_NAME = IS_WIN ? 'windows' : IS_MAC ? 'macos' : IS_WSL ? 'wsl' : 'linux';
 
+let wslDistroCache;
+/** WSL distro name (e.g. "Ubuntu"), so Windows-side apps can reach this Linux's files; null elsewhere or if unknown. */
+export function wslDistro() {
+  if (wslDistroCache !== undefined) return wslDistroCache;
+  wslDistroCache = null;
+  if (!IS_WSL) return null;
+  // Login shells set WSL_DISTRO_NAME; a systemd service doesn't, so ask wslpath (\\wsl.localhost\Ubuntu\).
+  if (process.env.WSL_DISTRO_NAME) return (wslDistroCache = process.env.WSL_DISTRO_NAME);
+  try {
+    const out = execFileSync('wslpath', ['-w', '/'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    wslDistroCache = out.match(/^\\\\wsl(?:\.localhost|\$)\\([^\\]+)/i)?.[1] || null;
+  } catch { /* wslpath missing */ }
+  return wslDistroCache;
+}
+
 const HOME = os.homedir();
 
 /** Directories CLIs commonly install into that may be missing from PATH (e.g. under systemd/launchd). */
 export function extraPathDirs() {
   const dirs = IS_WIN
     ? [path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'npm'), path.join(HOME, '.local', 'bin'),
-      path.join(process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local'), 'Programs', 'cursor-agent'),
       path.join(HOME, '.opencode', 'bin'), path.join(HOME, '.bun', 'bin')]
     : [path.join(HOME, '.local', 'bin'), path.join(HOME, '.npm-global', 'bin'), path.join(HOME, '.opencode', 'bin'),
-      path.join(HOME, '.bun', 'bin'), path.join(HOME, '.cursor', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
+      path.join(HOME, '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
   // node's own bin dir (npm -g installs next to it on most setups)
   dirs.push(path.dirname(process.execPath));
   return dirs;

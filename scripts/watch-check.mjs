@@ -3,22 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { selfIsolate } from './lib-test-home.mjs';
 
-// Point every CLI's home at a throwaway folder before the source modules read their paths.
-const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'baton-watch-home-'));
-process.env.HOME = fakeHome;
-process.env.USERPROFILE = fakeHome;
-process.env.BATON_NO_SHELL_ENV = '1'; // don't pull CLAUDE_CONFIG_DIR/CODEX_HOME back in from a login shell
-delete process.env.CLAUDE_CONFIG_DIR;
-delete process.env.CODEX_HOME;
+const fakeHome = selfIsolate(import.meta.url);
+
 const { watchStep, transcriptAdvanced, mtimeOf, progressOf } = await import('../server/watch.js');
 const { listClaude } = await import('../server/sources/claude.js');
 const { listCodex } = await import('../server/sources/codex.js');
-const { listCursor } = await import('../server/sources/cursor.js');
 
 const QUIET = 15000;
-try {
+{
   const fresh = (updated) => ({ mtime: 1000, working: false, lastChange: 0, seen: updated, startedAt: 0 });
 
   // 1. A real turn: file grows, transcript moves forward, then goes quiet -> one ping
@@ -57,7 +51,7 @@ try {
     assert.equal(st.seen, 800, 'idle tick absorbs the newest transcript time');
   }
 
-  // 5. Antigravity/Cursor: an empty -wal being touched is not activity; a WAL with data is
+  // 5. Antigravity: an empty -wal being touched is not activity; a WAL with data is
   {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'baton-watch-'));
     try {
@@ -114,62 +108,7 @@ try {
     assert.ok(progressOf(after) > progressOf(before), 'Codex progress moves with line 201');
   }
 
-  // 8. Cursor: renaming a chat is not progress; a new message is, even with the same text as before
-  {
-    const dir = path.join(fakeHome, '.cursor', 'chats', 'hash1', 'chat1');
-    fs.mkdirSync(dir, { recursive: true });
-    const dbFile = path.join(dir, 'store.db');
-    const db = new DatabaseSync(dbFile);
-    try {
-      db.exec('PRAGMA journal_mode = WAL');
-      db.exec('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE blobs (id TEXT, data BLOB);');
-      const setName = (name) => db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('0', ?)").run(JSON.stringify({ name, createdAt: 1 }));
-      const addMsg = (role, text) => db.prepare('INSERT INTO blobs (id, data) VALUES (?, ?)').run(String(Math.random()), Buffer.from(JSON.stringify({ role, content: text })));
-      setName('first');
-      addMsg('user', 'hi');
-      addMsg('assistant', 'same answer');
-      const base = (await listCursor()).find((x) => x.id === 'chat1');
-      const st = { seen: progressOf(base) };
-      setName('renamed');
-      const renamed = (await listCursor()).find((x) => x.id === 'chat1');
-      assert.equal(renamed.title, 'renamed', 'rename is visible');
-      assert.equal(transcriptAdvanced(st, progressOf(renamed)), false, 'rename only -> no ping');
-      addMsg('user', 'again');
-      addMsg('assistant', 'same answer');
-      const replied = (await listCursor()).find((x) => x.id === 'chat1');
-      assert.equal(transcriptAdvanced(st, progressOf(replied)), true, 'same text, new message -> ping');
-
-      // A write that keeps every mtime (same timestamp tick) must still refresh the cached row
-      const wal = `${dbFile}-wal`;
-      const tick = Math.floor(Date.now() / 1000) - 5; // whole seconds, so restoring it is exact
-      const pin = () => { fs.utimesSync(dbFile, tick, tick); fs.utimesSync(wal, tick, tick); };
-      pin();
-      await listCursor(); // cache the row at the pinned mtimes
-      addMsg('assistant', 'third');
-      pin();
-      const sameTick = (await listCursor()).find((x) => x.id === 'chat1');
-      assert.equal(sameTick.lastReply, 'third', 'size change alone invalidates the Cursor cache');
-      assert.equal(transcriptAdvanced(st, progressOf(sameTick)), true, 'and the new message counts');
-    } finally {
-      db.close();
-    }
-
-    // An empty -wal being touched does not make an old chat look recently updated
-    const dir2 = path.join(fakeHome, '.cursor', 'chats', 'hash1', 'chat2');
-    fs.mkdirSync(dir2, { recursive: true });
-    const db2File = path.join(dir2, 'store.db');
-    const db2 = new DatabaseSync(db2File);
-    db2.exec('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE blobs (id TEXT, data BLOB);');
-    db2.prepare('INSERT INTO blobs (id, data) VALUES (?, ?)').run('a', Buffer.from(JSON.stringify({ role: 'user', content: 'old' })));
-    db2.close();
-    const old = new Date(Date.now() - 4 * 3600_000);
-    fs.utimesSync(db2File, old, old);
-    fs.writeFileSync(`${db2File}-wal`, '');
-    const oldRow = (await listCursor()).find((x) => x.id === 'chat2');
-    assert.ok(Date.now() - oldRow.updated > 3 * 3600_000, 'empty -wal does not bump updated');
-  }
-
-  // 9. Codex: usage/rate-limit events alone are not progress
+  // 8. Codex: usage/rate-limit events alone are not progress
   {
     const file = path.join(fakeHome, '.codex', 'sessions', '2026', '11', '28', 'rollout-2026-11-28T00-00-00-abc.jsonl');
     const before = (await listCodex()).find((x) => x.id === 'codex-long');
@@ -179,7 +118,7 @@ try {
     assert.equal(progressOf(after), progressOf(before), 'token_count is not progress');
   }
 
-  // 10. Claude/Codex: a blank or broken line in the head, or a file exactly at the head size, still shows the last reply
+  // 9. Claude/Codex: a blank or broken line in the head, or a file exactly at the head size, still shows the last reply
   {
     const dir = path.join(fakeHome, '.claude', 'projects', '-tmp-proj');
     const t = (i) => new Date(Date.UTC(2026, 10, 28, 2, 0, i)).toISOString();
@@ -211,7 +150,5 @@ try {
   }
 
   console.log('watch-check: OK');
-} finally {
-  fs.rmSync(fakeHome, { recursive: true, force: true });
 }
 process.exit(0);

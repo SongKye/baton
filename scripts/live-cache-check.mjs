@@ -1,6 +1,7 @@
 // Regression: liveSessions() caches for 4s. A Baton run that ends inside that window is no longer in childPids, so
 // its stale "busy" entry showed the session as "working in a PC terminal" for a moment. Dead pids must drop out.
 import assert from 'node:assert/strict';
+import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,13 +18,15 @@ try {
     for (const d of ['server', 'scripts', path.join('public', 'locales')]) await fs.cp(path.join(repo, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(repo, 'package.json'), path.join(app, 'package.json'));
     await fs.symlink(path.join(repo, 'node_modules'), path.join(app, 'node_modules'), 'junction').catch(() => {});
-    const home = path.join(tmp, 'home');
+    const env = createTestEnv(tmp, import.meta.url);
+    const home = env.HOME;
     await fs.mkdir(path.join(home, '.claude', 'sessions'), { recursive: true });
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'live-cache-check.mjs'), '--child'], {
       stdio: 'inherit', cwd: app,
-      env: { ...process.env, HOME: home, USERPROFILE: home, XDG_DATA_HOME: path.join(home, 'data'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), BATON_NO_SHELL_ENV: '1', PATH: path.dirname(process.execPath) },
+      env: { ...env, XDG_DATA_HOME: path.join(home, 'data'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), PATH: path.dirname(process.execPath) },
     });
   } else {
+    assertIsolated(import.meta.url);
     const proc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
     const dir = path.join(process.env.HOME, '.claude', 'sessions');
     await fs.writeFile(path.join(dir, `${proc.pid}.json`), JSON.stringify({ pid: proc.pid, sessionId: 'sess-1', status: 'busy', kind: 'interactive', startedAt: Date.now() }));
@@ -37,5 +40,5 @@ try {
     process.exit(0);
   }
 } finally {
-  if (tmp) await fs.rm(tmp, { recursive: true, force: true });
+  if (tmp) await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
 }

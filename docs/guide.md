@@ -41,8 +41,8 @@ The **Get started** screen walks you through:
 2. **Connect AI** — pick how you use AI:
    - *Subscription* — one-click install of each CLI with its vendor's official installer, then sign in (sign-in link, device code and code paste are handled in the page)
    - *API key* — paste it; Baton recognizes Anthropic, OpenAI, OpenRouter and Groq keys and connects the right CLI
-   - *Company account* — Bedrock, Vertex, Azure OpenAI or a company gateway
    - *Models on your computer* — Ollama, LM Studio, vLLM, LiteLLM, llama.cpp and Jan are found automatically
+   - Company setups (Bedrock, Vertex, corporate gateways, proxies): configure the CLI in your terminal as usual and Baton automatically picks it up
 3. **Add tools (MCP)** (optional) — pick one; Baton tests the connection and adds it to each CLI in its own format
 4. **Phone** (optional) — step by step with Tailscale, then scan a QR code
 5. **Start on login** (optional) — systemd / launchd / Windows Startup
@@ -92,21 +92,17 @@ To change Baton's own code, use a `git clone` of `main` instead. See [CONTRIBUTI
 
 **Verified versions** per CLI and OS are listed in [CLI compatibility](compatibility.md#supported-versions). Baton depends on each CLI's flags, output and session files, so a newer CLI release can break a feature. **Settings → Supported AI tool versions** compares these with what you have installed. See [CLI compatibility](compatibility.md) for what each integration relies on.
 
-**Cursor — unverified and not officially supported.** Integration code exists, but it has not been directly tested or validated, and there are currently no plans for official support. Cursor configuration paths below document the existing implementation; they do not guarantee it works.
-
 ## Bring your own model
 
-Not everyone uses a subscription. In **Get started → Connect AI**, choose *API key*, *Company account* or *Models on your computer*:
+Not everyone uses a subscription. In **Get started → Connect AI**, choose *API key* or *Models on your computer*:
 
 | You have… | Use | Baton writes |
 |---|---|---|
-| An Anthropic API key | Claude Code → *Anthropic API key* | `~/.claude/settings.json` (`env`) |
-| AWS Bedrock access | Claude Code → *Amazon Bedrock* | `CLAUDE_CODE_USE_BEDROCK`, region, profile, model |
-| GCP Vertex access | Claude Code → *Google Vertex AI* | `CLAUDE_CODE_USE_VERTEX`, project, region, model |
-| A gateway / self-hosted model with the **Anthropic Messages API** (e.g. LiteLLM) | Claude Code → *LLM gateway · your own server* | `ANTHROPIC_BASE_URL`, token, model |
-| An OpenAI API key | Codex → *OpenAI API key* | `codex login --with-api-key` |
-| Azure OpenAI / gateway / server with the **OpenAI Responses API** | Codex → *Your own server* | `~/.codex/config.toml` provider |
-| Ollama, vLLM, LM Studio… (**chat completions** only) | OpenCode → *OpenAI-compatible server* | `opencode.json` provider |
+| An Anthropic API key | API key → Claude Code | `~/.claude/settings.json` (`env`) |
+| A self-hosted model / gateway with the **Anthropic Messages API** (e.g. LiteLLM) | Models on your computer → Claude Code | `ANTHROPIC_BASE_URL`, token, model |
+| An OpenAI API key | API key → Codex | `codex login --with-api-key` |
+| A self-hosted / compatible server with the **OpenAI Responses API** | Models on your computer → Codex | `~/.codex/config.toml` provider |
+| Ollama, vLLM, LM Studio… (**chat completions** only) | Models on your computer → OpenCode | `opencode.json` provider |
 
 Every write backs up the existing file first, and the CLI behaves the same in your terminal.
 Forms that take a server address load its model list (`/v1/models`) so you can pick a model instead of typing it. After connecting, Baton sends a one-line prompt through it to test.
@@ -115,9 +111,9 @@ Forms that take a server address load its model list (`/v1/models`) so you can p
 
 ### Company machines
 
-- **Your shell's environment is used.** Baton reads your login shell (`~/.bashrc`, `~/.zshrc`) at startup and passes it to every CLI, so `AWS_PROFILE`, `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`, etc. work even when Baton runs as a background service. Add anything else in **Settings → Company setup · CLI environment**.
+- **Your terminal setup is used as-is.** Configure Bedrock, Vertex, Azure OpenAI, company gateways or proxies in your CLI config or login shell (`~/.bashrc`, `~/.zshrc`). Baton reads your login shell at startup and passes it to every CLI, so `AWS_PROFILE`, `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`, etc. work automatically even when Baton runs as a background service.
 - Relocated configs (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) are followed.
-- Bedrock / API / gateway setups show "no subscription limits" instead of errors, the model picker offers what that backend understands, and every picker accepts a free-form model id.
+- Bedrock / Vertex / API / gateway setups are detected automatically: they show "no subscription limits" instead of errors, and the model picker offers what that backend understands.
 
 ## MCP servers
 
@@ -125,7 +121,7 @@ Forms that take a server address load its model list (`/v1/models`) so you can p
 
 Start from **＋** on **Tools → MCP servers**, **Get started → Add tools**, or **Add an MCP for this project** on a project page.
 
-1. **Paste what you were given** — whatever the MCP server's developer handed you: a server URL and token, an install command (`claude mcp add …`, `codex mcp add …`), part of a README, a config JSON for another tool (Claude, Cursor, VS Code, OpenCode) or Codex TOML. Config JSON / TOML and install commands are read directly, without AI; anything else is read by an AI CLI. Token-looking values are masked before the AI sees them and only filled into the form. Well-known servers (Context7, Playwright, GitHub, Notion …) are under **Pick a well-known MCP**.
+1. **Paste what you were given** — whatever the MCP server's developer handed you: a server URL and token, an install command (`claude mcp add …`, `codex mcp add …`), part of a README, a config JSON for another tool (Claude, VS Code, OpenCode) or Codex TOML. Config JSON / TOML and install commands are read directly, without AI; anything else is read by an AI CLI. Token-looking values are masked before the AI sees them and only filled into the form. Well-known servers (Context7, Playwright, GitHub, Notion …) are under **Pick a well-known MCP**.
 2. **Where** — **every folder (global)** or **only this project**, and which CLIs.
 3. **Check the values and each CLI's config** — tokens and keys stay on that screen until they're written into the config files. Below, each CLI's config is shown in that CLI's own format exactly as it will be written (file, and for Claude Code the command), and Baton re-reads it to check the format.
 4. **Add and test** — Baton runs the server itself (or calls its URL) and checks it connects and lists its tools; if it does, Baton writes it into each CLI in that CLI's own format and asks each CLI whether it sees it (`claude mcp get`, `codex mcp get`, `agy mcp list`, otherwise by reading the config file). A failed test writes nothing; **Ask the AI to fix it** sends it the log (secrets masked) and it proposes a corrected config.
@@ -136,7 +132,6 @@ Start from **＋** on **Tools → MCP servers**, **Get started → Add tools**, 
 | Codex | `~/.codex/config.toml` | `<project>/.codex/config.toml` — Codex reads it only in **trusted folders** (Baton can mark the folder trusted if you tick it) |
 | Antigravity | `~/.gemini/config/mcp_config.json` | the `<project>/.agents/plugins/baton-mcp/` workspace plugin |
 | OpenCode | `~/.config/opencode/opencode.json` | `<project>/opencode.json` (in the newer `mcp.servers` layout when the file already uses it) |
-| Cursor | `~/.cursor/mcp.json` | `<project>/.cursor/mcp.json` |
 
 The previous file is kept as `.baton-backup`. You're warned when a token would land in a project file git doesn't ignore.
 On a server's page, **Test connection** checks an existing server the same way, **Add to other CLIs** copies it as is — into the same project or globally (keys included — they stay on your computer) — and **Delete** removes it.
@@ -151,7 +146,6 @@ On a server's page, **Test connection** checks an existing server the same way, 
 | Codex | `~/.codex/config.toml` `[mcp_servers.*]` | `.codex/config.toml` |
 | Antigravity | `~/.gemini/config/mcp_config.json`, plugins | `.agents/plugins/*/mcp_config.json` |
 | OpenCode | `~/.config/opencode/opencode.json` `mcp` | `opencode.json` |
-| Cursor | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
 
 - **What does the agent load here?** A project page and the 🔌 chip in a chat show the servers that apply in that folder. The closest scope wins (local > project > global), and servers that are off, not yet approved, or overridden are marked.
 - **What did it actually use?** Calls are read from Claude Code and Codex transcripts: count, tools, last used, and which sessions used them. Servers nobody calls just cost context.
@@ -171,7 +165,7 @@ There is no password: Baton trusts the Tailscale identity of the request. To all
 
 ## Project shared memory
 
-When you switch between Claude Code, Codex, Antigravity, OpenCode and Cursor on the same project in Baton chat, Baton shares project decisions, feedback/conventions, gotchas, active state, recent cross-CLI activity and running dev servers automatically:
+When you switch between Claude Code, Codex, Antigravity and OpenCode on the same project in Baton chat, Baton shares project decisions, feedback/conventions, gotchas, active state, recent cross-CLI activity and running dev servers automatically:
 
 - **Automatic by default:** After each finished Baton chat turn, Baton records a zero-token activity bridge + neutral session reference log (`.baton/sessions/*.md`) right away, extracts durable memories with a lightweight AI after a short debounce, and periodically consolidates ("Dream") older or duplicate notes while keeping user-pinned rules untouched.
 - **Prompt-cache friendly:** New sessions receive compact working memory (up to 4,000 chars, including smart recall matched to your request); continuing sessions receive only changes from *other* sessions (0 extra tokens when nothing changed).
@@ -187,6 +181,14 @@ When an agent needs you to choose, you answer in the chat:
 ## Working folders
 
 Browse subfolders when starting a session or moving its working folder, and search projects by name or path. The default working folder is `workspace` under the **home of the account running Baton**, if that directory exists; otherwise it is the home folder. Baton does not create `workspace` automatically. Choose a different folder in **Settings → Working folders → Default working folder → Change** to use it for new sessions. On a phone, the browser still shows folders inside the home directory of the computer running Baton.
+
+**New work area (several AIs at once):** When you start a session in a Git project, choose **New work area** instead of **In this folder**. Baton makes a separate folder next to the project (`<project>-worktrees/<name>`) on its own branch (`feat/<name>`, `fix/<name>`, etc.) and starts the AI there (a git worktree). Your folder stays as it is, so another AI changing the same project never mixes files with it, and each task becomes its own PR. If another AI is already working in the folder, Baton recommends a new work area.
+
+- **Start point:** the repository's default branch, freshly fetched when it has a remote, or the current working branch. Uncommitted changes don't move over.
+- **Branch:** the new branch doesn't track the remote `main`. Prefix defaults to **Auto**, or you can pick any of the 11 Conventional Commits prefixes (`feat/`, `fix/`, `refactor/`, `chore/`, `docs/`, `test/`, `perf/`, `style/`, `ci/`, `build/`, `revert/`), **No prefix**, or type one directly like `fix/login-bug`. With **Auto** and no name (or non-ASCII text), it starts on a temporary branch (`task-MMDD`) and the AI renames it with a fitting prefix and topic before pushing; if you pick a specific prefix and leave the name blank, the AI keeps that prefix.
+- **Settings files:** git-ignored `.env` files are copied automatically, except files git wouldn't ignore in the new folder (they could be committed). List other files in a `.worktreeinclude` file (one path per line). `node_modules` is never copied; the AI asks before installing.
+- **One place:** a work area's sessions, shared memory and dev servers appear under the original project, labelled with the branch. In the project's **Git tab**, switch between the original folder and each work area to inspect files, diffs and commits or ask the AI.
+- **Removing:** once a PR is merged, use the **Remove** button in the project's Git tab to clean up the folder and local branch safely (Baton checks PR merge state, uncommitted changes and unique `.env` files first). Past chats stay readable under the original project and are never continued in the original folder.
 
 ## Look and feel
 
@@ -211,7 +213,7 @@ Baton is a small Node.js server with no build step. It reads the CLIs' own sessi
 | Problem | Fix |
 |---|---|
 | A CLI shows *Not installed* right after installing | Press ↻ on Get started. On Windows, restart Baton so it sees the new PATH. |
-| Works in my terminal, fails from Baton | Check **Settings → Company setup** — the variable it needs may only exist in a shell Baton didn't read. Add it there. |
+| Works in my terminal, fails from Baton | Export the needed variables in your login shell config (`~/.bashrc`, `~/.zshrc`) and restart Baton. |
 | Port is taken | Baton automatically selects and remembers a free port. If you explicitly set `BATON_PORT`, unset it to restore automatic selection. |
 | Windows: Codex / Antigravity misbehave | They work best inside WSL. See [Windows: install in WSL](#windows-install-in-wsl-step-by-step). |
 | A dev server won't open on the phone | Vite and friends block unknown hosts — set `server.allowedHosts`. |

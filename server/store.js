@@ -3,6 +3,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { DATA_DIR } from './util.js';
+import { PERMS, PERM_UI_MODES, isValidPerm } from './permissions.js';
 
 export const db = new DatabaseSync(path.join(DATA_DIR, 'baton.db'));
 db.exec(`
@@ -64,6 +65,7 @@ const q = (sql) => db.prepare(sql);
 try { db.exec('ALTER TABLE session_meta ADD COLUMN notify INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE session_meta ADD COLUMN cwd_override TEXT'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE session_meta ADD COLUMN ask_mcp_at INTEGER'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE session_meta ADD COLUMN last_perm TEXT'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE project_meta ADD COLUMN muted INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE project_meta ADD COLUMN memory_off INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE events ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ } // inbox only, no pop-up
@@ -80,6 +82,8 @@ const DEFAULT_SETTINGS = {
   memoryTool: 'claude',
   memoryModel: 'haiku',
   defaultPerm: 'auto',
+  permUiMode: 'simple',         // 'simple' (vibe coder 3-level) or 'developer' (CLI-native options + config status)
+  toolPerms: {},                // optional per-CLI default permission overrides (e.g. { codex: 'sandbox-offline' })
   notifyOnRunDone: true,
   updateCheck: false,           // reserved for compatibility; new-version alerts cannot be enabled
   workspaceRoots: ['~/workspace'],
@@ -100,7 +104,26 @@ export function getSettings() {
 export function updateSettings(patch) {
   const next = { ...getSettings() };
   for (const [k, v] of Object.entries(patch || {})) {
-    if (k in DEFAULT_SETTINGS && typeof v === typeof DEFAULT_SETTINGS[k]) next[k] = v;
+    if (!(k in DEFAULT_SETTINGS)) continue;
+    if (k === 'defaultPerm') {
+      if (typeof v === 'string' && PERMS.includes(v)) next.defaultPerm = v;
+      continue;
+    }
+    if (k === 'permUiMode') {
+      if (typeof v === 'string' && PERM_UI_MODES.includes(v)) next.permUiMode = v;
+      continue;
+    }
+    if (k === 'toolPerms') {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const clean = {};
+        for (const [tool, perm] of Object.entries(v)) {
+          if (typeof perm === 'string' && perm && isValidPerm(tool, perm)) clean[tool] = perm;
+        }
+        next.toolPerms = clean;
+      }
+      continue;
+    }
+    if (typeof v === typeof DEFAULT_SETTINGS[k]) next[k] = v;
   }
   next.updateCheck = false; // Ignore attempts to re-enable alerts from older clients.
   setKV('settings', next);
@@ -116,17 +139,21 @@ export function allSessionMeta() {
 export function getSessionMeta(key) {
   return q('SELECT * FROM session_meta WHERE key = ?').get(key) || null;
 }
+/** Name to show for a session: the user's rename in Baton wins over the title the CLI gave it. */
+export function sessionTitle(key, fallback) {
+  return getSessionMeta(key)?.title || fallback;
+}
 /** Same patch for many sessions in one transaction (bulk hide from the list or the cleanup page). */
 export function patchSessionMetaMany(keys, patch) {
   db.exec('BEGIN');
   try { for (const key of keys) patchSessionMeta(key, patch); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 export function patchSessionMeta(key, patch) {
-  const cur = q('SELECT * FROM session_meta WHERE key = ?').get(key) || { key, pinned: 0, hidden: 0, title: null, last_seen: null, notify: 0, cwd_override: null, ask_mcp_at: null };
+  const cur = q('SELECT * FROM session_meta WHERE key = ?').get(key) || { key, pinned: 0, hidden: 0, title: null, last_seen: null, notify: 0, cwd_override: null, ask_mcp_at: null, last_perm: null };
   const next = { ...cur, ...patch };
-  q(`INSERT INTO session_meta (key, pinned, hidden, title, last_seen, notify, cwd_override, ask_mcp_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET pinned=excluded.pinned, hidden=excluded.hidden, title=excluded.title, last_seen=excluded.last_seen, notify=excluded.notify, cwd_override=excluded.cwd_override, ask_mcp_at=excluded.ask_mcp_at`)
-    .run(key, next.pinned ? 1 : 0, next.hidden ? 1 : 0, next.title ?? null, next.last_seen ?? null, Number(next.notify) || 0, next.cwd_override ?? null, next.ask_mcp_at ?? null);
+  q(`INSERT INTO session_meta (key, pinned, hidden, title, last_seen, notify, cwd_override, ask_mcp_at, last_perm) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET pinned=excluded.pinned, hidden=excluded.hidden, title=excluded.title, last_seen=excluded.last_seen, notify=excluded.notify, cwd_override=excluded.cwd_override, ask_mcp_at=excluded.ask_mcp_at, last_perm=excluded.last_perm`)
+    .run(key, next.pinned ? 1 : 0, next.hidden ? 1 : 0, next.title ?? null, next.last_seen ?? null, Number(next.notify) || 0, next.cwd_override ?? null, next.ask_mcp_at ?? null, next.last_perm ?? null);
   return next;
 }
 

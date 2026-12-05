@@ -5,17 +5,13 @@
 //   node scripts/mcp-install-check.mjs
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { selfIsolate } from './lib-test-home.mjs';
 
-const home = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'baton-mcphome-')));
-process.env.HOME = home;
-process.env.USERPROFILE = home;
-process.env.BATON_NO_SHELL_ENV = '1';
-for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME']) delete process.env[k];
+const home = selfIsolate(import.meta.url);
 
 const mi = await import('../server/mcp-install.js');
 const mp = await import('../server/mcp-probe.js');
@@ -26,7 +22,7 @@ const { getKV, setKV } = await import('../server/store.js');
 const J = (...p) => path.join(home, ...p);
 const read = (f) => fs.readFileSync(f, 'utf8');
 const json = (f) => JSON.parse(read(f));
-const NO_CLAUDE = ['codex', 'agy', 'opencode', 'cursor']; // Claude Code is written through its own CLI
+const NO_CLAUDE = ['codex', 'agy', 'opencode']; // Claude Code is written through its own CLI
 
 // a tiny MCP server over stdio: two pages of tools, and it insists on FAKE_TOKEN=good
 const fake = J('fake-mcp.mjs');
@@ -113,10 +109,10 @@ try {
 
   // ---- where each CLI's config goes
   await fsp.mkdir(proj, { recursive: true });
-  let plan = await mi.planInstall({ tools: 'claude,codex,agy,opencode,cursor', scope: 'global', name: 'x' });
-  assert.deepEqual(plan.targets.map((t) => t.file.replace(/\\/g, '/')), ['~/.claude.json', '~/.codex/config.toml', '~/.gemini/config/mcp_config.json', '~/.config/opencode/opencode.json', '~/.cursor/mcp.json']);
-  plan = await mi.planInstall({ tools: 'claude,codex,agy,opencode,cursor', scope: 'project', project: proj, name: 'x' });
-  assert.deepEqual(plan.targets.map((t) => t.file.replace(/\\/g, '/')), ['~/.claude.json', '~/work/app/.codex/config.toml', '~/work/app/.agents/plugins/baton-mcp/mcp_config.json', '~/work/app/opencode.json', '~/work/app/.cursor/mcp.json']);
+  let plan = await mi.planInstall({ tools: 'claude,codex,agy,opencode', scope: 'global', name: 'x' });
+  assert.deepEqual(plan.targets.map((t) => t.file.replace(/\\/g, '/')), ['~/.claude.json', '~/.codex/config.toml', '~/.gemini/config/mcp_config.json', '~/.config/opencode/opencode.json']);
+  plan = await mi.planInstall({ tools: 'claude,codex,agy,opencode', scope: 'project', project: proj, name: 'x' });
+  assert.deepEqual(plan.targets.map((t) => t.file.replace(/\\/g, '/')), ['~/.claude.json', '~/work/app/.codex/config.toml', '~/work/app/.agents/plugins/baton-mcp/mcp_config.json', '~/work/app/opencode.json']);
   assert.equal(plan.targets[1].trusted, false, 'new folder is not trusted by Codex');
   plan = await mi.planInstall({ tools: 'claude', scope: 'project', project: proj, share: '1' });
   assert.equal(plan.targets[0].file.replace(/\\/g, '/'), '~/work/app/.mcp.json');
@@ -126,14 +122,14 @@ try {
   const spec = { transport: 'stdio', command: process.execPath, args: [fake], env: { FAKE_TOKEN: 'good-secret-123' } };
   let res = await mi.writeServer('fake', spec, NO_CLAUDE, mi.parseWhere({ scope: 'global' }));
   assert(res.every((x) => x.ok), JSON.stringify(res));
-  assert.equal(json(J('.cursor/mcp.json')).mcpServers.fake.env.FAKE_TOKEN, 'good-secret-123');
+  assert.equal(json(J('.gemini/config/mcp_config.json')).mcpServers.fake.env.FAKE_TOKEN, 'good-secret-123');
   assert.deepEqual(json(J('.config/opencode/opencode.json')).mcp.fake.command, [process.execPath, fake]);
   assert.match(read(J('.codex/config.toml')), /\[mcp_servers\.fake\]\ncommand = /);
   res = await mi.writeServer('fake', { ...spec, env: { FAKE_TOKEN: 'good-secret-123', HERE: '1' } }, NO_CLAUDE, mi.parseWhere({ scope: 'project', project: proj }), { trustCodex: true });
   assert(res.every((x) => x.ok && !x.replaced), JSON.stringify(res));
   assert.equal(json(path.join(proj, '.agents/plugins/baton-mcp/plugin.json')).name, 'baton-mcp', 'Antigravity plugin manifest');
-  assert(json(path.join(proj, '.agents/plugins/baton-mcp/mcp_config.json')).mcpServers.fake);
-  assert(json(path.join(proj, 'opencode.json')).$schema && json(path.join(proj, '.cursor/mcp.json')).mcpServers.fake.env.HERE === '1');
+  assert.equal(json(path.join(proj, '.agents/plugins/baton-mcp/mcp_config.json')).mcpServers.fake.env.HERE, '1');
+  assert(json(path.join(proj, 'opencode.json')).$schema);
   assert.match(read(path.join(proj, '.codex/config.toml')), /\[mcp_servers\.fake\]/);
   assert(mi.codexTrusted(proj), 'trusted on request');
   assert.match(read(J('.codex/config.toml')), /\[mcp_servers\.fake\][\s\S]*\[projects\.".*app"\]\ntrust_level = "trusted"/);
@@ -143,10 +139,10 @@ try {
     assert.equal(s?.scope, 'project', `${t}: the project's copy wins in the project`);
     assert.equal(effectiveServer(t, home, 'fake')?.scope, 'user', `${t}: elsewhere the global one`);
   }
-  res = await mi.writeServer('fake', spec, ['cursor'], mi.parseWhere({ scope: 'project', project: proj }));
-  assert(res[0].replaced && fs.existsSync(path.join(proj, '.cursor/mcp.json.baton-backup')), 'replacing backs up');
-  assert.equal(json(path.join(proj, '.cursor/mcp.json')).mcpServers.fake.env.HERE, undefined);
-  res = await mi.writeServer('old', { transport: 'sse', url: `${base}/sse`, headers: {} }, ['codex', 'cursor'], mi.parseWhere({ scope: 'global' }));
+  res = await mi.writeServer('fake', spec, ['agy'], mi.parseWhere({ scope: 'project', project: proj }));
+  assert(res[0].replaced && fs.existsSync(path.join(proj, '.agents/plugins/baton-mcp/mcp_config.json.baton-backup')), 'replacing backs up');
+  assert.equal(json(path.join(proj, '.agents/plugins/baton-mcp/mcp_config.json')).mcpServers.fake.env.HERE, undefined);
+  res = await mi.writeServer('old', { transport: 'sse', url: `${base}/sse`, headers: {} }, ['codex', 'agy'], mi.parseWhere({ scope: 'global' }));
   assert.deepEqual(res.map((x) => x.ok), [false, true], 'Codex has no SSE transport');
   fs.writeFileSync(path.join(proj, 'opencode.jsonc'), '{}');
   const p2 = J('work', 'two');
@@ -154,10 +150,10 @@ try {
   fs.writeFileSync(path.join(p2, 'opencode.jsonc'), '{}');
   res = await mi.writeServer('fake', spec, ['opencode'], mi.parseWhere({ scope: 'project', project: p2 }));
   assert(!res[0].ok && /jsonc/.test(res[0].error), 'opencode.jsonc is left alone');
-  fs.writeFileSync(J('.cursor/mcp.json'), '{ broken');
-  res = await mi.writeServer('z', spec, ['cursor'], mi.parseWhere({ scope: 'global' }));
+  fs.writeFileSync(J('.gemini/config/mcp_config.json'), '{ broken');
+  res = await mi.writeServer('z', spec, ['agy'], mi.parseWhere({ scope: 'global' }));
   assert(!res[0].ok && /JSON/.test(res[0].error), 'a broken file is not overwritten');
-  assert.equal(read(J('.cursor/mcp.json')), '{ broken');
+  assert.equal(read(J('.gemini/config/mcp_config.json')), '{ broken');
 
   // ---- the protocol test
   let pr = await mp.probeServer(spec, { cwd: home });
@@ -205,25 +201,25 @@ try {
   // ---- a whole job: test -> write -> ask each CLI
   const poll = async (id) => { for (let i = 0; i < 600; i++) { const j = mc.mcpJob(id); if (j.status !== 'running') return j; await new Promise((x) => setTimeout(x, 100)); } throw new Error('job hung'); };
   const form = { name: 'fake2', target: `"${process.execPath}" "${fake}"`, pairs: 'FAKE_TOKEN={{TOKEN}}', inputs: [{ key: 'TOKEN', secret: true }] };
-  let job = await poll((await mc.startInstall({ form, values: { TOKEN: 'nope-nope-nope' }, tools: ['cursor'], scope: 'project', project: proj })).id);
+  let job = await poll((await mc.startInstall({ form, values: { TOKEN: 'nope-nope-nope' }, tools: ['agy'], scope: 'project', project: proj })).id);
   assert.equal(job.status, 'probe-failed', 'nothing written when the test fails');
-  assert(!json(path.join(proj, '.cursor/mcp.json')).mcpServers.fake2);
+  assert(!json(path.join(proj, '.agents/plugins/baton-mcp/mcp_config.json')).mcpServers.fake2);
   assert(!JSON.stringify(job).includes('nope-nope-nope'));
   let git = true;
   try { execFileSync('git', ['init', '-q', proj], { stdio: 'ignore' }); } catch { git = false; }
-  job = await poll((await mc.startInstall({ form, values: { TOKEN: 'good-secret-123' }, tools: ['cursor', 'opencode', 'codex'], scope: 'project', project: p2 })).id);
+  job = await poll((await mc.startInstall({ form, values: { TOKEN: 'good-secret-123' }, tools: ['agy', 'opencode', 'codex'], scope: 'project', project: p2 })).id);
   assert.equal(job.status, 'done', JSON.stringify(job));
   assert.equal(job.probe.status, 'ok');
   const by = Object.fromEntries(job.results.map((x) => [x.tool, x]));
-  assert(by.cursor.write.ok && by.cursor.verify.status === 'ok', JSON.stringify(by.cursor));
+  assert(by.agy.write.ok && by.agy.verify.status === 'ok', JSON.stringify(by.agy));
   assert(!by.opencode.write.ok, 'opencode.jsonc in that folder');
   assert(by.codex.write.ok && by.codex.verify.status === 'warn' && by.codex.verify.code === 'trust' || (by.codex.verify.how === 'file'), JSON.stringify(by.codex));
   assert(!JSON.stringify(job).includes('good-secret-123'), 'the job never shows the secret');
-  job = await poll((await mc.startInstall({ form, values: { TOKEN: 'good-secret-123' }, tools: ['cursor'], scope: 'project', project: proj })).id);
+  job = await poll((await mc.startInstall({ form, values: { TOKEN: 'good-secret-123' }, tools: ['agy'], scope: 'project', project: proj })).id);
   if (git) assert.deepEqual(job.warnings.map((w) => w.code), ['git'], 'token in a file git would commit');
-  job = await poll((await mc.startInstall({ form, values: { TOKEN: 'bad-bad-bad' }, tools: ['cursor'], scope: 'global', force: true })).id);
+  job = await poll((await mc.startInstall({ form, values: { TOKEN: 'bad-bad-bad' }, tools: ['opencode'], scope: 'global', force: true })).id);
   assert(job.status === 'done' && job.forced && job.probe.status === 'fail', 'force writes it anyway');
-  await assert.rejects(mc.startInstall({ form, values: {}, tools: ['cursor'] }), 'required input');
+  await assert.rejects(mc.startInstall({ form, values: {}, tools: ['agy'] }), 'required input');
   await assert.rejects(mc.startInstall({ form, values: { TOKEN: 'x' }, tools: [] }));
 
   // ---- pasted snippets and commands (no AI), masking for the AI
@@ -256,12 +252,11 @@ try {
   // ---- per-CLI rendering, its self-check, and the preview (secrets never shown)
   const wG = mi.parseWhere({ scope: 'global' });
   const stdioSpec = { transport: 'stdio', command: 'npx', args: ['-y', 'a b'], env: { K: 'v' } };
-  for (const t of ['claude', 'codex', 'agy', 'opencode', 'cursor']) {
+  for (const t of ['claude', 'codex', 'agy', 'opencode']) {
     const r = mi.renderFor(t, 'srv', stdioSpec, wG);
     assert.deepEqual(mi.checkRendered(t, r), [], `${t} stdio renders valid`);
     assert.deepEqual(mi.checkRendered(t, mi.renderFor(t, 'srv', { transport: 'http', url: 'https://h.dev/mcp', headers: { A: 'b' } }, wG)), [], `${t} http renders valid`);
   }
-  assert.equal(JSON.parse(mi.renderFor('cursor', 's', stdioSpec, wG).text).mcpServers.s.type, 'stdio', 'Cursor lists type as required for stdio');
   assert.equal(JSON.parse(mi.renderFor('opencode', 's', { transport: 'http', url: 'https://h.dev/mcp', headers: { A: 'b' } }, wG).text).mcp.s.oauth, false, 'header auth turns OpenCode OAuth off');
   assert.deepEqual(mi.checkRendered('opencode', { lang: 'json', text: '{"mcp":{"s":{"type":"local","command":"npx"}}}' }), ['opencode: fields'], 'catches a string command');
   const pv = mi.previewInstall({ form: { name: 'w', target: 'https://h.dev/mcp', pairs: 'Authorization: Bearer {{T}}\nX-Api-Key: plain-secret-1', inputs: [{ key: 'T', secret: true }] }, values: { T: 'real-token-123' }, tools: ['claude', 'codex', 'opencode'] });
@@ -328,6 +323,5 @@ try {
   const h = getKV('mcp_health', {}) || {};
   for (const k of healthKeys()) delete h[k];
   setKV('mcp_health', h);
-  await fsp.rm(home, { recursive: true, force: true });
 }
 process.exit(0);

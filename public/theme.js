@@ -12,7 +12,7 @@
     rose: { name: 'Rosé Pine', light: ['#faf4ed','#fffaf3','#f2e9e1','#575279','#6d6787','#79718e','#a33e60','#ffffff','#493347'], dark: ['#191724','#211f30','#2d2940','#e0def4','#c5bfd9','#a69dbd','#ebbcba','#392333','#16131f'] },
   };
   const tokens = ['bg','surface','surface-2','text','text-2','text-3','accent','accent-ink','palette-sidebar'];
-  const extraTokens = ['surface-3','border','accent-soft','code-bg','user-bubble','user-ink','ok','warn','danger','claude','codex','agy','opencode','cursor','shadow'];
+  const extraTokens = ['surface-3','border','accent-soft','code-bg','user-bubble','user-ink','ok','warn','danger','claude','codex','agy','opencode','shadow'];
   const validPalette = value => value === 'default' || Object.hasOwn(palettes, value);
   let palette = 'default';
   const valid = value => ['system', 'light', 'dark'].includes(value);
@@ -42,7 +42,7 @@
         danger: dark ? '#f598a5' : '#b3374d',
         claude: dark ? '#efa990' : '#a34f30', codex: dark ? '#8ed5b6' : '#28715d',
         agy: dark ? '#9abaff' : '#3a5fa9', opencode: dark ? '#ccacf1' : '#8055a5',
-        cursor: 'var(--text-2)', shadow: 'none',
+        shadow: 'none',
       };
       Object.entries(extras).forEach(([token, value]) => root.style.setProperty(`--${token}`, value));
     } else {

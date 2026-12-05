@@ -6,30 +6,26 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { selfIsolate } from './lib-test-home.mjs';
 
-const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'baton-skillhome-'));
-process.env.HOME = home;
-process.env.USERPROFILE = home;
-process.env.BATON_NO_SHELL_ENV = '1';
-for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME']) delete process.env[k];
+const home = selfIsolate(import.meta.url);
 
 const sc = await import('../server/skill-create.js');
 const { frontmatter, invalidateSkills, skillsReport } = await import('../server/skills.js');
-const made = [];
 const J = (...p) => path.join(home, ...p);
 const u = (s) => s.replace(/\\/g, '/'); // shortHome keeps Windows separators
-try {
+{
   // ---- where skills go: the fewest folders every chosen CLI reads
-  const all = ['claude', 'codex', 'agy', 'opencode', 'cursor'];
+  const all = ['claude', 'codex', 'agy', 'opencode'];
   let plan = sc.planTargets(all, 'global');
-  assert.deepEqual(plan.map((x) => x.dir), [J('.claude/skills'), J('.codex/skills'), J('.gemini/config/skills'), J('.cursor/skills')]);
+  assert.deepEqual(plan.map((x) => x.dir), [J('.claude/skills'), J('.codex/skills'), J('.gemini/config/skills')]);
   assert.deepEqual(plan[0].tools, ['claude', 'opencode'], 'OpenCode reads ~/.claude/skills');
   assert.deepEqual(sc.planTargets(['codex', 'opencode'], 'global').map((x) => x.dir), [J('.agents/skills')], 'one shared folder');
   const proj = J('work', 'app');
   await fsp.mkdir(proj, { recursive: true });
   plan = sc.planTargets(all, 'project', proj);
-  assert.deepEqual(plan.map((x) => x.dir), [path.join(proj, '.claude/skills'), path.join(proj, '.agents/skills')]);
-  assert.deepEqual(plan[1].tools, ['codex', 'agy', 'opencode']);
+  assert.deepEqual(plan.map((x) => x.dir), [path.join(proj, '.agents/skills'), path.join(proj, '.claude/skills')]);
+  assert.deepEqual(plan[0].tools, ['codex', 'agy', 'opencode']);
   assert.throws(() => sc.planTargets([], 'global'));
   assert.throws(() => sc.checkRoot(home), 'home itself is not a project');
   assert.throws(() => sc.checkRoot(os.tmpdir()), 'outside home');
@@ -92,7 +88,6 @@ rm -rf /
   assert.equal(frontmatter(fs.readFileSync(J('.codex/skills/release-notes/SKILL.md'), 'utf8')).description, d.description);
   await assert.rejects(sc.saveSkill(draft), (e) => e.code === 'EXISTS');
   r = await sc.saveSkill({ ...draft, body: '# v2', overwrite: true });
-  made.push(...r.backups);
   assert.equal(r.backups.length, 2);
   assert.match(fs.readFileSync(J('.claude/skills/release-notes/SKILL.md'), 'utf8'), /# v2/);
   await assert.rejects(sc.saveSkill({ ...draft, name: 'Bad Name' }));
@@ -111,17 +106,15 @@ rm -rf /
   assert.deepEqual(src.files.map((f) => f.path), ['scripts/log.sh']);
   assert.deepEqual(src.readers, ['claude', 'opencode']);
   r = await sc.saveSkill({ editId: mine.id, description: 'Edited.', body: '# v3', files: [{ path: 'references/notes.md', content: 'n' }], remove: ['scripts/log.sh'] });
-  made.push(r.backup);
   assert(!fs.existsSync(script) && fs.existsSync(J('.claude/skills/release-notes/references/notes.md')));
   assert.equal(frontmatter(fs.readFileSync(J('.claude/skills/release-notes/SKILL.md'), 'utf8')).description, 'Edited.');
 
   // ---- copy to other CLIs, then delete
-  r = await sc.copySkill(mine.id, ['claude', 'agy', 'cursor']);
-  assert.deepEqual(r.results.map((x) => [u(x.dir), x.ok]), [['~/.gemini/config/skills/release-notes', true], ['~/.cursor/skills/release-notes', true]]);
-  assert(fs.existsSync(J('.cursor/skills/release-notes/references/notes.md')));
+  r = await sc.copySkill(mine.id, ['claude', 'agy']);
+  assert.deepEqual(r.results.map((x) => [u(x.dir), x.ok]), [['~/.gemini/config/skills/release-notes', true]]);
+  assert(fs.existsSync(J('.gemini/config/skills/release-notes/references/notes.md')));
   await assert.rejects(sc.copySkill(mine.id, ['claude']), 'already reads it');
   r = await sc.deleteSkill(mine.id);
-  made.push(r.backup);
   assert(!fs.existsSync(J('.claude/skills/release-notes')));
   assert(fs.existsSync(path.join(r.backup.replace(/^~/, home), 'SKILL.md')), 'backed up');
   fs.mkdirSync(J('.claude/skills/synced/x/y'), { recursive: true });
@@ -131,7 +124,4 @@ rm -rf /
   assert(syncedSkill && !(await sc.skillSource(syncedSkill.id)), 'synced skills are not editable');
   await assert.rejects(sc.deleteSkill(syncedSkill.id));
   console.log('skill-create checks passed');
-} finally {
-  for (const b of made) if (b) await fsp.rm(b.replace(/^~/, home), { recursive: true, force: true });
-  await fsp.rm(home, { recursive: true, force: true });
 }

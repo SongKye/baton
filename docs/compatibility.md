@@ -13,7 +13,6 @@ was verified with** for each CLI. The source of truth is `server/compat.json`. T
 | Codex | Supported | **0.172.0** (2026-11-28) | — | — |
 | Antigravity | Supported | **1.5.13** (2026-11-21) | — | — |
 | OpenCode | Supported | **2.3.2** (2026-11-21) | — | — |
-| Cursor | Unverified | — | — | — |
 <!-- /compat-table -->
 
 Each cell is the newest version verified **on that OS** (and when). Linux is verified every week
@@ -113,11 +112,6 @@ sessions into OpenCode 2's tables on the next start).
 
 Verified with the free models (no sign-in). OpenCode has no subscription limits, so there is no limits step.
 
-### Cursor (unverified)
-
-`cursor-agent -p --output-format stream-json --resume --model --force`, `~/.cursor/chats/*/store.db`,
-`~/.cursor/mcp.json`. Not verified against a live install.
-
 ## Verified per release, and update buttons
 
 **`server/compat.json` ships inside each Baton release, and that copy is what the release calls verified.** The
@@ -159,7 +153,6 @@ Each CLI needs different settings for "auto" (measured on Linux with the same si
 | Codex | workspace-write sandbox + network + the repo's git folder and package caches writable | 2/6: no git commit, network or caches | 6/6; home and other folders stay read-only |
 | Antigravity | `--mode accept-edits` + allow rules for git, npm, node, python and similar tools (no `rm`, no `command(*)`) | 0/6: every shell command denied, the turn ended without a reply | commands of the allowed tools run; `> file` redirection, `rm` and other programs still need Full |
 | OpenCode | `--agent build` (Full adds `--auto`) | 4/6: folders outside the project blocked | unchanged; Full now really approves everything (it used to equal Auto) |
-| Cursor | no flag (Full: `--force`) | not verified | not verified |
 
 Antigravity's `--mode auto` exists but is not offered on every account (it falls back to a sandbox without git or network).
 

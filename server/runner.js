@@ -1,4 +1,4 @@
-// Spawns Claude / Codex / Antigravity / OpenCode / Cursor CLIs headlessly and normalizes their streaming output
+// Spawns Claude / Codex / Antigravity / OpenCode CLIs headlessly and normalizes their streaming output
 // into a small event vocabulary the UI understands:
 //   {t:'session', id}            session id became known (new sessions)
 //   {t:'text', text}             assistant text delta
@@ -19,13 +19,14 @@ import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import { summarizeTool } from './sources/common.js';
 import { agyArtifactsInArgs, agyArtifactBlock } from './sources/agy.js';
-import { getKV, setKV, patchSessionMeta } from './store.js';
+import { getKV, setKV, patchSessionMeta, sessionTitle } from './store.js';
 import { codexDefaultFallback } from './providers.js';
 import { clip, ONESHOT_DIR, ROOT } from './util.js';
 import { noteMcpStatus, stripJsonc, isServer } from './mcp.js';
 import { createRunEvents } from './run-events.js';
-import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlock, tomlString } from './permissions.js';
+import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlock, codexNetworkBlocked, codexSandboxDisabled, normalizePerm, tomlString } from './permissions.js';
 import { normalizeAskQuestions } from './mcp-ask.js';
+import { assertWorkspaceUsable } from './worktrees.js';
 
 const runs = new Map();         // runId -> run
 const activeByKey = new Map();  // "<tool>:<sessionId>" -> runId
@@ -40,6 +41,16 @@ bus.setMaxListeners(100);
 
 export const childPids = new Set();
 
+// When Baton's own runs of each session started and ended. A run killed hard (Stop escalating to SIGKILL, OOM) never
+// writes OpenCode's idle entry, so its session stays "busy" in opencode.db; this tells live.js that busy was ours.
+const runSpans = new Map(); // "<tool>:<id>" -> { startedAt, endedAt }
+export function batonRunSpan(key) { return runSpans.get(key) || null; }
+export function rememberRunSpan(key, startedAt, endedAt) {
+  runSpans.delete(key);
+  runSpans.set(key, { startedAt, endedAt });
+  if (runSpans.size > 500) runSpans.delete(runSpans.keys().next().value); // oldest first
+}
+
 /** Test hook (scripts/compat-smoke.mjs): sees every raw JSON event a CLI streams, before parsing. */
 export const rawTap = { fn: null };
 
@@ -47,12 +58,17 @@ export const rawTap = { fn: null };
 export function childEnv(extra = {}) {
   const env = { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', ...extra };
   for (const k of Object.keys(env)) {
-    if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_') || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT' || k.startsWith('CODEX_THREAD') || k === 'CODEX_SANDBOX' || k === 'OPENCODE' || k === 'CURSOR_AGENT') delete env[k];
+    if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_') || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT' || k.startsWith('CODEX_THREAD') || k === 'CODEX_SANDBOX' || k === 'OPENCODE') delete env[k];
   }
   return env;
 }
 
 export function getRun(id) { return runs.get(id) || null; }
+/** Baton runs of `tool` starting a new session whose id hasn't arrived yet: [{ cwd, startedAt }]. */
+export function pendingNewRuns(tool) {
+  return [...runs.values()].filter((r) => r.tool === tool && r.status === 'running' && !r.sessionId && r.cwd)
+    .map((r) => ({ cwd: r.cwd, startedAt: r.startedAt }));
+}
 export function activeRunFor(key) {
   const id = activeByKey.get(key);
   const r = id && runs.get(id);
@@ -61,10 +77,14 @@ export function activeRunFor(key) {
 export function listRuns() {
   return [...runs.values()].map(publicRun).sort((a, b) => b.startedAt - a.startedAt);
 }
+/** A run's session name, read live so a rename made while it runs shows up in the pill and the alerts. */
+export function runTitle(r) {
+  return r.sessionId ? sessionTitle(`${r.tool}:${r.sessionId}`, r.title) : r.title;
+}
 export function publicRun(r) {
   return {
     id: r.id, tool: r.tool, sessionId: r.sessionId, cwd: r.cwd, status: r.status, startedAt: r.startedAt,
-    endedAt: r.endedAt, prompt: clip(r.prompt, 200), model: r.model, perm: r.perm, error: r.error, title: r.title,
+    endedAt: r.endedAt, prompt: clip(r.prompt, 200), model: r.model, perm: r.perm, error: r.error, title: runTitle(r),
     waiting: Boolean(r.pendingAsk?.input?.questions?.length || r.deferredAsk?.questions?.length),
   };
 }
@@ -142,6 +162,12 @@ const OPENCODE_RUN = ['run', '--format', 'json', '--standalone'];
 
 // OpenCode 1 rejects the flags above by printing its yargs usage ("opencode run [message..]") and exiting 1.
 const OPENCODE_V1_USAGE = /^opencode run \[message\.\.\]/m;
+
+// A run that stopped on the CLI's usage/rate limit. Wording drifts between CLI versions, e.g. Claude Code
+// went from "5-hour limit reached ∙ resets 3pm" to "You've hit your 5-hour limit · resets 1:20pm (Asia/Seoul)",
+// so allow a few words between "hit/reached your" and "limit".
+const LIMIT_ERROR = /rate.?limit|usage limit|limit (?:reached|exceeded)|(?:hit|reached) your (?:[\w-]+ ){0,3}limits?\b|\b(?:5-hour|weekly|daily|session) limit\b|quota|exceeded your|exhausted your|resource.?exhausted|out of (?:credits|tokens)|\b429\b|too many requests|resets? (?:at|in)\b/i;
+export function isLimitError(text) { return LIMIT_ERROR.test(String(text || '')); }
 const opencodeV1Error = () => tr('OpenCode 1은 더 이상 지원하지 않아요. 설정 → 시작하기에서 OpenCode를 업데이트해주세요');
 
 const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
@@ -208,20 +234,6 @@ function opencodeCmd({ sessionId, model, effort, perm, prompt, images, askMcp })
   return { bin: 'opencode', args, stdin: prompt, env };
 }
 
-function cursorCmd({ sessionId, model, perm, prompt, images, cwd }) {
-  if (images?.length) {
-    const rel = images.map((im) => `- ${path.relative(cwd, im.path)}`).join('\n');
-    prompt = `${prompt}\n\n[Attached images — open these files to view them]\n${rel}`;
-  }
-  if (perm === 'plan') prompt = `${prompt}\n\n(Plan only: do not modify files or run commands that change anything.)`;
-  const args = ['-p', '--output-format', 'stream-json'];
-  if (sessionId) args.push('--resume', sessionId);
-  if (model) args.push('--model', model);
-  if (perm === 'full') args.push('--force');
-  args.push(prompt);
-  return { bin: 'cursor-agent', args, stdin: null };
-}
-
 // ---------- stream parsers ----------
 function claudeParser(run) {
   const toolIdx = new Map();
@@ -279,6 +291,8 @@ function claudeParser(run) {
 
 function codexParser(run) {
   const blocked = []; // commands the sandbox stopped (Codex reports them as plain failures)
+  const sandboxOff = codexSandboxDisabled(run.perm, run.cwd);
+  const networkBlocked = codexNetworkBlocked(run.perm, run.cwd);
   return (e) => {
     const it = e.item || {};
     if (e.type === 'thread.started' && e.thread_id) run.setSession(e.thread_id);
@@ -292,7 +306,7 @@ function codexParser(run) {
       else if (it.type === 'reasoning') run.emit({ t: 'thinking' });
       else if (it.type === 'command_execution') {
         run.emit({ t: 'tool_done', error: it.exit_code ? it.exit_code !== 0 : false });
-        const b = run.perm !== 'full' && codexSandboxBlock(it);
+        const b = !sandboxOff && codexSandboxBlock(it, { networkBlocked });
         if (b) blocked.push(b);
       }
       else if (it.type === 'file_change') {
@@ -347,8 +361,12 @@ function agyParser(run) {
   };
 }
 
+// Only match OpenCode's own tool permission refusals (not remote 403 Forbidden / 405 Method Not Allowed errors).
+const OPENCODE_DENIED = /permission(?:s)?\s+(?:denied|rejected|blocked)|rejected by user|external_directory/i;
+
 function opencodeParser(run) {
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
+  const denied = [];
   return (e) => {
     if (e.sessionID) run.setSession(e.sessionID);
     const p = e.part || {};
@@ -357,56 +375,43 @@ function opencodeParser(run) {
     else if (e.type === 'tool_use' || e.type === 'tool') {
       const st = p.state || {};
       run.emit({ t: 'tool', name: p.tool || 'tool', summary: summarizeTool(p.tool, st.input || {}) || st.title || '' });
-      if (st.status === 'completed' || st.status === 'error') run.emit({ t: 'tool_done', error: st.status === 'error' });
+      if (st.status === 'completed' || st.status === 'error') {
+        run.emit({ t: 'tool_done', error: st.status === 'error' });
+        if (st.status === 'error' && run.perm !== 'full') {
+          const errText = String(st.error || st.output || '');
+          if (OPENCODE_DENIED.test(errText) && !/\b(?:EACCES|EPERM)\b/.test(errText)) denied.push(p.tool || 'tool');
+        }
+      }
     } else if (e.type === 'step_finish' && p.tokens) {
       usage.input_tokens += p.tokens.input || 0;
       usage.output_tokens += (p.tokens.output || 0) + (p.tokens.reasoning || 0);
       usage.cache_read_tokens += p.tokens.cache?.read || 0;
-      run.result = { ok: true, result: run.lastText, usage, cost: p.cost };
+      run.result = { ok: true, result: run.lastText, usage, cost: p.cost, denied };
     } else if (e.type === 'error') {
       const err = e.error || {};
-      run.result = { ok: false, error: err.data?.message || err.message || err.name || 'error' };
+      const msg = err.data?.message || err.message || err.name || 'error';
+      run.result = { ok: false, error: msg, denied };
     }
   };
 }
 
-function cursorParser(run) {
-  let inText = false;
-  return (e) => {
-    if (e.session_id) run.setSession(e.session_id);
-    if (e.type === 'system' && e.subtype === 'init') { if (e.model) run.model = run.model || e.model; }
-    else if (e.type === 'assistant') {
-      for (const c of e.message?.content || []) {
-        if (c.type === 'text' && c.text) { run.emit({ t: 'text', text: c.text }); run.lastText = (run.lastText || '') + c.text; inText = true; }
-      }
-    } else if (e.type === 'tool_call') {
-      if (inText) { run.emit({ t: 'text_end' }); inText = false; }
-      const tc = e.tool_call || {};
-      const kind = Object.keys(tc)[0] || 'tool';
-      const name = kind.replace(/ToolCall$/, '');
-      if (e.subtype === 'started') run.emit({ t: 'tool', name, summary: summarizeTool(name, tc[kind]?.args || {}) });
-      else if (e.subtype === 'completed') run.emit({ t: 'tool_done', error: Boolean(tc[kind]?.result?.error || tc[kind]?.result?.rejected) });
-    } else if (e.type === 'result') {
-      if (inText) { run.emit({ t: 'text_end' }); inText = false; }
-      run.result = { ok: !e.is_error && e.subtype !== 'error', result: e.result || run.lastText, error: e.is_error ? (e.result || e.subtype) : null, usage: e.usage };
-    }
-  };
-}
-
-const BUILDERS = { claude: claudeCmd, codex: codexCmd, agy: agyCmd, opencode: opencodeCmd, cursor: cursorCmd };
-const PARSERS = { claude: claudeParser, codex: codexParser, agy: agyParser, opencode: opencodeParser, cursor: cursorParser };
+const BUILDERS = { claude: claudeCmd, codex: codexCmd, agy: agyCmd, opencode: opencodeCmd };
+const PARSERS = { claude: claudeParser, codex: codexParser, agy: agyParser, opencode: opencodeParser };
 
 // ---------- run lifecycle ----------
 export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, model, effort, perm, title, images, initialEvents = null }) {
   if (!TOOL_IDS.includes(tool)) throw new Error('unknown tool');
   if (!prompt || !prompt.trim()) throw new Error('empty prompt');
   if (!binFor(tool)) throw new Error(tr('{name}가 설치되어 있지 않아요. 설정 → 시작하기에서 설치할 수 있어요', { name: tool }));
+  const validPerm = normalizePerm(tool, perm);
+  if (cwd) assertWorkspaceUsable(cwd);
   if (sessionId) {
     const existing = activeRunFor(`${tool}:${sessionId}`);
     if (existing) throw Object.assign(new Error(tr('이 세션은 이미 응답 중이에요')), { code: 'BUSY', runId: existing.id });
   }
   const runId = crypto.randomUUID();
-  let askToken = askEndpointUrl && MCP_ASK_TOOLS.has(tool) ? crypto.randomBytes(24).toString('hex') : null;
+  // In "native" mode, don't inject Baton's MCP auto-approval overrides — respect the user's own CLI policy completely.
+  let askToken = validPerm !== 'native' && askEndpointUrl && MCP_ASK_TOOLS.has(tool) ? crypto.randomBytes(24).toString('hex') : null;
   let askTokenFile = null;
   let askMcp = askToken ? { script: MCP_ASK_SCRIPT, url: askEndpointUrl, token: askToken } : null;
   if (askMcp && tool === 'opencode') {
@@ -421,7 +426,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
       askMcp = null;
     }
   }
-  const opts = { sessionId, model, effort, perm, prompt: wirePrompt || prompt, images, cwd, askMcp };
+  const opts = { sessionId, model, effort, perm: validPerm, prompt: wirePrompt || prompt, images, cwd, askMcp };
   let cmd;
   try {
     cmd = BUILDERS[tool](opts);
@@ -432,7 +437,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
   const eventLog = createRunEvents();
 
   const run = {
-    id: runId, tool, sessionId: sessionId || null, cwd, prompt, model: model || null, reqModel: model || null, effort: effort || null, images: images?.length || 0, perm: perm || 'auto',
+    id: runId, tool, sessionId: sessionId || null, cwd, prompt, model: model || null, reqModel: model || null, effort: effort || null, images: images?.length || 0, perm: validPerm,
     title: title || null, status: 'running', startedAt: Date.now(), endedAt: null, events: eventLog.events, eventLog, result: null, error: null,
     stderr: '', listeners: new Set(), child: null, lastText: '', askToken, askTokenFile, askMcp: Boolean(askMcp), structuredAsk: false, deferredAsk: null,
   };
@@ -516,13 +521,19 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
     run.status = ok ? 'done' : 'error';
     run.error = error;
     // ran into the CLI's usage/rate limit? the UI offers to hand the session to another CLI
-    run.limited = !ok && /rate.?limit|usage limit|limit (?:reached|exceeded)|quota|exceeded your|out of (?:credits|tokens)|\b429\b|too many requests|hit your limit|resets? (?:at|in)/i.test(`${error || ''} ${run.stderr.slice(-2000)}`);
+    run.limited = !ok && isLimitError(`${error || ''} ${run.stderr.slice(-2000)}`);
+    if (!spawnErr && run.sessionId && run.result !== null) {
+      try { patchSessionMeta(`${tool}:${run.sessionId}`, { last_perm: validPerm }); } catch { /* ignore */ }
+    }
     const denied = [...new Set(res.denied || [])];
     run.denied = denied;
     run.emit({ t: 'done', ok, error, denied, limited: run.limited, hasMcpAsk: Boolean(run.deferredAsk), result: res.result ? clip(res.result, 4000) : null, cost: res.cost ?? null, usage: res.usage ?? null, durationMs: run.endedAt - run.startedAt });
     if (run.askToken) runByAskToken.delete(run.askToken);
     if (run.askTokenFile) fs.unlink(run.askTokenFile, () => {});
-    if (run.sessionId) activeByKey.delete(`${tool}:${run.sessionId}`);
+    if (run.sessionId) {
+      activeByKey.delete(`${tool}:${run.sessionId}`);
+      rememberRunSpan(`${tool}:${run.sessionId}`, run.startedAt, run.endedAt);
+    }
     bus.emit('run_end', run);
     setTimeout(() => { run.listeners.clear(); runs.delete(run.id); eventLog.dispose(); }, 45 * 60 * 1000).unref();
   };
@@ -599,14 +610,14 @@ process.once('exit', () => {
 
 /**
  * The session a one-shot call left behind in the CLI's own storage, read from its JSON output
- * (OpenCode: `sessionID` on every event; Antigravity: `conversation_id`; Cursor: `session_id`). Claude and Codex
+ * (OpenCode: `sessionID` on every event; Antigravity: `conversation_id`). Claude and Codex
  * don't save one-shot sessions. Returns null when none is found.
  */
 export function oneShotSessionId(tool, out) {
-  if (!['opencode', 'agy', 'cursor'].includes(tool)) return null;
+  if (!['opencode', 'agy'].includes(tool)) return null;
   for (const line of String(out).split('\n')) {
     let e; try { e = JSON.parse(line); } catch { continue; }
-    const id = e?.sessionID || e?.conversation_id || e?.session_id || e?.part?.sessionID;
+    const id = e?.sessionID || e?.conversation_id || e?.part?.sessionID;
     if (typeof id === 'string' && id) return id;
   }
   return null;
@@ -614,7 +625,7 @@ export function oneShotSessionId(tool, out) {
 
 /**
  * One-shot, non-persisted completion (project briefs, skill drafts, connection checks). Resolves to the final text.
- * Always runs in Baton's own one-shot folder, outside every project: OpenCode / Antigravity / Cursor keep these
+ * Always runs in Baton's own one-shot folder, outside every project: OpenCode / Antigravity keep these
  * calls as real sessions (no "don't save" flag), so the session is also hidden, and the indexer drops anything
  * recorded in that folder as a safety net.
  */
@@ -627,12 +638,6 @@ export function oneShot({ tool, model, effort, prompt, timeoutMs = 180000, signa
       bin = 'opencode';
       args = [...OPENCODE_RUN, '--archived', '--agent', 'plan']; // archived: kept out of OpenCode's own session lists
       if (model) args.push('--model', opencodeModelArg(model, effort));
-    } else if (tool === 'cursor') {
-      bin = 'cursor-agent';
-      args = ['-p', '--output-format', 'json'];
-      if (model) args.push('--model', model);
-      args.push(prompt);
-      stdin = false;
     } else if (tool === 'codex') {
       bin = 'codex';
       args = ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '-c', 'sandbox_mode="read-only"'];

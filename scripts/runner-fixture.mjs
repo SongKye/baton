@@ -72,6 +72,19 @@ function run(input) {
     emit({ type: 'item.completed', item: { type: 'command_execution', command: "/bin/bash -lc 'git commit -qm x'", exit_code: 128, aggregated_output: "fatal: Unable to create '/p/.git/index.lock': Read-only file system" } });
     emit({ type: 'item.completed', item: { type: 'command_execution', command: "/bin/bash -lc 'npm test'", exit_code: 1, aggregated_output: '1 failing' } });
   }
+  if (scenario.name === 'dns_fail' && tool === 'codex') {
+    emit({ type: 'item.completed', item: { type: 'command_execution', command: "/bin/bash -lc 'curl https://example.com'", exit_code: 6, aggregated_output: 'curl: (6) Could not resolve host: example.com' } });
+  }
+  if (scenario.name === 'opencode_denied' && tool === 'opencode') {
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'rm -rf /tmp/x' }, error: 'Permission denied: external_directory' } } });
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'git push' }, error: 'remote: 403 Forbidden' } } });
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'read', state: { status: 'error', input: { filePath: '/etc/shadow' }, error: 'EACCES: permission denied, open \'/etc/shadow\'' } } });
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'read', state: { status: 'error', input: { filePath: 'missing.txt' }, error: 'ENOENT: no such file' } } });
+  }
+  if (scenario.name === 'opencode_403' && tool === 'opencode') {
+    emit({ type: 'error', sessionID: 'oc-403', error: { message: 'HTTP 403 Forbidden: invalid API key' } });
+    return;
+  }
   if (scenario.name === 'slow') {
     text('first');
     const timer = setInterval(() => {

@@ -27,5 +27,8 @@
   :root[data-palette]:not([data-palette="default"]) .tabbar:has(.studio-brand) > a { color: #c9cbd6; }
   :root[data-palette]:not([data-palette="default"]) .side-cmd,
   :root[data-palette]:not([data-palette="default"]) .side-toggle,
-  :root[data-palette]:not([data-palette="default"]) .side-run { color: #d7d9e2; }
+  :root[data-palette]:not([data-palette="default"]) .side-run,
+  :root[data-palette]:not([data-palette="default"]) .tabbar .side-usage-btn { color: #d7d9e2; }
+  :root[data-palette]:not([data-palette="default"]) .tabbar .side-usage-btn.on svg.i { stroke: #f3f3f8; }
+  :root[data-palette]:not([data-palette="default"]) .side-usage-btn .su-dot { border-color: var(--palette-sidebar); }
 }

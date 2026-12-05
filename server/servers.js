@@ -18,6 +18,7 @@ import { spawn } from 'node:child_process';
 import { getKV, setKV } from './store.js';
 import { listPortsCached, invalidatePorts, stopPort, shareToPhone } from './ports.js';
 import { projectRoot } from './projects.js';
+import { groupOf, workspaceFor } from './worktrees.js';
 import { childEnv } from './runner.js';
 import { IS_WIN, IS_LINUX, which, sh } from './platform.js';
 import { DATA_DIR, ROOT, shortHome, HOME } from './util.js';
@@ -101,7 +102,7 @@ export function looksLikeDevServer(p) {
   if (p.unit && /\.service$/.test(p.unit) && !/^baton(-srv-[\w-]+)?\.service$/.test(p.unit)) return false;
   if (/code-server|codex|gnome-|adb\b|language.?server|tsserver|esbuild --service|playwright|chrome|electron/i.test(p.cmd || '')) return false;
   // The AI CLIs themselves open short-lived local ports (auth callbacks, model lists…).
-  if (/^(claude|codex|agy|antigravity|gemini|opencode|cursor-agent)$/.test(String(p.name || '').split(' ')[0])) return false;
+  if (/^(claude|codex|agy|antigravity|gemini|opencode)$/.test(String(p.name || '').split(' ')[0])) return false;
   if (p.startedAt && Date.now() - p.startedAt < MIN_LIVE_MS) return false; // skip 1-2s test port flickers
   return true;
 }
@@ -150,6 +151,13 @@ async function observeNow() {
 }
 
 // ---------------------------------------------------------------- list
+/** A server in a separate work area (#137) is listed under its project, labelled with the work area's branch. */
+const areaLabel = (dir) => { const w = dir && workspaceFor(dir); return w ? { branch: w.branch, name: w.name || w.branch } : null; };
+
+/**
+ * Saved and running dev servers; with `project`, those of that project including its work areas. Start/stop and
+ * "is this mine" checks stay per folder (projectRoot), so a work area never stops another work area's server.
+ */
 export async function listServers({ project } = {}) {
   const { ports } = await listPortsCached();
   await observe(ports);
@@ -159,12 +167,12 @@ export async function listServers({ project } = {}) {
   for (const s of list) {
     if (s.cwd === ROOT && /server[\\/]index\.js/.test(s.cmd)) continue; // registered by an older build
     const root = projectRoot(s.cwd) || s.cwd;
-    if (project && root !== project) continue;
+    if (project && groupOf(root) !== project) continue;
     const live = ports.find((p) => p.port === s.port);
     const ours = live && (!live.dir || sameDir(live.dir, s.cwd) || (live.project && sameDir(live.project, root)));
     if (ours) claimedPorts.add(s.port);
     out.push({
-      id: s.id, saved: true, port: s.port, cmd: s.cmd, label: prettyCmd(s.cmd), cwd: shortHome(s.cwd), rawCwd: s.cwd, project: root,
+      id: s.id, saved: true, port: s.port, cmd: s.cmd, label: prettyCmd(s.cmd), cwd: shortHome(s.cwd), rawCwd: s.cwd, project: groupOf(root), workspace: areaLabel(s.cwd),
       title: (ours && live.page?.title) || s.title || null,
       enabled: Boolean(s.enabled), auto: Boolean(s.auto), added: s.added, seen: s.seen || null,
       running: Boolean(ours),
@@ -183,10 +191,10 @@ export async function listServers({ project } = {}) {
   // Surface currently running dev servers ephemerally (vanish when stopped unless the user pins them).
   for (const p of ports) {
     if (claimedPorts.has(p.port) || !looksLikeDevServer(p)) continue;
-    if (project && p.project !== project) continue;
+    if (project && groupOf(p.project) !== project) continue;
     const cmd = argvToCmd(p.argv) || p.cmd || '';
     out.push({
-      id: null, saved: false, port: p.port, cmd, label: prettyCmd(cmd) || p.name || '', cwd: shortHome(p.dir), rawCwd: p.dir, project: p.project,
+      id: null, saved: false, port: p.port, cmd, label: prettyCmd(cmd) || p.name || '', cwd: shortHome(p.dir), rawCwd: p.dir, project: groupOf(p.project), workspace: areaLabel(p.dir),
       title: p.page?.title || null,
       enabled: false, auto: false, added: null, seen: Date.now(),
       running: true,
@@ -384,7 +392,10 @@ const realpathNative = (p) => (fs.realpathSync.native ? fs.realpathSync.native(p
 /** Resolve a proposed cwd inside the project boundary (prevents path/symlink escape). */
 export function resolveProposalCwd(rawCwd, { sessionCwd, projectRoot: projRoot } = {}) {
   const base = expandHome(sessionCwd || projRoot || '');
-  const boundary = expandHome(projRoot || (base ? (projectRoot(base) || base) : ''));
+  // A session in a separate work area (#137) is grouped under the original project, but its files — and so the
+  // servers it may start — are in its own folder: that folder is the boundary, never the original checkout.
+  const area = base ? workspaceFor(base) : null;
+  const boundary = area ? area.path : expandHome(projRoot || (base ? (projectRoot(base) || base) : ''));
   if (!base || !boundary || !fs.existsSync(boundary)) throw new Error(tr('프로젝트 폴더를 찾을 수 없어요'));
   const raw = String(rawCwd || '.').trim();
   if (raw.includes('\0') || /[\r\n]/.test(raw)) throw new Error(tr('올바르지 않은 폴더 경로예요'));
@@ -415,7 +426,7 @@ export async function validateProposal({ sessionCwd, projectRoot: projRoot, cwd,
   const safety = classifyServerCommand(cmd);
   const verifiedScript = safety.ok ? isKnownProjectScript(resolvedCwd, cmd) : false;
   const pNum = Number(port);
-  const servers = await listServers({ project });
+  const servers = await listServers({ project: groupOf(project) });
   const existing = servers.find((x) => x.rawCwd === resolvedCwd && x.port === pNum)
     || servers.find((x) => x.rawCwd === resolvedCwd && x.cmd.trim() === String(cmd || '').trim())
     || servers.find((x) => x.running && x.rawCwd === resolvedCwd && x.web)

@@ -275,7 +275,7 @@ export function createDesktopWorkspace(deps) {
     if (chosen?.kind === 'pick-folder') {
       // Ask for the folder first; cancelling leaves the current screen as it was
       const projects = await api('/api/projects').then((d) => d.items || []).catch(() => []);
-      const suggestions = projects.filter((p) => !p.archived).map((p) => ({ value: p.path, label: p.name, desc: p.path }));
+      const suggestions = projects.filter((p) => !p.archived && !p.missing).map((p) => ({ value: p.path, label: p.name, desc: p.path }));
       const cwd = await folderPicker(G.state?.settings?.defaultCwd || G.state?.defaultCwd || '~', { suggestions, allowNew: false });
       chosen = cwd ? { kind: 'new', cwd } : null;
     }
@@ -337,7 +337,7 @@ export function createDesktopWorkspace(deps) {
 
     if (pane.kind === 'new') {
       pane.ctrl = mountNewChatPane(el, {
-        tool: pane.tool, cwd: pane.cwd, from: pane.from, attach: pane.attach, label: pane.label, prefillId: pane.prefillId, prompt: pane.prompt,
+        tool: pane.tool, cwd: pane.cwd, shortcut: pane.shortcut, from: pane.from, attach: pane.attach, label: pane.label, prefillId: pane.prefillId, prompt: pane.prompt,
         ...callbacks,
       });
     } else {
@@ -373,7 +373,7 @@ export function createDesktopWorkspace(deps) {
   function replacePane(pane, spec) {
     try { pane.ctrl?.destroy?.(); } catch { /* ignore */ }
     pane.el.innerHTML = '';
-    Object.assign(pane, { projectId: undefined, kind: spec.kind, tool: spec.tool, id: spec.id, cwd: spec.cwd, from: spec.from, attach: spec.attach, label: spec.label, prefillId: spec.prefillId, prompt: spec.prompt });
+    Object.assign(pane, { projectId: undefined, kind: spec.kind, tool: spec.tool, id: spec.id, cwd: spec.cwd, shortcut: spec.shortcut, from: spec.from, attach: spec.attach, label: spec.label, prefillId: spec.prefillId, prompt: spec.prompt });
     const callbacks = {
       isPrimary: panes[0]?.uid === pane.uid,
       splitMode: panes.length > 1,
@@ -401,7 +401,7 @@ export function createDesktopWorkspace(deps) {
       onPromotedToChat: (tool, sid) => replacePane(pane, { kind: 'chat', tool, id: sid }),
     };
     pane.ctrl = pane.kind === 'new'
-      ? mountNewChatPane(pane.el, { tool: pane.tool, cwd: pane.cwd, from: pane.from, attach: pane.attach, label: pane.label, prefillId: pane.prefillId, prompt: pane.prompt, ...callbacks })
+      ? mountNewChatPane(pane.el, { tool: pane.tool, cwd: pane.cwd, shortcut: pane.shortcut, from: pane.from, attach: pane.attach, label: pane.label, prefillId: pane.prefillId, prompt: pane.prompt, ...callbacks })
       : mountChatPane(pane.el, { tool: pane.tool, id: pane.id, ...callbacks });
     focusPane(pane.uid);
   }
@@ -645,14 +645,14 @@ export function createDesktopWorkspace(deps) {
         if (out.filter((x) => x.kind === 'session').length >= (needle ? 14 : 6)) break;
       }
       for (const p of cmdkCache.projects) {
-        if (!needle && p.archived) continue;
+        if (!needle && (p.archived || p.missing)) continue;
         if (!match(`${p.name} ${p.path || ''}`)) continue;
         out.push({
           group: t('프로젝트'),
           kind: 'project',
           icon: glyph('folder'),
           title: p.name,
-          sub: p.path || '',
+          sub: `${p.path || ''}${p.missing ? ` · ${t('폴더 없음')}` : ''}`,
           run: () => { location.hash = `#/p/${encodeURIComponent(p.id)}`; },
         });
         if (out.filter((x) => x.kind === 'project').length >= (needle ? 10 : 5)) break;

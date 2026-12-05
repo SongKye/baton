@@ -3,7 +3,7 @@
 // Every few seconds, for each followed session: the transcript file growing = working;
 // Claude's own registry says idle (or the file has been quiet for a while) after work = finished.
 import fsp from 'node:fs/promises';
-import { notifyAllowed, getSettings, addEvent } from './store.js';
+import { notifyAllowed, getSettings, addEvent, sessionTitle } from './store.js';
 import { getSnapshot, forceRefresh } from './indexer.js';
 import { liveSessions } from './live.js';
 import { activeRunFor, bus } from './runner.js';
@@ -14,7 +14,7 @@ import { clip } from './util.js';
 import { tr } from './i18n.js';
 
 const TICK = 4000;
-const QUIET_MS = { claude: 6000, codex: 15000, agy: 15000, opencode: 15000, cursor: 15000 };
+const QUIET_MS = { claude: 6000, codex: 15000, agy: 15000, opencode: 15000 };
 const RECENT_MS = 3 * 3600_000; // follow sessions touched in the last 3 hours (plus anything live)
 // Keyed by session key + file: the same session id can exist in several files (e.g. leftover fixtures
 // in different project folders), and sharing one entry made their mtimes look like fresh activity.
@@ -27,7 +27,7 @@ export async function mtimeOf(s) {
   if (isOpencodeDbRef(s.file)) return s.updated; // a db row, not a file: there is nothing to stat
   let m = 0;
   try { m = (await fsp.stat(s.file)).mtimeMs; } catch { /* gone */ }
-  if (s.tool === 'agy' || s.tool === 'cursor') {
+  if (s.tool === 'agy') {
     // Merely opening a WAL-mode SQLite db (the CLI starting up, Baton or a test reading it) touches the
     // empty -wal file. Only a WAL holding data means something was written.
     try {
@@ -60,7 +60,7 @@ export function watchStep(st, { now, mtime, updated = 0, busy = false, quietMs }
 
 /**
  * What the "did new messages arrive" check compares. Sources set `progress` from conversation records only
- * (Claude/Codex: newest user/assistant message time, Cursor: newest message rowid), so usage events, title
+ * (Claude/Codex: newest user/assistant message time), so usage events, title
  * changes and other bookkeeping don't count. Sources without it fall back to `updated`.
  */
 export function progressOf(s) {
@@ -97,8 +97,8 @@ async function tick() {
     if (!transcriptAdvanced(st, progressOf(fresh))) continue; // file touched, no new messages
     const allowed = notifyAllowed(key, { project: s.project, cwd: s.cwd });
     const body = clip(String(fresh.lastReply || tr('응답이 끝났어요')).replace(/\s+/g, ' '), 140);
-    if (!allowed) { addEvent('watch_done', fromLine(s.tool, fresh.model), `✅ ${clip(fresh.title || tr('세션'), 40)}\n${body}`, `/#/s/${s.tool}/${encodeURIComponent(s.id)}`, { quiet: true }); continue; }
-    notify({ kind: 'watch_done', title: fromLine(s.tool, fresh.model), body: `✅ ${clip(fresh.title || tr('세션'), 40)}\n${body}`, url: `/#/s/${s.tool}/${encodeURIComponent(s.id)}`, tag: `watch-${key}` }).catch(() => {});
+    if (!allowed) { addEvent('watch_done', fromLine(s.tool, fresh.model), `✅ ${clip(sessionTitle(key, fresh.title) || tr('세션'), 40)}\n${body}`, `/#/s/${s.tool}/${encodeURIComponent(s.id)}`, { quiet: true }); continue; }
+    notify({ kind: 'watch_done', title: fromLine(s.tool, fresh.model), body: `✅ ${clip(sessionTitle(key, fresh.title) || tr('세션'), 40)}\n${body}`, url: `/#/s/${s.tool}/${encodeURIComponent(s.id)}`, tag: `watch-${key}` }).catch(() => {});
   }
   const keep = new Set(watched.map((s) => `${s.key}\0${s.file}`));
   for (const k of state.keys()) if (!keep.has(k)) state.delete(k);

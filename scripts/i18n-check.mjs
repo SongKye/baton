@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dict = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/en.json'), 'utf8'));
-const files = ['public/app.js', 'public/workspace.js', ...fs.readdirSync(path.join(ROOT, 'server')).filter((f) => f.endsWith('.js')).map((f) => `server/${f}`),
+const files = ['public/app.js', 'public/routines.js', 'public/workspace.js', ...fs.readdirSync(path.join(ROOT, 'server')).filter((f) => f.endsWith('.js')).map((f) => `server/${f}`),
   ...fs.readdirSync(path.join(ROOT, 'server/sources')).map((f) => `server/sources/${f}`)];
 const re = /\btr?\(\s*'((?:[^'\\]|\\.)*)'/g;
 const used = new Set();
@@ -16,7 +16,7 @@ for (const f of files) {
   const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
   for (const m of src.matchAll(re)) {
     const k = m[1].replace(/\\'/g, "'");
-    if (/[가-힣]/.test(k)) used.add(k);
+    if (/[가-힣]/.test(k) || k in dict) used.add(k);
   }
 }
 const missing = [...used].filter((k) => !(k in dict));

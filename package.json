@@ -1,7 +1,7 @@
 {
   "name": "baton",
-  "version": "0.15.0",
-  "description": "One dashboard for your AI coding sessions — Claude Code, Codex, Antigravity, OpenCode and Cursor. Resume any session from desktop or phone.",
+  "version": "0.16.0",
+  "description": "One dashboard for your AI coding sessions — Claude Code, Codex, Antigravity and OpenCode. Resume any session from desktop or phone.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -23,7 +23,7 @@
     "node": ">=22.13"
   },
   "dependencies": {
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "marked": "^18.3.0",
     "web-push": "^3.6.7"
   },

@@ -1,11 +1,13 @@
 // Baton — mobile-first PWA front-end (no build step).
-import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=4';
+import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=5';
+import { createRoutinesUI } from './routines.js?v=7';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const app = $('#app');
 let WS = null;
+let ROUTINES = null;
 app.addEventListener('error', (event) => {
   if (event.target.matches?.('.uimgs a img')) event.target.closest('a').hidden = true;
 }, true);
@@ -14,25 +16,47 @@ app.addEventListener('error', (event) => {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const TOOL = {
   claude: { name: 'Claude', short: 'C' }, codex: { name: 'Codex', short: 'X' }, agy: { name: 'Antigravity', short: 'A' },
-  opencode: { name: 'OpenCode', short: 'O' }, cursor: { name: 'Cursor', short: 'U' },
+  opencode: { name: 'OpenCode', short: 'O' },
 };
+const toolOf = (id) => TOOL[id] || { name: String(id || '?'), short: String(id || '?').slice(0, 1).toUpperCase() || '?' };
 const TOOL_IDS = () => Object.keys(TOOL);
 /** Tools installed on this machine (falls back to all while state is loading). */
 const INSTALLED = () => { const l = (G.state?.tools || []).filter((x) => x.installed).map((x) => x.id); return l.length ? l : TOOL_IDS(); };
 const PERM = {
-  plan: { label: t('계획만'), desc: t('읽기만 하고 파일은 바꾸지 않아요') },
-  auto: { label: t('자동'), desc: t('프로젝트 안의 수정·명령·git·설치·네트워크는 바로 실행, 프로젝트 밖과 위험한 작업은 막아요') },
+  plan: { label: t('읽기 전용'), desc: t('파일을 바꾸지 않고 읽기·분석·계획만 해요') },
+  auto: { label: t('자동'), desc: t('일상적인 개발 작업을 자동으로 진행해요') },
   full: { label: t('전체 허용'), desc: t('제한 없이 모든 명령과 수정을 승인해요. 주의!') },
 };
-/** What "auto" actually covers for each CLI (server/permissions.js), shown under the option in the picker. */
-const PERM_AUTO_NOTE = {
-  claude: t('위험한지 Claude가 판단해서 안전한 작업만 자동 승인해요'),
-  codex: t('샌드박스 안에서 실행돼요. 프로젝트·git·패키지 캐시 밖에는 쓸 수 없어요'),
-  agy: t('git·npm·node·python 같은 개발 도구만 실행돼요. rm과 `> 파일` 리다이렉트는 막혀요'),
-  opencode: t('프로젝트 폴더 밖의 파일은 막혀요'),
-  cursor: t('Cursor에서는 확인되지 않았어요. 명령 실행에는 전체 허용이 필요할 수 있어요'),
+const PERM_TIER_TITLE = {
+  plan: () => t('읽기 전용'),
+  auto: () => t('자동'),
+  native: () => t('CLI 설정'),
+  full: () => t('전체 허용'),
 };
-const permDesc = (tool, id) => (id === 'auto' && PERM_AUTO_NOTE[tool] ? `${PERM.auto.desc} · ${PERM_AUTO_NOTE[tool]}` : PERM[id]?.desc || '');
+const isDevPermUi = () => G.state?.settings?.permUiMode === 'developer';
+const permCatalog = (tool) => G.state?.permissions?.[tool]?.options || Object.entries(PERM).map(([id, p]) => ({
+  id, tier: id, simple: true, simpleLabel: p.label, label: p.label, native: '', boundary: '', desc: p.desc, danger: id === 'full',
+}));
+const permStatusOf = (tool) => G.state?.permissions?.[tool]?.status || null;
+const defaultPermOf = (tool) => {
+  const s = G.state?.settings;
+  const opts = permCatalog(tool);
+  const tp = s?.toolPerms?.[tool];
+  if (tp && opts.some((o) => o.id === tp)) return tp;
+  const def = s?.defaultPerm || 'auto';
+  return opts.some((o) => o.id === def) ? def : 'auto';
+};
+const permOptionOf = (tool, id) => {
+  const opts = permCatalog(tool);
+  return opts.find((o) => o.id === id) || opts.find((o) => o.id === 'auto') || opts[0];
+};
+const permChipLabel = (tool, id) => {
+  const opt = permOptionOf(tool, id);
+  if (!opt) return t('자동');
+  if (isDevPermUi()) return opt.label;
+  return opt.simple ? opt.simpleLabel : opt.label;
+};
+const permTierClass = (tool, id) => `perm-${permOptionOf(tool, id)?.tier || 'auto'}`;
 const ICON = {
   back: '<svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>',
   more: '<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>',
@@ -108,6 +132,7 @@ const TOOL_ICON = {
   ports: '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><path d="m8 8.5 2 1.5-2 1.5M12.5 11.5H16"/></svg>',
   repos: '<svg class="i" viewBox="0 0 24 24"><circle cx="6" cy="5.5" r="2.2"/><circle cx="6" cy="18.5" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.7v8.6"/><path d="M18 10.2c0 4-6 3.3-11 6.6"/></svg>',
   skills: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3.5l2.4 5 5.4.6-4 3.7 1.1 5.4L12 15.5l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6z"/></svg>',
+  routines: '<svg class="i" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2"/><circle cx="4.5" cy="12" r="1.2"/><circle cx="4.5" cy="18" r="1.2"/></svg>',
   mcp: '<svg class="i" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg>',
   usage: '<svg class="i" viewBox="0 0 24 24"><path d="M4 20h16"/><rect x="5" y="11" width="3.5" height="6" rx="1"/><rect x="10.25" y="6" width="3.5" height="11" rx="1"/><rect x="15.5" y="13" width="3.5" height="4" rx="1"/></svg>',
   sched: '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.5 2"/><path d="M4.5 4.5 7 3M19.5 4.5 17 3"/></svg>',
@@ -137,7 +162,14 @@ function fmtDur(ms) { const s = Math.floor(ms / 1000); return s < 60 ? t('{s}초
 const md = (text) => {
   try {
     const html = window.marked.parse(String(text || ''), { breaks: true, gfm: true });
-    return window.DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
+    const body = window.DOMPurify.sanitize(html, { RETURN_DOM: true });
+    for (const link of body.querySelectorAll('a[href]')) {
+      const href = link.getAttribute('href').trim();
+      if (!href || href.startsWith('#') || /^(mailto|tel|sms):/i.test(href)) continue;
+      link.setAttribute('target', '_blank');
+      link.setAttribute('rel', 'noopener noreferrer');
+    }
+    return body.innerHTML;
   } catch { return esc(text); }
 };
 
@@ -339,20 +371,51 @@ function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
     footer: `<button class="btn ghost" data-cancel>${t('취소')}</button><button class="btn primary" data-select disabled>${t('이 폴더 선택')}</button>`,
     onMount: (el, close) => {
       let current = null, serial = 0, navigation = 0, timer;
+      const remoteCache = new Map();
       const list = $('[data-folders]', el), search = $('[data-search]', el), select = $('[data-select]', el);
+      const fetchRemote = (q) => {
+        const hit = remoteCache.get(q);
+        if (hit) return hit;
+        const p = api('/api/dirs?q=' + encodeURIComponent(q))
+          .then((r) => {
+            const items = (r.items || []).map((x) => ({ value: x.path, label: x.name, desc: x.path, workspace: x.workspace || null }));
+            remoteCache.set(q, { done: true, items });
+            return items;
+          })
+          .catch(() => {
+            remoteCache.delete(q);
+            return [];
+          });
+        remoteCache.set(q, p);
+        return p;
+      };
+      const renderRows = (q, extra = [], loading = false) => {
+        if (!current) return;
+        const showHidden = $('[data-hidden]', el).checked;
+        const folders = current.items.filter((x) => (showHidden || !x.hidden) && (!q || x.name.toLowerCase().includes(q)));
+        const localKnown = suggestions.filter((x) => !q || `${x.label} ${x.value}`.toLowerCase().includes(q));
+        const known = [...localKnown];
+        for (const x of extra) {
+          if (!known.some((k) => k.value === x.value)) known.push(x);
+        }
+        const rows = [...folders.map((x) => ({ value: x.path, label: x.name, desc: x.path })), ...known.filter((x) => !folders.some((f) => f.path === x.value))];
+        list.innerHTML = rows.map((x, i) => `<button class="opt-row" data-folder="${i}"><span class="oi">${glyph(x.workspace ? 'branch' : 'folder')}</span><div class="l"><b>${esc(x.label)}</b><span>${esc(x.desc || x.value)}</span></div><span>›</span></button>`).join('')
+          || `<p class="small muted">${loading ? t('불러오는 중…') : t('일치하는 폴더가 없어요')}</p>`;
+        $$('[data-folder]', el).forEach((b) => b.onclick = () => open(rows[+b.dataset.folder].value));
+      };
       const draw = async () => {
         const id = ++serial, q = search.value.trim().toLowerCase();
         if (!current) return;
-        let known = suggestions.filter((x) => !q || `${x.label} ${x.value}`.toLowerCase().includes(q));
-        {
-          try { const r = await api('/api/dirs?q=' + encodeURIComponent(q)); known = [...known, ...r.items.filter((x) => !known.some((k) => k.value === x.path)).map((x) => ({ value: x.path, label: x.name, desc: x.path }))]; }
-          catch { /* Browsing the current directory remains available. */ }
+        const cached = remoteCache.get(q);
+        if (cached?.done) {
+          renderRows(q, cached.items, false);
+          return;
         }
-        if (id !== serial) return;
-        const folders = current.items.filter((x) => ($('[data-hidden]', el).checked || !x.hidden) && (!q || x.name.toLowerCase().includes(q)));
-        const rows = [...folders.map((x) => ({ value: x.path, label: x.name, desc: x.path })), ...known.filter((x) => !folders.some((f) => f.path === x.value))];
-        list.innerHTML = rows.map((x, i) => `<button class="opt-row" data-folder="${i}"><span class="oi">${glyph('folder')}</span><div class="l"><b>${esc(x.label)}</b><span>${esc(x.desc || x.value)}</span></div><span>›</span></button>`).join('') || `<p class="small muted">${t('일치하는 폴더가 없어요')}</p>`;
-        $$('[data-folder]', el).forEach((b) => b.onclick = () => open(rows[+b.dataset.folder].value));
+        // Render direct children of the current folder immediately; append /api/dirs recommendations once ready.
+        renderRows(q, [], true);
+        const extra = await fetchRemote(q);
+        if (id !== serial || !current) return;
+        renderRows(q, extra, false);
       };
       const open = async (path) => {
         const id = ++navigation;
@@ -398,7 +461,7 @@ function folderPicker(initial, { suggestions = [], allowNew = true } = {}) {
 function promptSheet(title, value = '', { multiline = false, placeholder = '', okLabel = '' } = {}) {
   const field = multiline ? `<textarea placeholder="${esc(placeholder)}">${esc(value)}</textarea>` : `<input type="text" value="${esc(value)}" placeholder="${esc(placeholder)}">`;
   return sheet({
-    title, body: `<div style="padding:0 8px">${field}</div>`, footer: `<button class="btn ghost" data-x>${t('취소')}</button><button class="btn primary" data-ok>${okLabel || t('저장')}</button>`,
+    title, className: multiline ? 'sheet-note' : '', body: `<div style="padding:0 8px">${field}</div>`, footer: `<button class="btn ghost" data-x>${t('취소')}</button><button class="btn primary" data-ok>${okLabel || t('저장')}</button>`,
     onMount: (el, close) => {
       const f = $('input,textarea', el); setTimeout(() => f.focus(), 250);
       $('[data-x]', el).onclick = () => close(undefined);
@@ -416,6 +479,7 @@ async function loadState() {
     G.state = await api('/api/state');
     normalizeAgyCatalog(G.state.catalogs?.agy);
     for (const x of G.state.tools || []) if (TOOL[x.id]) TOOL[x.id].installed = x.installed;
+    window.dispatchEvent(new CustomEvent('baton:tools', { detail: { tools: G.state.tools || [] } }));
     updateRunPill(G.state.runs);
     updateAttentionBadge(G.state.attention?.count || 0);
     refreshHomeAttention(G.state.attention?.sig);
@@ -766,7 +830,15 @@ const routes = [
   [/^#\/cleanup$/, viewCleanup, 'tools'],
   [/^#\/trash$/, viewTrash, 'tools'],
   [/^#\/scheduled$/, viewScheduled, 'tools'],
+  [/^#\/routines$/, () => ROUTINES.viewRoutines(), 'tools'],
+  [/^#\/routines\/new$/, () => ROUTINES.viewRoutineEdit(null), 'tools'],
+  // handlers get the capture groups, already decoded
+  [/^#\/routines\/edit\/(.+)$/, ([id]) => ROUTINES.viewRoutineEdit(id), 'tools'],
+  [/^#\/routines\/run\/(.+)$/, ([id]) => ROUTINES.viewRoutineRun(id), 'tools'],
 ];
+
+let readyNav = 0, refreshingNav = 0;
+const PAGE_REFRESH = '.topbar [data-view-refresh]';
 
 async function render() {
   const raw = location.hash || '#/';
@@ -785,8 +857,8 @@ async function render() {
   G.lastRaw = raw;
   const keepY = refresh ? Math.round(getPageScrollY()) : 0;
   app.style.minHeight = '';
+  if (refresh) G.restore = { ...G.restore, y: keepY };
   if (keepY > 0) {
-    G.restore = { ...G.restore, y: keepY };
     if (!MOBILE_SHELL.matches) app.style.minHeight = `${document.documentElement.scrollHeight}px`; // don't let the skeleton shrink the desktop page
   }
   G.navCount = (G.navCount || 0) + 1;
@@ -802,12 +874,53 @@ async function render() {
     try { await fn(m.slice(1).map(decodeURIComponent), params); drawRunPill(); }
     catch (e) { console.error(e); if (navCount === G.navCount) app.innerHTML = `<div class="empty" style="padding-top:30vh"><b>${t('불러오지 못했어요')}</b>${esc(e.message)}<br><br><button class="btn" onclick="location.reload()">${t('다시 시도')}</button></div>`; }
     const unlock = () => { if (navCount === G.navCount) app.style.minHeight = ''; };
-    if (navCount === G.navCount) { if (tab !== null && G.restore.y > 0) restoreScroll(G.restore.y, unlock); else unlock(); repaint(); }
+    if (navCount === G.navCount) {
+      readyNav = navCount;
+      const refreshBtn = $(PAGE_REFRESH);
+      if (refreshBtn && refreshingNav !== navCount) refreshBtn.disabled = false;
+      if (tab !== null && G.restore.y > 0) restoreScroll(G.restore.y, unlock); else unlock();
+      repaint();
+    }
     return;
   }
   location.hash = '#/';
 }
 window.addEventListener('hashchange', render);
+
+const refreshScreen = () => Promise.all([render(), loadState()]);
+
+function refreshButton({ disabled = false, loading = false } = {}) {
+  const label = esc(t('새로고침'));
+  return `<button type="button" class="icon-btn" data-view-refresh title="${label}" aria-label="${label}"${disabled ? ' disabled' : ''}${loading ? ' aria-busy="true"' : ''}>${ICON.refresh}</button>`;
+}
+
+function bindRefreshButton(button, refresh) {
+  button.onclick = async () => {
+    if (button.hasAttribute('aria-busy')) return;
+    button.setAttribute('aria-busy', 'true');
+    try { await refresh(); }
+    catch (e) { if (button.isConnected) toast(e.message, true); }
+    finally { button.removeAttribute('aria-busy'); }
+  };
+}
+
+async function refreshPage() {
+  const restoreFocus = document.activeElement === $(PAGE_REFRESH);
+  const nav = G.navCount + 1;
+  refreshingNav = nav;
+  try { await refreshScreen(); }
+  finally {
+    if (refreshingNav === nav) refreshingNav = 0;
+    if (G.navCount === nav) {
+      const button = $(PAGE_REFRESH);
+      if (button) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        if (restoreFocus && document.activeElement === document.body) button.focus({ preventScroll: true });
+      }
+    }
+  }
+}
 
 // ---------------------------------------------------------------- pull to refresh (touch only)
 // List screens don't poll, and the installed app has no browser pull-to-refresh (body has overscroll-behavior: none).
@@ -861,22 +974,24 @@ window.addEventListener('hashchange', render);
     const el = indicator();
     el.style.transition = ''; el.style.opacity = '1'; el.style.transform = 'translate(-50%, 42px)';
     el.classList.add('busy');
-    try { await Promise.all([render(), loadState()]); } finally { busy = false; hide(); }
+    try { await refreshScreen(); } finally { busy = false; hide(); }
   };
   document.addEventListener('touchend', end);
   document.addEventListener('touchcancel', () => { unlisten(); y0 = null; pulling = false; dy = 0; hide(); });
 })();
 
-function shell({ title, sub = '', right = '', fab = true }) {
+function shell({ title, sub = '', right = '', fab = true, refresh = refreshPage }) {
   const unread = G.state?.unread || 0;
   app.innerHTML = `
     <header class="topbar">
       <div style="flex:1;min-width:0"><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
       ${right}
+      ${refresh ? refreshButton({ disabled: readyNav !== G.navCount, loading: refreshingNav === G.navCount }) : ''}
       <a class="icon-btn" href="#/inbox" aria-label="${t('알림')}">${ICON.bell}${unread ? `<span class="badge-dot">${unread > 9 ? '9+' : unread}</span>` : ''}</a>
     </header>
     <main class="view" id="view"></main>
     ${fab ? `<a class="fab" href="#/new">${ICON.plus}${t('새 세션')}</a>` : ''}`;
+  if (refresh) bindRefreshButton($(PAGE_REFRESH), refresh);
   return $('#view');
 }
 
@@ -910,12 +1025,101 @@ function sessionRow(s, { showProject = true, focusAttention = false } = {}) {
   const rowCls = focusAttention && attInfo ? `srow srow-attn ${attInfo.cls}` : 'srow';
   const previewCls = focusAttention && attInfo ? `p attn-p ${attInfo.cls}` : 'p';
   return `<a class="${rowCls}" href="#/s/${s.tool}/${encodeURIComponent(s.id)}">
-    <div class="tool-avatar ${s.tool}">${TOOL[s.tool].short}${s.live ? `<i class="live-dot ${s.running || s.terminal === 'busy' ? 'busy' : ''}"></i>` : ''}</div>
+    <div class="tool-avatar ${esc(s.tool)}">${esc(toolOf(s.tool).short)}${s.live ? `<i class="live-dot ${s.running || s.terminal === 'busy' ? 'busy' : ''}"></i>` : ''}</div>
     <div class="body">
       <div class="t">${s.pinned ? '<span>📌</span>' : ''}<span class="tt">${esc(s.title)}</span>${s.unseen ? '<i class="unseen"></i>' : ''}</div>
-      <div class="m"><span>${TOOL[s.tool].name}</span>${showProject && s.project ? `<span>· ${esc(projectName(s.project))}</span>` : ''}<span>· ${ago(focusAttention && s.attention?.at ? s.attention.at : s.updated)}</span>${flags.join('')}</div>
+      <div class="m"><span>${esc(toolOf(s.tool).name)}</span>${showProject && s.project ? `<span>· ${esc(projectName(s.project))}</span>` : ''}${wsFlag(s.workspace)}<span>· ${ago(focusAttention && s.attention?.at ? s.attention.at : s.updated)}</span>${flags.join('')}</div>
       ${preview ? `<div class="${previewCls}">${esc(preview)}</div>` : ''}
     </div><span class="srow-acts"><span class="srow-split" role="button" tabindex="0" title="${t('옆 창에 분할 열기')}" aria-label="${t('옆 창에 분할 열기')}">${WS_ICON.split}</span><span class="srow-more" role="button" tabindex="0" aria-label="${t('세션 메뉴')}">${ICON.more}</span></span></a>`;
+}
+/** A separate work area (#137): its own folder and branch. Shown wherever a session or server lives in one. */
+/** A work area's chip always shows its real branch (the user's own words stay in the tooltip). */
+function wsFlag(w) {
+  if (!w) return '';
+  const named = w.name && w.name !== w.branch ? `${w.name} · ` : '';
+  // switched to another branch outside Baton: show the branch the AI will really work on
+  if (w.moved && !w.gone) {
+    const tip = t('지금 {current} 브랜치예요 (처음 만든 브랜치: {branch})', { current: w.current, branch: w.branch });
+    return `<span class="flag ws moved" title="${esc(named + tip)}">${glyph('alert', 'inl')}<span>${esc(`${w.branch} → ${w.current}`)}</span></span>`;
+  }
+  const tip = w.gone ? t('정리된 작업 공간 · {branch}', { branch: w.branch }) : `${w.branch} · ${w.path || ''}`;
+  return `<span class="flag ws${w.gone ? ' gone' : ''}" title="${esc(named + tip)}">${glyph('branch', 'inl')}<span>${esc(w.branch)}</span></span>`;
+}
+/** Same rule as the server's slugify(): the branch name a work-area name turns into ('' = Baton picks one). */
+function wsSlug(name) {
+  const s = String(name || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').split('-').filter(Boolean).slice(0, 5).join('-').slice(0, 40).replace(/-+$/, '');
+  if (s.length < 2) return '';
+  return /^(assets-src|assets|concept|scratchpad|node_modules|dist|build)$/.test(s) ? `${s}-work` : s;
+}
+const WS_BRANCH_PREFIXES = ['feat', 'fix', 'refactor', 'chore', 'docs', 'test', 'perf', 'style', 'ci', 'build', 'revert'];
+function isValidWsPrefix(p) { return p === '' || p === 'auto' || WS_BRANCH_PREFIXES.includes(p); }
+function wsPrefixOptionsHtml(selected = 'auto') {
+  return [
+    `<option value="auto"${selected === 'auto' ? ' selected' : ''}>${t('자동')}</option>`,
+    ...WS_BRANCH_PREFIXES.map((p) => `<option value="${p}"${selected === p ? ' selected' : ''}>${p}/</option>`),
+    `<option value=""${selected === '' ? ' selected' : ''}>${t('접두사 없음')}</option>`,
+  ].join('');
+}
+function wsAutoHint(pv) {
+  if (!pv?.autoNamed) return '';
+  if (pv.prefixMode === 'auto') {
+    return pv.slugAuto
+      ? t('임시 브랜치로 시작하고, AI가 작업 내용에 맞게 접두사와 영문 브랜치 이름으로 정리해줘요')
+      : t('AI가 작업 내용에 맞게 접두사(예: feat/, fix/)를 붙여 브랜치 이름을 정리해줘요');
+  }
+  if (pv.prefixMode === 'fixed' && pv.prefix) {
+    return t('임시 브랜치로 시작하고, AI가 {prefix}/ 접두사를 유지해 영문 브랜치 이름으로 정리해줘요', { prefix: pv.prefix });
+  }
+  return t('임시 브랜치로 시작하고, AI가 접두사 없는 영문 브랜치 이름으로 정리해줘요');
+}
+/** Same rule as server resolveNaming(): explicit "fix/login-bug", auto/fixed/none selector prefix, an all-Latin first prompt
+ *  when prefix is fixed/none, and non-Latin or blank names -> a temporary branch the AI renames. */
+function wsPreview(name, prefix = 'auto', prompt = '') {
+  const raw = String(name || '').trim();
+  const letters = (text) => String(text || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/\p{L}/gu) || [];
+  const foreign = (text) => letters(text).some((c) => !/[A-Za-z]/.test(c));
+  const autoPre = prefix === undefined || prefix === null || String(prefix).trim().toLowerCase() === 'auto';
+  const cleanPre = (p) => {
+    const v = String(p ?? '').trim().toLowerCase();
+    if (!v || v === 'none' || v === 'auto') return '';
+    return v.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20);
+  };
+  const d = new Date();
+  const auto = `task-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  let rest = raw;
+  let explicit = '';
+  const slash = raw.indexOf('/');
+  if (slash > 0 && !foreign(raw.slice(0, slash))) {
+    explicit = cleanPre(raw.slice(0, slash));
+    if (explicit) rest = raw.slice(slash + 1).trim();
+  }
+  const useAutoPrefix = !explicit && autoPre;
+  const p = explicit || (useAutoPrefix ? '' : cleanPre(prefix));
+  const prefixMode = explicit ? 'fixed' : (useAutoPrefix ? 'auto' : (p ? 'fixed' : 'none'));
+  const safe = (s) => (!p && WS_BRANCH_PREFIXES.includes(s) ? `${s}-work` : s);
+  const out = (slug, autoNamed, slugAuto) => ({
+    branch: p ? `${p}/${slug}` : slug,
+    prefix: p,
+    prefixMode,
+    explicitPrefix: Boolean(explicit),
+    autoNamed,
+    slugAuto,
+  });
+  if (foreign(rest)) return out(auto, true, true);
+  const slug = wsSlug(rest);
+  if (slug) return out(safe(slug), useAutoPrefix, false);
+  if (!useAutoPrefix) {
+    const pr = String(prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (!raw && pr) {
+      const ls = letters(pr);
+      if (ls.length > 0 && ls.every((c) => /[A-Za-z]/.test(c))) {
+        const fromPrompt = wsSlug(pr.split(/\s+/).slice(0, 5).join(' '));
+        if (fromPrompt.length >= 3) return out(safe(fromPrompt), false, false);
+      }
+    }
+  }
+  return out(auto, true, true);
 }
 /** Session rows have a ⋯ button (and a desktop split-open icon): act directly from the list. */
 function onRowMore(e) {
@@ -957,7 +1161,7 @@ document.addEventListener('keydown', onRowMore, true);
 /** Checkbox row for bulk selection (Sessions tab, project page). Running sessions can't be selected. */
 function selRow(s, { showProject = true } = {}) {
   return `<label class="srow ckrow"><input type="checkbox" data-k="${esc(s.key)}" ${s.live ? 'disabled' : ''}>
-    <div class="body"><div class="t"><span class="tt">${esc(s.title)}</span></div><div class="m"><span class="tool-badge ${s.tool}">${TOOL[s.tool].name}</span>${showProject ? `<span>${esc(projectName(s.project || s.cwd))}</span>` : ''}<span>· ${ago(s.updated)}</span>${s.live ? `<span class="flag warn">${t('실행 중')}</span>` : ''}</div></div></label>`;
+    <div class="body"><div class="t"><span class="tt">${esc(s.title)}</span></div><div class="m"><span class="tool-badge ${esc(s.tool)}">${esc(toolOf(s.tool).name)}</span>${showProject ? `<span>${esc(projectName(s.project || s.cwd))}</span>` : ''}<span>· ${ago(s.updated)}</span>${s.live ? `<span class="flag warn">${t('실행 중')}</span>` : ''}</div></div></label>`;
 }
 /** Bulk "move to trash" for the selected session keys; true when it went ahead. */
 async function trashMany(keys) {
@@ -977,8 +1181,8 @@ async function hideMany(keys, hidden = true) {
 function toolDots(tools) { return `<span class="tooldots">${Object.keys(tools || {}).map((k) => `<i class="${k}"></i>`).join('')}</span>`; }
 function projectRow(p) {
   const line = p.lastSession?.title || '';
-  return `<a class="card prow" href="#/p/${encodeURIComponent(p.id)}">
-    <div class="top"><span class="name">${p.pinned ? '📌 ' : ''}${esc(p.name)}</span>${p.archived ? `<span class="status-chip archived">${t('보관')}</span>` : ''}${p.live ? '<i class="live-dot"></i>' : ''}<span class="idle ${idleClass(p.idleDays)}">${idleText(p.idleDays)}</span></div>
+  return `<a class="card prow${p.missing ? ' is-missing' : ''}" href="#/p/${encodeURIComponent(p.id)}">
+    <div class="top"><span class="name">${p.pinned ? '📌 ' : ''}${esc(p.name)}</span>${p.missing ? `<span class="status-chip missing">${t('폴더 없음')}</span>` : ''}${p.archived ? `<span class="status-chip archived">${t('보관')}</span>` : ''}${p.live ? '<i class="live-dot"></i>' : ''}<span class="idle ${idleClass(p.idleDays)}">${idleText(p.idleDays)}</span></div>
     ${line ? `<div class="line">${esc(line)}</div>` : ''}
     <div class="meta">${toolDots(p.tools)}<span>${t('세션 {n}', { n: p.sessions })}${p.autoSessions ? ` · ${t('자동 {n}', { n: p.autoSessions })}` : ''}</span><span class="path">${esc(p.path)}</span></div>
   </a>`;
@@ -993,6 +1197,7 @@ async function viewHome(_, params) {
   $('.topbar h1').insertAdjacentHTML('afterbegin', '<span class="baton-mark" aria-hidden="true"></span>');
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:70px"></div></div><div class="section"><div class="skeleton" style="height:200px"></div></div>';
   const d = await api('/api/home');
+  if (!v.isConnected) return;
   G.homeAttnPolled = null;
   drawHome(v, d);
   if (params?.get('update')) updateSheet();
@@ -1097,7 +1302,7 @@ async function updateSheet({ check = false } = {}) {
       <div class="card md-card msg-ai update-notes">${d.notes ? md(d.notes) : `<p>${t('바뀐 점은 릴리스 페이지에서 볼 수 있어요')}</p>`}</div>${how}<div class="jobbox" hidden></div></div>`,
     footer: `<a class="btn ghost" href="${esc(d.url)}" target="_blank" rel="noopener">${t('릴리스 페이지')} ↗</a>${mode === 'update' ? `<button class="btn primary" data-up>${t('지금 업데이트')}</button>`
       : mode === 'restart' || mode === 'manual' ? `<button class="btn primary" data-restart>${t('다시 켜기')}</button>`
-      : d.zip ? `<a class="btn primary" href="${esc(d.zip)}">${t('zip 받기')}</a>` : ''}`,
+      : d.zip ? `<a class="btn primary" href="${esc(d.zip)}" target="_blank" rel="noopener">${t('zip 받기')}</a>` : ''}`,
     onMount: (el) => {
       $$('code.copy', el).forEach((c) => (c.onclick = () => { navigator.clipboard?.writeText(c.dataset.copy); toast(t('복사했어요')); }));
       const r = $('[data-restart]', el);
@@ -1222,28 +1427,75 @@ function versionCard(box) {
 
 // ---------------------------------------------------------------- PROJECTS
 async function viewProjects(_, params) {
-  const v = shell({ title: t('프로젝트') });
+  const v = shell({ title: t('프로젝트'), refresh: load });
   v.innerHTML = '<div class="skeleton" style="height:300px;margin-top:10px"></div>';
-  const d = await api('/api/projects');
   let query = '';
-  const active = d.items.filter((p) => !p.archived);
-  const archived = d.items.filter((p) => p.archived);
-  let showArchived = params.get('f') === 'archived' && archived.length > 0;
+  let active = [], missing = [], archived = [];
+  let showArchived = params.get('f') === 'archived';
+  let missingOpen;
+  async function load() {
+    const d = await api('/api/projects');
+    if (!v.isConnected) return;
+    active = d.items.filter((p) => !p.archived && !p.missing);
+    missing = d.items.filter((p) => !p.archived && p.missing);
+    archived = d.items.filter((p) => p.archived);
+    missingOpen ??= active.length === 0 && missing.length > 0;
+    draw();
+  }
   const draw = () => {
     if (showArchived && !archived.length) showArchived = false;
-    const items = showArchived ? archived : active;
     const filterHtml = archived.length ? `<div class="chips" style="margin-bottom:12px">
       <button class="chip ${!showArchived ? 'on' : ''}" data-f="active">${t('프로젝트')} <span class="n">${active.length}</span></button>
       <button class="chip ${showArchived ? 'on' : ''}" data-f="archived">${t('보관')} <span class="n">${archived.length}</span></button>
     </div>` : '';
-    const renderList = () => items.filter((p) => `${p.name} ${p.id}`.toLowerCase().includes(query.toLowerCase())).map(projectRow).join('') || `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
+    const matches = (p) => {
+      const needle = query.trim().toLowerCase();
+      return !needle || `${p.name} ${p.id} ${p.path || ''}`.toLowerCase().includes(needle);
+    };
+    const renderBody = () => {
+      const listEl = $('[data-project-list]', v);
+      const missEl = $('[data-missing-projects]', v);
+      if (showArchived) {
+        listEl.innerHTML = archived.filter(matches).map(projectRow).join('') || `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
+        missEl.innerHTML = '';
+        return;
+      }
+      const needle = query.trim();
+      const hitActive = active.filter(matches);
+      const hitMissing = missing.filter(matches);
+      if (!hitActive.length && !hitMissing.length) {
+        listEl.innerHTML = (!needle && !archived.length)
+          ? `<div class="empty"><b>${t('아직 프로젝트가 없어요')}</b>${t('폴더를 골라 대화를 시작하면 여기 자동으로 정리돼요')}<div class="pact center" style="margin-top:12px"><a class="btn primary sm" href="#/new">${t('첫 대화 시작하기')}</a></div></div>`
+          : `<div class="empty"><b>${t('비어 있어요')}</b></div>`;
+        missEl.innerHTML = '';
+        return;
+      }
+      listEl.innerHTML = hitActive.map(projectRow).join('');
+      if (!hitMissing.length) {
+        missEl.innerHTML = '';
+        return;
+      }
+      const open = Boolean(needle) || missingOpen;
+      missEl.innerHTML = `<details class="missing-projects"${open ? ' open' : ''}>
+        <summary class="missing-projects-h">
+          <span class="missing-projects-t">${t('사라진 폴더')} <span class="n">${hitMissing.length}</span></span>
+          <span class="missing-projects-sub">${t('이전 세션 기록만 남아 있어요')}</span>
+          <span class="missing-projects-chev" aria-hidden="true">›</span>
+        </summary>
+        <div class="list missing-projects-list">${hitMissing.map(projectRow).join('')}</div>
+      </details>`;
+      const det = $('details.missing-projects', missEl);
+      if (det) det.ontoggle = () => { if (!query.trim()) missingOpen = det.open; };
+    };
     v.innerHTML = `${filterHtml}
       <input class="project-search" type="search" placeholder="${t('프로젝트 이름·경로 검색')}" aria-label="${t('프로젝트 이름·경로 검색')}" value="${esc(query)}">
-      <div class="list" data-project-list>${renderList()}</div>`;
-    $('.project-search', v).oninput = (e) => { query = e.target.value; $('[data-project-list]', v).innerHTML = renderList(); };
+      <div class="list" data-project-list></div>
+      <div data-missing-projects></div>`;
+    renderBody();
+    $('.project-search', v).oninput = (e) => { query = e.target.value; renderBody(); };
     $$('[data-f]', v).forEach((b) => (b.onclick = () => { showArchived = b.dataset.f === 'archived'; draw(); }));
   };
-  draw();
+  await load();
 }
 
 // ---------------------------------------------------------------- GIT PANEL & DIFF VIEWER
@@ -1354,7 +1606,10 @@ function openGitDiffSheet(ctx, initialFile = null) {
         askBtn.disabled = true;
         updateMeta(file);
         try {
-          const qs = file ? `?file=${encodeURIComponent(file)}` : '';
+          const sp = new URLSearchParams();
+          if (file) sp.set('file', file);
+          if (ctx.areaPath) sp.set('area', ctx.areaPath);
+          const qs = sp.toString() ? `?${sp.toString()}` : '';
           const res = await api(`/api/projects/${encodeURIComponent(ctx.projectId)}/git/diff${qs}`);
           if (activeFile !== file) return;
           const badge = res.untracked ? `<div class="small muted gdiff-note">${t('아직 Git에 추가되지 않은 새 파일이에요')}</div>` : '';
@@ -1375,6 +1630,195 @@ function openGitDiffSheet(ctx, initialFile = null) {
   });
 }
 
+/**
+ * Switch the project's original folder to another branch without a terminal. The server refuses (and says why) while
+ * anything could be mid-work there: a running AI session or routine, any uncommitted or untracked file, a merge or
+ * rebase, or a detached commit no branch holds. Work areas keep their own branches and aren't touched.
+ */
+function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
+  const base = `/api/projects/${encodeURIComponent(project.id)}/git`;
+  const intro = t('원래 폴더({path})를 다른 브랜치로 바꿔요. 작업 공간은 그대로예요.', { path: project.path });
+  return sheet({
+    title: t('브랜치 바꾸기'),
+    className: 'sheet-brsw',
+    closable: true,
+    body: `<p class="small muted brsw-lead">${esc(intro)}</p>
+      <div data-brsw-note></div>
+      <div class="brsw-bar" data-brsw-bar hidden>
+        <label class="search" data-brsw-qwrap hidden>${ICON.search}<input type="search" data-brsw-q placeholder="${t('브랜치 검색')}" aria-label="${t('브랜치 검색')}" autocomplete="off" enterkeyhint="search"></label>
+        <button type="button" class="btn sm ghost brsw-refresh" data-brsw-refresh hidden>${ICON.refresh}<span data-brsw-refresh-lbl></span></button>
+      </div>
+      <div class="brsw-list" data-brsw-list><div class="skeleton" style="height:180px"></div></div>`,
+    footer: `<button type="button" class="btn ghost" data-brsw-git>${t('Git 탭 보기')}</button><button type="button" class="btn primary" data-brsw-go disabled>${t('브랜치를 골라주세요')}</button>`,
+    onMount: (el, close) => {
+      const note = $('[data-brsw-note]', el), list = $('[data-brsw-list]', el), bar = $('[data-brsw-bar]', el);
+      const lead = $('.brsw-lead', el);
+      const qwrap = $('[data-brsw-qwrap]', el), q = $('[data-brsw-q]', el), go = $('[data-brsw-go]', el);
+      const refreshBtn = $('[data-brsw-refresh]', el), refreshLbl = $('[data-brsw-refresh-lbl]', el);
+      let info = null, picked = null, busy = false, refreshing = false;
+      let serverTruncated = false, fullTotal = 0, reqSeq = 0, searchTimer = null;
+      $('[data-brsw-git]', el).onclick = () => { close(); onShowGit?.(); };
+      const canPick = (b) => !b.current && (!b.usedBy || b.canPreview) && !info?.blocker;
+      const isPicked = (b) => b.name === picked?.name && Boolean(b.canPreview) === picked.preview;
+      const sync = () => {
+        const blocked = Boolean(info?.blocker);
+        const label = busy
+          ? t('바꾸는 중…')
+          : blocked
+            ? t('지금은 바꿀 수 없어요')
+            : picked
+              ? (picked.preview ? t('원격 버전 미리보기') : t('{branch} 브랜치로 바꾸기', { branch: picked.name }))
+              : t('브랜치를 골라주세요');
+        lead.textContent = picked?.preview
+          ? t('원래 폴더({path})의 파일을 마지막으로 받아온 원격 커밋으로 바꿔요. 작업 공간은 그대로예요.', { path: project.path })
+          : (info?.preview ? t('브랜치에 커밋하려면 먼저 아래에서 브랜치를 선택하세요.') : intro);
+        go.disabled = busy || refreshing || !picked || !info || blocked;
+        go.textContent = label;
+        go.title = picked && !busy && !blocked ? label : '';
+        go.classList.toggle('is-preview', Boolean(picked?.preview));
+        refreshBtn.disabled = busy || refreshing;
+        refreshBtn.classList.toggle('spin', refreshing);
+        q.disabled = busy;
+        const back = $('[data-brsw-return]', note);
+        if (back) back.disabled = busy || refreshing || blocked;
+      };
+      const noteHtml = () => {
+        const parts = [];
+        const bl = info.blocker;
+        if (bl) {
+          const extra = bl.code === 'DIRTY' && bl.untracked ? ` ${t('(추적 안 된 새 파일 {n}개 포함)', { n: bl.untracked })}` : '';
+          parts.push(`<div class="banner warn"><span class="bt">${esc(bl.message + extra)}</span>${bl.code === 'DIRTY' ? `<button type="button" class="btn sm" data-brsw-changes>${t('변경 보기')}</button>` : ''}</div>`);
+        } else if (info.detached && !info.preview) {
+          parts.push(`<div class="banner"><span class="bt">${esc(t('지금 특정 커밋({sha})에 분리돼 있어요. 아래에서 브랜치를 고르면 그 브랜치로 돌아가요.', { sha: info.current || 'HEAD' }))}</span></div>`);
+        }
+        if (info.preview) {
+          const { branch, returnBranch } = info.preview;
+          const back = returnBranch ? t('{branch} 브랜치로 돌아가기', { branch: returnBranch }) : '';
+          parts.push(`<div class="banner brsw-preview"><span class="bt">${esc(t('{branch} 미리보기 중 · {sha}', { branch, sha: info.current }))}</span>${back ? `<button type="button" class="btn sm" data-brsw-return>${esc(back)}</button>` : ''}</div>`);
+        }
+        if (info.selfHosted) {
+          parts.push(`<div class="banner"><span class="bt">${esc(t('Baton이 이 폴더에서 실행 중이에요. 화면 파일은 바로 바뀌고, 서버 코드는 Baton을 다시 시작하면 바뀐 버전으로 돌아요.'))}</span></div>`);
+        }
+        return parts.join('');
+      };
+      const rowHtml = (b) => {
+        const tags = [];
+        if (b.current) tags.push(`<em class="brsw-tag on">${t('지금')}</em>`);
+        if (b.name === info.defaultBranch) tags.push(`<em class="brsw-tag">${t('기본')}</em>`);
+        if (b.remote) tags.push(`<em class="brsw-tag">${t('원격에만 있음')}</em>`);
+        if (b.canPreview) tags.push(`<em class="brsw-tag">${t('원격 미리보기')}</em>`);
+        const sub = b.usedBy
+          ? (b.usedBy.workspace ? t('작업 공간 {name}에서 쓰는 중', { name: b.usedBy.name || b.usedBy.path }) : t('다른 폴더({path})에서 쓰는 중', { path: b.usedBy.path }))
+          : [b.subject, b.when ? ago(b.when * 1000) : ''].filter(Boolean).join(' · ');
+        const off = !canPick(b);
+        const selected = isPicked(b);
+        return `<button type="button" class="opt-row brsw-row${selected ? ' sel' : ''}${b.current ? ' cur' : ''}" data-br="${esc(b.name)}"${off ? ' disabled' : ''} aria-pressed="${selected}">
+          <span class="oi">${glyph('branch')}</span><div class="l"><b><span class="brsw-name">${esc(b.name)}</span>${tags.join('')}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>${b.current ? `<span class="check">${ICON.check}</span>` : ''}</button>`;
+      };
+      const draw = () => {
+        const term = q.value.trim().toLowerCase();
+        const rows = serverTruncated ? info.branches : info.branches.filter((b) => !term || b.name.toLowerCase().includes(term));
+        if (picked && !rows.some((b) => isPicked(b) && canPick(b))) picked = null;
+        if (!rows.length) {
+          list.innerHTML = `<p class="small muted brsw-empty">${term ? t('검색 결과가 없어요') : t('아직 브랜치가 없어요')}</p>`;
+        } else {
+          list.innerHTML = rows.map(rowHtml).join('');
+          if (info.truncated) {
+            list.insertAdjacentHTML('beforeend', `<p class="small muted brsw-empty">${term ? t('일치하는 브랜치가 많아 상위 {n}개만 보여요. 더 구체적으로 검색해 주세요', { n: info.branches.length }) : t('최근 브랜치만 보여요. 검색해서 찾아주세요')}</p>`);
+          } else if (!term && info.branches.length === 1 && info.branches[0].current) {
+            list.insertAdjacentHTML('beforeend', `<p class="small muted brsw-empty">${t('다른 브랜치가 아직 없어요')}</p>`);
+          }
+        }
+        $$('[data-br]', list).forEach((btn) => (btn.onclick = () => {
+          if (busy || refreshing) return;
+          const branch = rows.find((b) => b.name === btn.dataset.br);
+          picked = isPicked(branch) ? null : { name: branch.name, preview: Boolean(branch.canPreview) };
+          draw(); sync();
+        }));
+      };
+      const load = async ({ fetch = false, query = '', manual = false } = {}) => {
+        const seq = ++reqSeq;
+        if (fetch || manual) { refreshing = true; sync(); }
+        const qs = new URLSearchParams();
+        if (fetch) qs.set('fetch', '1');
+        if (query) qs.set('q', query);
+        const url = `${base}/branches${qs.toString() ? `?${qs}` : ''}`;
+        try {
+          const next = await api(url);
+          if (seq !== reqSeq || !el.isConnected) return;
+          info = next;
+        } catch (e) {
+          if (seq !== reqSeq || !el.isConnected) return;
+          if (fetch || manual) {
+            toast(e.message, true);
+          } else {
+            info = null; picked = null;
+            list.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+          }
+          refreshing = false;
+          sync();
+          return;
+        }
+        refreshing = false;
+        if (!query) {
+          serverTruncated = Boolean(info.truncated);
+          fullTotal = info.total ?? info.branches.length;
+        }
+        if (info.fetchError) toast(info.fetchError, true);
+        note.innerHTML = noteHtml();
+        $('[data-brsw-changes]', note)?.addEventListener('click', () => { close(); onShowGit?.(); });
+        $('[data-brsw-return]', note)?.addEventListener('click', () => submit({ name: info.preview.returnBranch }));
+        const showSearch = fullTotal > 8 || Boolean(q.value.trim());
+        const showRefresh = Boolean(info.hasRemote || info.blocker);
+        qwrap.hidden = !showSearch;
+        refreshBtn.hidden = !showRefresh;
+        refreshLbl.textContent = showSearch ? t('새로고침') : (info.hasRemote ? t('원격 새로고침') : t('다시 확인'));
+        refreshBtn.title = info.hasRemote ? t('원격 브랜치 새로고침') : t('상태 다시 확인');
+        bar.hidden = !showSearch && !showRefresh;
+        draw(); sync();
+      };
+      refreshBtn.onclick = () => {
+        if (busy || refreshing || !info) return;
+        load({ fetch: Boolean(info.hasRemote), query: serverTruncated ? q.value.trim() : '', manual: true });
+      };
+      q.oninput = () => {
+        if (!info || busy) return;
+        if (serverTruncated) {
+          clearTimeout(searchTimer);
+          picked = null;
+          sync();
+          searchTimer = setTimeout(() => {
+            if (el.isConnected && !busy) load({ query: q.value.trim() });
+          }, 220);
+        } else {
+          draw(); sync();
+        }
+      };
+      const submit = async ({ name, preview } = {}) => {
+        if (!name || busy || refreshing || info?.blocker) return;
+        busy = true; sync();
+        try {
+          const r = await api(`${base}/switch`, { body: preview ? { preview: name } : { branch: name } });
+          toast(r.preview ? (r.unchanged ? t('이미 같은 커밋을 보고 있어요') : t('{branch} 원격 버전을 열었어요', { branch: r.preview }))
+            : r.unchanged ? t('이미 {branch} 브랜치예요', { branch: r.branch })
+            : r.created ? t('원격 브랜치를 가져와 {branch} 브랜치로 바꿨어요', { branch: r.branch })
+              : t('{branch} 브랜치로 바꿨어요', { branch: r.branch }));
+          close(r);
+          onSwitched?.(r);
+        } catch (e) {
+          toast(e.message, true);
+          busy = false;
+          if (!el.isConnected) return;
+          await load({ query: serverTruncated ? q.value.trim() : '' }); // show the new reason (a session that just started, a file that just changed…)
+          sync();
+        }
+      };
+      go.onclick = () => { if (picked) submit(picked); };
+      load();
+    },
+  });
+}
+
 function openGitCommitSheet(ctx, commit) {
   sheet({
     title: `${commit.hash} · ${commit.subject || ''}`,
@@ -1390,7 +1834,10 @@ function openGitCommitSheet(ctx, commit) {
       const loadCommit = async (file = null) => {
         activeFile = file;
         askBtn.disabled = true;
-        const qs = file ? `?file=${encodeURIComponent(file)}` : '';
+        const sp = new URLSearchParams();
+        if (file) sp.set('file', file);
+        if (ctx.areaPath) sp.set('area', ctx.areaPath);
+        const qs = sp.toString() ? `?${sp.toString()}` : '';
         try {
           const res = await api(`/api/projects/${encodeURIComponent(ctx.projectId)}/git/commit/${encodeURIComponent(commit.hash)}${qs}`);
           if (activeFile !== file) return; // another file was picked while this one loaded
@@ -1460,9 +1907,10 @@ function gitAskText({ file = null, files = [], res = {}, commit = null }) {
 
 /** Pick where the context goes (an open pane, a recent chat of this project, or a new chat) and put it in that input. */
 async function askAiAboutDiff(ctx, text, closeSheet) {
-  const cwd = ctx.path || ctx.projectId;
+  const cwd = ctx.areaPath || ctx.path || ctx.projectId;
   const norm = (s) => String(s || '').replace(/\\/g, '/').replace(/\/+$/, '');
   const projPath = norm(ctx.path);
+  const areaNorm = ctx.areaPath ? norm(ctx.areaPath) : '';
   const projSessionKeys = new Set((ctx.sessions || []).map((s) => `${s.tool}:${s.id}`));
   const sameProjectPane = (p) => {
     if (p.projectId && ctx.projectId) return p.projectId === ctx.projectId;
@@ -1471,20 +1919,29 @@ async function askAiAboutDiff(ctx, text, closeSheet) {
     if (pCwd && projPath) return pCwd === projPath || pCwd.startsWith(`${projPath}/`);
     return false;
   };
-  const panes = (WS?.isMounted?.() ? WS.listPanes() : []).filter(sameProjectPane);
+  const projSessions = ctx.sessions || [];
+  const goneKeys = new Set(projSessions.filter((s) => s.workspace?.gone).map((s) => `${s.tool}:${s.id}`));
+  const wsByKey = new Map(projSessions.filter((s) => s.workspace).map((s) => [`${s.tool}:${s.id}`, s.workspace]));
+  const panes = (WS?.isMounted?.() ? WS.listPanes() : []).filter((p) => sameProjectPane(p) && !(p.kind === 'chat' && goneKeys.has(`${p.tool}:${p.id}`)));
   const open = new Set(panes.filter((p) => p.kind === 'chat').map((p) => `${p.tool}:${p.id}`));
-  const options = panes.map((p) => ({
-    value: { pane: p.uid },
-    icon: WS_ICON.split,
-    label: p.title || (p.kind === 'new' ? t('새 세션') : TOOL[p.tool]?.name || p.tool),
-    desc: `${p.active ? t('지금 보고 있는 창') : t('열려 있는 창')} · ${t('입력창에 바로 넣어요')}`,
-  }));
-  const human = (ctx.sessions || []).filter((s) => !s.automated && TOOL[s.tool]);
-  human.filter((s) => !open.has(`${s.tool}:${s.id}`)).slice(0, 4).forEach((s) => options.push({
+  const options = panes.map((p) => {
+    const ws = p.kind === 'chat' ? wsByKey.get(`${p.tool}:${p.id}`) : null;
+    return {
+      value: { pane: p.uid },
+      icon: WS_ICON.split,
+      label: p.title || (p.kind === 'new' ? t('새 세션') : TOOL[p.tool]?.name || p.tool),
+      desc: `${p.active ? t('지금 보고 있는 창') : t('열려 있는 창')}${ws ? ` · ${ws.branch}` : ''} · ${t('입력창에 바로 넣어요')}`,
+    };
+  });
+  // Prioritize chats matching the selected Git area (a specific work area, or the original folder).
+  const human = projSessions.filter((s) => !s.automated && !s.workspace?.gone && TOOL[s.tool]);
+  const isPreferred = (s) => (areaNorm ? (s.workspace && norm(s.workspace.path) === areaNorm) : !s.workspace);
+  const ordered = [...human.filter(isPreferred), ...human.filter((s) => !isPreferred(s))];
+  ordered.filter((s) => !open.has(`${s.tool}:${s.id}`)).slice(0, 4).forEach((s) => options.push({
     value: { tool: s.tool, id: s.id },
-    icon: glyph('thought'),
+    icon: glyph(s.workspace ? 'branch' : 'thought'),
     label: s.title || TOOL[s.tool].name,
-    desc: `${s === human[0] ? `${t('가장 최근 대화')} · ` : ''}${TOOL[s.tool].name} · ${ago(s.updated)}`,
+    desc: `${s === ordered[0] && isPreferred(s) ? `${t('가장 최근 대화')} · ` : ''}${TOOL[s.tool].name}${s.workspace ? ` · ${s.workspace.branch}` : ''} · ${ago(s.updated)}`,
   }));
   options.push({ value: { fresh: true }, icon: glyph('plus'), label: t('새 대화에서 요청'), desc: shortPath(cwd) });
   const target = await pick(t('어느 대화에 보낼까요?'), options);
@@ -1517,7 +1974,9 @@ async function askAiAboutDiff(ctx, text, closeSheet) {
 async function askAiAboutFile(ctx, filePath, btn) {
   btn.disabled = true;
   try {
-    const res = await api(`/api/projects/${encodeURIComponent(ctx.projectId)}/git/diff?file=${encodeURIComponent(filePath)}`);
+    const sp = new URLSearchParams({ file: filePath });
+    if (ctx.areaPath) sp.set('area', ctx.areaPath);
+    const res = await api(`/api/projects/${encodeURIComponent(ctx.projectId)}/git/diff?${sp.toString()}`);
     await askAiAboutDiff(ctx, gitAskText({ file: filePath, files: ctx.git?.files, res }));
   } catch (e) {
     toast(e.message, true);
@@ -1526,8 +1985,333 @@ async function askAiAboutFile(ctx, filePath, btn) {
   }
 }
 
-function gitPanelHtml(git, { attr = '', repo = null } = {}) {
+/** Phase 2 (#137): inspect merge/dirty/.env status and safely remove a work area. */
+function removeWorkspaceSheet(area, onRemoved) {
+  sheet({
+    title: t('작업 공간 정리'),
+    closable: true,
+    body: `<div class="wsrm-box" data-wsrm-body><div class="wsbusy"><i class="spin"></i><span>${t('상태를 확인하는 중…')}</span></div></div>`,
+    footer: `<button type="button" class="btn ghost" data-wsrm-cancel>${t('취소')}</button><button type="button" class="btn primary" data-wsrm-ok disabled>${t('작업 공간 정리')}</button>`,
+    onMount: async (el, close) => {
+      const box = $('[data-wsrm-body]', el);
+      const okBtn = $('[data-wsrm-ok]', el);
+      $('[data-wsrm-cancel]', el).onclick = () => close();
+      let check = null;
+      let canDelBranch = false;
+      let branchRisky = false;
+
+      const renderCheck = (next, staleNotice = false) => {
+        check = next;
+        okBtn.classList.remove('primary', 'danger-fill');
+        okBtn.textContent = t('작업 공간 정리');
+        okBtn.hidden = false;
+        if (check.gone) {
+          box.innerHTML = `<div class="banner">${glyph('checkCircle', 'inl')}<span class="bt">${t('작업 공간 정리가 끝났어요. 폴더는 이미 없어요.')}</span></div>`;
+          okBtn.hidden = true;
+          okBtn.disabled = true;
+          onRemoved?.();
+          return;
+        }
+        // Deleting the branch is on by default only when no commit can be lost (merged, or on a remote). A refreshed
+        // check keeps the user's choice only if that did not change: a box ticked while safe must not carry over.
+        const prevBr = $('[data-wsrm-br]', box);
+        const wasRisky = branchRisky;
+        branchRisky = !check.branchDeleteSafe;
+        const keepChecked = prevBr && wasRisky === branchRisky ? prevBr.checked : !branchRisky;
+        const notes = [];
+        if (staleNotice) {
+          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('방금 작업 공간 상태가 바뀌었어요. 최신 내용을 다시 확인해주세요.')}</span></div>`);
+        }
+        const blocked = check.runningSessions?.length > 0;
+        if (blocked) {
+          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에서 AI가 작업 중이에요. 응답이 끝난 뒤 정리할 수 있어요.')}</span></div>`);
+        } else if (check.pr?.state === 'MERGED' && check.prMergedCurrent) {
+          notes.push(`<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('PR #{n}이 머지됐어요. 안심하고 정리할 수 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
+        } else if (check.pr?.state === 'MERGED' && !check.prMergedCurrent) {
+          let msg = check.commitsAfterMerge > 0
+            ? t('PR #{n} 머지 이후 로컬에 새 커밋 {c}개가 더 있어요.', { n: check.pr.number || '', c: check.commitsAfterMerge })
+            : t('PR #{n}이 머지됐지만 현재 커밋과 일치하는지 확인하지 못했어요.', { n: check.pr.number || '' });
+          if (check.pushed === true) msg += ` ${t('원격 브랜치에 올라가 있어서 커밋은 사라지지 않아요.')}`;
+          notes.push(`<div class="banner${check.pushed === true ? '' : ' warn'}">${glyph('alert', 'inl')}<span class="bt">${msg}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
+        } else if (check.pr?.state === 'OPEN') {
+          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('PR #{n}이 아직 열려 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
+        }
+        if (check.gitCheckFailed) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('Git 상태를 확인하지 못했어요. 정리하면 폴더의 변경 사항은 사라질 수 있어요. 로컬 브랜치는 보존해요.')}</span></div>`);
+        if (check.moved) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
+        else if (check.ambiguousOwner && !check.detached) notes.push(`<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('임시 브랜치({placeholder})에서 전환된 브랜치({branch})는 로컬 브랜치를 남기고 폴더만 정리해요.', { placeholder: esc(check.placeholder || ''), branch: esc(check.branch) })}</span></div>`);
+        else if (check.externalBranch && !check.detached) notes.push(`<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('기존 브랜치({branch})를 열어 만든 작업 공간이라 로컬 브랜치는 남기고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
+        if (check.dirty > 0) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('커밋하지 않은 변경 {n}개가 사라져요.', { n: check.dirty })}</span></div>`);
+        if (check.unmergedCommits > 0 && !check.prMergedCurrent && !(check.pr?.state === 'MERGED' && check.commitsAfterMerge > 0)) {
+          // merged and backed up are different things; detached HEAD commits have no branch ref to preserve them
+          notes.push(check.pushed === true
+            ? `<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('아직 머지되지 않은 커밋 {n}개가 있지만, 원격 브랜치에 올라가 있어서 정리해도 사라지지 않아요.', { n: check.unmergedCommits })}</span></div>`
+            : check.detached
+              ? `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('브랜치에서 분리된 상태(detached HEAD)에 푸시·머지되지 않은 커밋 {n}개가 있어요. 작업 공간을 정리하면 이 커밋은 사라지니 남기려면 먼저 새 브랜치를 만들어주세요.', { n: check.unmergedCommits })}</span></div>`
+              : `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('푸시도 머지도 안 된 커밋 {n}개가 있어요. 로컬 브랜치를 남겨두면 커밋은 그대로 보존돼요.', { n: check.unmergedCommits })}</span></div>`);
+        }
+        if (check.uniqueEnvFiles?.length) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에만 있거나 바뀐 설정 파일({files})도 함께 지워져요.', { files: esc(check.uniqueEnvFiles.slice(0, 4).join(', ')) })}</span></div>`);
+        if (check.envScanIncomplete) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('설정 파일을 전부 확인하지 못했어요. 정리하기 전에 중요한 설정을 따로 보관해주세요.')}</span></div>`);
+        if (check.runningServers?.length) notes.push(`<div class="banner">${glyph('alert', 'inl')}<span class="bt">${t('실행 중인 개발 서버({ports})도 함께 중지해요.', { ports: check.runningServers.map((s) => `:${s.port}`).join(', ') })}</span></div>`);
+
+        canDelBranch = Boolean(check.canDeleteBranch); // the server's rule (owned branch, not the default/base branch)
+        const brRisk = !branchRisky ? ''
+          : `<span class="wsrm-risk">${t('켜면 푸시도 머지도 안 된 커밋 {n}개가 함께 사라져요.', { n: check.unmergedCommits ?? 0 })}</span>`;
+        const heading = check.name && check.name !== check.branch ? `${check.name} · ${check.branch}` : (check.branch || area.current || area.branch);
+        box.innerHTML = `<div class="wsrm-head">${glyph('branch', 'inl')}<b>${esc(heading)}</b><span class="small muted">${esc(check.path)}</span></div>
+          ${notes.join('')}
+          ${canDelBranch && !blocked ? `<label class="ck wsrm-ck"><input type="checkbox" data-wsrm-br ${keepChecked ? 'checked' : ''}><span>${t('로컬 브랜치({branch})도 함께 삭제', { branch: esc(check.branch) })}${brRisk}</span></label>` : ''}
+          <div class="wshint">${t('정리해도 대화 기록은 원래 프로젝트에서 읽기 전용으로 볼 수 있어요.')}</div>`;
+
+        okBtn.classList.add(check.safe ? 'primary' : 'danger-fill');
+        // not safe: the button says what is given up, not just a red colour
+        if (!check.safe && !blocked) {
+          okBtn.textContent = check.dirty > 0
+            ? t('변경 {n}개 버리고 정리', { n: check.dirty })
+            : (check.detached && check.unmergedCommits > 0 && check.pushed !== true
+              ? t('커밋 {n}개 버리고 정리', { n: check.unmergedCommits })
+              : t('그래도 정리'));
+        }
+        okBtn.disabled = blocked;
+      };
+
+      try {
+        renderCheck(await api(`/api/workspaces/removal-check?path=${encodeURIComponent(area.path)}`));
+      } catch (e) {
+        box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${esc(e.message)}</span></div>`;
+        return;
+      }
+
+      okBtn.onclick = async () => {
+        if (!check || check.gone) return;
+        const idleText = okBtn.textContent;
+        okBtn.disabled = true;
+        okBtn.textContent = t('작업 공간 정리 중…');
+        const deleteBranch = canDelBranch ? Boolean($('[data-wsrm-br]', box)?.checked) : false;
+        // force = discard the folder anyway; deleting an unmerged, unpushed branch is a separate, explicit choice
+        const forceDeleteBranch = deleteBranch && branchRisky && !check.gitCheckFailed;
+        try {
+          const r = await api('/api/workspaces/remove', { body: { path: check.path, force: !check.safe, deleteBranch, forceDeleteBranch, confirmToken: check.confirmToken } });
+          toast(r.branchDeleted ? t('작업 공간을 정리했어요 (브랜치도 삭제)') : t('작업 공간을 정리했어요'));
+          for (const w of r.warnings || []) toast(w, true);
+          if (r.repoSync?.canFastForward) {
+            toast(t('원래 폴더({branch})에 원격 최신 커밋 {n}개가 있어요. Git 탭에서 바로 받을 수 있어요', { branch: r.repoSync.branch, n: r.repoSync.behind }));
+          }
+          close(true);
+          onRemoved?.(r);
+        } catch (e) {
+          if ((e.data?.code === 'STATE_CHANGED' || e.data?.code === 'NEEDS_CONFIRM') && e.data?.check) {
+            renderCheck(e.data.check, true);
+            toast(e.message, true);
+            return;
+          }
+          toast(e.message, true);
+          okBtn.disabled = false;
+          okBtn.textContent = idleText;
+        }
+      };
+    },
+  });
+}
+
+/** Phase 3 (#137): inspect and remove multiple merged work areas safely (only `check.safe === true` items are selectable). */
+function bulkRemoveWorkspacesSheet(areas, onDone, projectId = '') {
+  sheet({
+    title: t('머지된 작업 공간 한 번에 정리'),
+    closable: true,
+    body: `<div class="wsrm-box" data-wsbulk-body><div class="wsbusy"><i class="spin"></i><span>${t('작업 공간 상태를 확인하는 중…')}</span></div></div>`,
+    footer: `<button type="button" class="btn ghost" data-wsbulk-cancel>${t('취소')}</button><button type="button" class="btn primary" data-wsbulk-ok disabled>${t('선택한 작업 공간 정리')}</button>`,
+    onMount: async (el, close) => {
+      const box = $('[data-wsbulk-body]', el);
+      const okBtn = $('[data-wsbulk-ok]', el);
+      $('[data-wsbulk-cancel]', el).onclick = () => close();
+      const checks = await Promise.all(areas.map(async (a) => {
+        try {
+          const check = await api(`/api/workspaces/removal-check?path=${encodeURIComponent(a.path)}`);
+          return { area: a, check, error: null };
+        } catch (e) {
+          return { area: a, check: null, error: e.message };
+        }
+      }));
+      const items = checks.filter((x) => !x.check?.gone);
+      if (!items.length) {
+        box.innerHTML = `<div class="banner">${glyph('checkCircle', 'inl')}<span class="bt">${t('정리할 작업 공간이 없어요.')}</span></div>`;
+        okBtn.hidden = true;
+        onDone?.();
+        return;
+      }
+      const whyUnsafe = (c, err) => {
+        if (err) return err;
+        if (c.runningSessions?.length) return t('AI 작업 중');
+        if (c.dirty > 0) return t('변경 {n}개 · 개별 정리 필요', { n: c.dirty });
+        if (c.uniqueEnvFiles?.length || c.envScanIncomplete) return t('설정 파일 확인 필요 · 개별 정리');
+        return t('개별 정리에서 확인 필요');
+      };
+      box.innerHTML = `<div class="wsbulk-list">${items.map((it, idx) => {
+        const c = it.check;
+        const safe = Boolean(c && c.safe);
+        const br = c?.branch || it.area.current || it.area.branch;
+        const sub = safe
+          ? (c.pr?.state === 'MERGED' && c.pr?.number ? t('PR #{n} 머지됨 · 안전하게 정리 가능', { n: c.pr.number }) : t('안전하게 정리 가능'))
+          : whyUnsafe(c, it.error);
+        return safe
+          ? `<label class="ck wsbulk-row"><input type="checkbox" data-wsbulk-idx="${idx}" checked><span><b>${esc(br)}</b><small class="muted">${esc(sub)}</small></span></label>`
+          : `<div class="ck wsbulk-row is-skip"><input type="checkbox" disabled><span><b>${esc(br)}</b><small class="muted">${esc(sub)}</small></span><button type="button" class="btn sm ghost wsbulk-one" data-wsbulk-one="${idx}">${t('개별 정리')}</button></div>`;
+      }).join('')}</div>
+      <div class="wshint">${t('안전하게 확인된 작업 공간만 한 번에 정리해요. 변경이나 설정 파일이 남은 공간은 개별 정리에서 확인할 수 있어요.')}</div>`;
+
+      const syncBtn = () => {
+        const n = $$('[data-wsbulk-idx]:checked', box).length;
+        okBtn.disabled = n === 0;
+        okBtn.textContent = n > 0 ? t('선택한 {n}개 정리', { n }) : t('선택한 작업 공간 정리');
+      };
+      $$('[data-wsbulk-idx]', box).forEach((cb) => { cb.onchange = syncBtn; });
+      $$('[data-wsbulk-one]', box).forEach((btn) => {
+        btn.onclick = () => {
+          const it = items[Number(btn.dataset.wsbulkOne)];
+          if (!it?.area) return;
+          close(false);
+          removeWorkspaceSheet(it.area, () => onDone?.());
+        };
+      });
+      syncBtn();
+
+      okBtn.onclick = async () => {
+        const picked = $$('[data-wsbulk-idx]:checked', box).map((cb) => items[Number(cb.dataset.wsbulkIdx)]).filter((x) => x?.check);
+        if (!picked.length) return;
+        okBtn.disabled = true;
+        okBtn.textContent = t('작업 공간 정리 중…');
+        let doneCount = 0;
+        let lastSync = null;
+        const errs = [];
+        for (let i = 0; i < picked.length; i++) {
+          const c = picked[i].check;
+          try {
+            const r = await api('/api/workspaces/remove', {
+              body: { path: c.path, force: false, deleteBranch: Boolean(c.branchDeleteSafe), forceDeleteBranch: false, confirmToken: c.confirmToken, skipSyncCheck: true },
+            });
+            doneCount++;
+            for (const w of r.warnings || []) toast(w, true);
+          } catch (e) {
+            errs.push(`${c.branch}: ${e.message}`);
+          }
+        }
+        if (doneCount > 0 && projectId) {
+          const syncRes = await api(`/api/projects/${encodeURIComponent(projectId)}/git/sync?fetch=1`).catch(() => null);
+          lastSync = syncRes?.repoSync || null;
+        }
+        if (doneCount) toast(t('작업 공간 {n}개를 정리했어요', { n: doneCount }));
+        for (const msg of errs) toast(msg, true);
+        if (lastSync?.canFastForward) {
+          toast(t('원래 폴더({branch})에 원격 최신 커밋 {n}개가 있어요. Git 탭에서 바로 받을 수 있어요', { branch: lastSync.branch, n: lastSync.behind }));
+        }
+        close(doneCount > 0);
+        if (doneCount > 0) onDone?.();
+      };
+    },
+  });
+}
+
+/** Phase 3 (#137): split an existing original-folder session into its own Baton work area (+ optional change transfer). */
+function splitWorkspaceSheet(s, onSplit) {
+  sheet({
+    title: t('새 작업 공간으로 분리'),
+    closable: true,
+    body: `<div class="wsrm-box" data-wssplit-body><div class="wsbusy"><i class="spin"></i><span>${t('폴더 상태를 확인하는 중…')}</span></div></div>`,
+    footer: `<button type="button" class="btn ghost" data-wssplit-cancel>${t('취소')}</button><button type="button" class="btn primary" data-wssplit-ok disabled>${t('새 작업 공간으로 분리')}</button>`,
+    onMount: async (el, close) => {
+      const box = $('[data-wssplit-body]', el);
+      const okBtn = $('[data-wssplit-ok]', el);
+      $('[data-wssplit-cancel]', el).onclick = () => close();
+      if (s.live || s.running) {
+        box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('AI 응답이 끝난 뒤 작업 공간으로 분리할 수 있어요')}</span></div>`;
+        return;
+      }
+      let info = null;
+      try { info = await api(`/api/workspaces/inspect?cwd=${encodeURIComponent(s.cwd || '')}&includeDirty=1`); }
+      catch (e) { box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${esc(e.message)}</span></div>`; return; }
+      if (!info?.git || !info.eligible) {
+        box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${esc(info?.reason || t('Git 저장소가 아니라서 새 작업 공간을 만들 수 없어요'))}</span></div>`;
+        return;
+      }
+      if (info.workspace) {
+        box.innerHTML = `<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('이미 독립 작업 공간에서 작업 중인 대화예요')}</span></div>`;
+        return;
+      }
+      const otherBusy = (info.busy || []).filter((b) => !(b.tool === s.tool && b.id === s.id));
+      const dirty = info.dirty || 0;
+      const canMoveChanges = dirty > 0 && otherBusy.length === 0;
+      let prefix = 'auto', name = '', moveChanges = canMoveChanges;
+
+      box.innerHTML = `
+        <div class="wsname-row">
+          <select data-sp-pre aria-label="${t('브랜치 접두사')}">${wsPrefixOptionsHtml(prefix)}</select>
+          <input type="text" data-sp-name maxlength="60" autocomplete="off" placeholder="${t('작업 이름 (예: login-bug)')}">
+        </div>
+        <div class="wsline"><span class="wsbr">${glyph('branch', 'inl')}<code data-sp-slug></code></span><span>${esc(t('지금 작업 중인 브랜치 ({branch})에서 시작', { branch: info.current?.branch || 'HEAD' }))}</span></div>
+        <div class="wshint" data-sp-note hidden></div>
+        ${dirty > 0 && otherBusy.length > 0 ? `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('원래 폴더에서 다른 AI가 작업 중이라 변경 파일은 옮기지 않고 깨끗한 작업 공간으로만 분리해요.')}</span></div>` : ''}
+        ${canMoveChanges ? `<label class="ck"><input type="checkbox" data-sp-move checked><span>${t('커밋하지 않은 변경 {n}개도 새 작업 공간으로 옮기기', { n: dirty })}</span></label>` : ''}
+        <div class="wshint">${t('이 대화의 작업 폴더를 새 작업 공간으로 옮기고, 다음 메시지부터 새 폴더·브랜치에서 이어서 작업해요.')}${info.settings?.length ? ' ' + esc(t('설정 파일({files})은 자동으로 복사돼요.', { files: `${info.settings.slice(0, 3).join(', ')}${info.settings.length > 3 ? ' …' : ''}` })) : ''}</div>`;
+
+      const preEl = $('[data-sp-pre]', box);
+      const nameEl = $('[data-sp-name]', box);
+      const draw = () => {
+        const pv = wsPreview(name, prefix, '');
+        $('[data-sp-slug]', box).textContent = pv.branch;
+        preEl.disabled = pv.explicitPrefix;
+        const noteEl = $('[data-sp-note]', box);
+        const msg = wsAutoHint(pv);
+        noteEl.textContent = msg;
+        noteEl.hidden = !msg;
+      };
+      draw();
+      preEl.onchange = () => { prefix = preEl.value; draw(); };
+      nameEl.oninput = () => { name = nameEl.value; draw(); };
+      if ($('[data-sp-move]', box)) $('[data-sp-move]', box).onchange = (e) => { moveChanges = e.target.checked; };
+      okBtn.disabled = false;
+
+      okBtn.onclick = async () => {
+        okBtn.disabled = true;
+        okBtn.textContent = t('분리하는 중…');
+        try {
+          const r = await api(`/api/sessions/${s.tool}/${encodeURIComponent(s.id)}/split-workspace`, {
+            body: { name: name.trim(), prefix, base: 'current', moveChanges },
+          });
+          const moved = Number(r.movedFilesCount || 0);
+          const kept = Number(r.keptInOriginalCount || 0);
+          toast(moved > 0 && kept > 0
+            ? t('새 작업 공간({branch})으로 분리했어요 · {moved}개 옮김, {kept}개는 두 곳에 남음', { branch: r.workspace.branch, moved, kept })
+            : moved > 0
+              ? t('변경 {n}개와 함께 새 작업 공간({branch})으로 분리했어요', { n: moved, branch: r.workspace.branch })
+              : kept > 0
+                ? t('새 작업 공간({branch})으로 분리했어요 · 변경 {n}개는 두 곳에 남아 있어요', { branch: r.workspace.branch, n: kept })
+                : t('새 작업 공간({branch})으로 분리했어요', { branch: r.workspace.branch }));
+          for (const w of r.workspace?.warnings || []) toast(w, true);
+          close(true);
+          onSplit?.(r);
+        } catch (e) {
+          toast(e.message, true);
+          okBtn.disabled = false;
+          okBtn.textContent = t('새 작업 공간으로 분리');
+        }
+      };
+    },
+  });
+}
+
+function workspaceSessionHref(cwd, branch, workspace) {
+  const params = new URLSearchParams({ cwd, branch, prefill: Math.random().toString(36).slice(2, 10) });
+  if (workspace) {
+    params.set('worktree', workspace.path);
+    if (workspace.detached) params.set('detached', '1');
+  }
+  return `#/new?${params}`;
+}
+
+function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea = '', rootGit = null, repoSync = null } = {}) {
   if (!git) return '';
+  const areas = Array.isArray(workAreas) ? workAreas : [];
+  const activeObj = activeArea ? areas.find((a) => a.path === activeArea) || null : null;
   const syncParts = [];
   if (git.ahead) syncParts.push(`↑${git.ahead}`);
   if (git.behind) syncParts.push(`↓${git.behind}`);
@@ -1557,31 +2341,211 @@ function gitPanelHtml(git, { attr = '', repo = null } = {}) {
         ? `<div class="gcommit-list">${git.commits.slice(0, 10).map((c) => `<button type="button" class="commit commit-btn" data-git-commit="${esc(c.hash)}" data-git-subj="${esc(c.subject)}"><span class="h">${esc(c.hash)}</span><span class="s">${esc(c.subject)}</span><span class="d">${ago(c.ts)}</span></button>`).join('')}</div>`
         : `<div class="muted small" style="padding:10px 14px">${t('커밋이 아직 없어요')}</div>`}
     </div>`;
+  const rGit = rootGit || (!activeObj ? git : null);
+  const rootBranch = rGit?.preview?.branch || rGit?.branch;
+  const areaBar = areas.length
+    ? `<div class="git-areas" role="tablist">${`<button type="button" class="garea-chip${!activeObj ? ' on' : ''}" data-git-area="" role="tab" aria-selected="${!activeObj}">${glyph('folder', 'inl')}<span>${t('원래 폴더')}</span>${rootBranch ? `<em class="muted">${esc(rootBranch)}</em>` : ''}${rGit?.dirty ? `<b class="garea-n">${rGit.dirty}</b>` : ''}</button>`}${areas.map((a) => {
+        const on = activeObj?.path === a.path;
+        const br = a.current || a.branch;
+        const named = a.name && a.name !== a.branch ? `${a.name} · ` : '';
+        const iconName = a.moved ? 'alert' : (a.merged ? 'checkCircle' : 'branch');
+        return `<button type="button" class="garea-chip${on ? ' on' : ''}${a.moved ? ' moved' : ''}${a.merged ? ' merged' : ''}" data-git-area="${esc(a.path)}" role="tab" aria-selected="${on}" title="${esc(`${named}${br} · ${a.path}`)}">${glyph(iconName, 'inl')}<span>${esc(br)}</span>${a.merged ? `<em class="garea-merged">${t('머지됨')}</em>` : ''}${a.dirty ? `<b class="garea-n">${a.dirty}</b>` : ''}</button>`;
+      }).join('')}</div>`
+    : '';
+  const mergedAreas = areas.filter((a) => a.merged);
+  const mergedBanner = mergedAreas.length === 1
+    ? `<div class="banner ok gsync-bar">${glyph('checkCircle', 'inl')}<span class="bt">${t('머지된 작업 공간({branch})을 정리할 수 있어요.', { branch: esc(mergedAreas[0].current || mergedAreas[0].branch) })}</span><button type="button" class="btn sm" data-ws-remove="${esc(mergedAreas[0].path)}">${t('정리')}</button></div>`
+    : mergedAreas.length > 1
+      ? `<div class="banner ok gsync-bar">${glyph('checkCircle', 'inl')}<span class="bt">${t('머지된 작업 공간 {n}개를 정리할 수 있어요.', { n: mergedAreas.length })}</span><button type="button" class="btn sm" data-ws-bulk-rm>${t('한 번에 정리')}</button></div>`
+      : '';
+  let syncBanner = '';
+  if (!activeObj && repoSync?.behind > 0) {
+    if (repoSync.canFastForward) {
+      syncBanner = `<div class="banner gsync-bar">${glyph('refresh', 'inl')}<span class="bt">${t('원래 폴더({branch})에 원격 최신 커밋 {n}개가 있어요.', { branch: esc(repoSync.branch), n: repoSync.behind })}</span><button type="button" class="btn sm primary" data-git-sync>${t('최신 코드 받기')}</button></div>`;
+    } else if (repoSync.dirty > 0) {
+      syncBanner = `<div class="banner gsync-bar">${glyph('alert', 'inl')}<span class="bt">${t('원래 폴더({branch})에 원격 최신 커밋 {n}개가 있지만 커밋하지 않은 변경이 있어 자동으로 받을 수 없어요.', { branch: esc(repoSync.branch), n: repoSync.behind })}</span></div>`;
+    } else if (repoSync.ahead > 0) {
+      syncBanner = `<div class="banner gsync-bar">${glyph('alert', 'inl')}<span class="bt">${t('원래 폴더({branch})에 원격 최신 커밋 {n}개가 있지만 로컬 커밋도 있어 자동으로 합칠 수 없어요.', { branch: esc(repoSync.branch), n: repoSync.behind })}</span></div>`;
+    }
+  }
+  const selectedBar = activeObj
+    ? `<div class="garea-bar"><div class="garea-meta">${glyph(activeObj.merged ? 'checkCircle' : 'branch', 'inl')}<b>${esc(activeObj.current || activeObj.branch)}</b>${activeObj.prNumber && activeObj.prUrl ? `<a class="small muted" href="${esc(activeObj.prUrl)}" target="_blank" rel="noopener">PR #${activeObj.prNumber} ↗</a>` : ''}<span class="small muted">${esc(activeObj.path)}</span></div><div class="garea-acts"><a class="btn sm primary" href="${esc(workspaceSessionHref(activeObj.repo, activeObj.current || activeObj.branch, activeObj))}" data-ws-new>${ICON.plus}${t('새 세션')}</a>${ON_THIS_PC ? `<button type="button" class="btn sm ghost" data-ws-vscode="${esc(activeObj.path)}" title="${esc(t('이 작업 공간 폴더를 VS Code로 열기'))}">${glyph('code', 'inl')}VS Code</button>` : ''}<button type="button" class="btn sm ghost garea-rm" data-ws-remove="${esc(activeObj.path)}">${glyph('trash', 'inl')}${t('정리')}</button></div></div>`
+    : '';
   return `<div class="section" id="pgit"${attr ? ` ${attr}` : ''}>
-    <div class="section-h"><h2>Git</h2><span class="count">${glyph('branch', 'inl')}${esc(git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
+    <div class="section-h"><h2>Git</h2><span class="count">${glyph('branch', 'inl')}${esc(git.preview ? t('{branch} 미리보기', git.preview) : git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
+    ${areaBar}
+    ${mergedBanner}
+    ${syncBanner}
+    ${selectedBar}
     ${filesBlock}
     ${commitsBlock}
   </div>`;
 }
 
-/** ctx = { projectId, path, sessions, git }: sessions and path let the diff viewer hand a change to a chat. */
-function bindGitPanel(el, ctx, onRefresh) {
+const gitSyncFetchAt = new Map();
+
+/**
+ * ctx = { projectId, path, sessions, git, repo, workAreas, areaPath, rootGit, attr }: supports switching work areas &
+ * cleanup. onAreaChange(area, git) tells the caller what is shown, so its next reload can keep the same work area.
+ */
+function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
   if (!el) return;
-  $('[data-git-refresh]', el)?.addEventListener('click', () => onRefresh?.());
-  $('[data-git-diff-all]', el)?.addEventListener('click', () => openGitDiffSheet(ctx, null));
-  $$('[data-git-file]', el).forEach((b) => {
-    b.onclick = () => openGitDiffSheet(ctx, b.dataset.gitFile);
-  });
-  $$('[data-git-ask]', el).forEach((b) => {
-    b.onclick = () => askAiAboutFile(ctx, b.dataset.gitAsk, b);
-  });
-  $$('[data-git-commit]', el).forEach((b) => {
-    b.onclick = () => openGitCommitSheet(ctx, { hash: b.dataset.gitCommit, subject: b.dataset.gitSubj || '' });
-  });
+  let currentNode = el;
+  let switchSeq = 0;
+  let renderedArea = ctx.areaPath || '';
+  let pendingArea = renderedArea;
+  let liveCtx = { ...ctx, rootGit: ctx.rootGit || (!ctx.areaPath ? ctx.git : null) };
+  const setSwitching = (targetArea, loading) => {
+    if (!currentNode.isConnected) return;
+    currentNode.classList.toggle('is-switching', loading);
+    $$('[data-git-area]', currentNode).forEach((c) => {
+      const on = (c.dataset.gitArea || '') === targetArea;
+      c.classList.toggle('on', on);
+      c.setAttribute('aria-selected', String(on));
+    });
+    $$('[data-ws-remove], [data-ws-bulk-rm], [data-git-sync], [data-git-ask], [data-git-diff-all], [data-git-file], [data-git-commit], [data-git-refresh]', currentNode)
+      .forEach((btn) => { btn.disabled = loading; });
+  };
+  const swap = (nextCtx, html) => {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    const freshEl = tmp.firstElementChild;
+    if (freshEl && currentNode.isConnected) {
+      currentNode.replaceWith(freshEl);
+      currentNode = freshEl;
+      renderedArea = nextCtx.areaPath || '';
+      pendingArea = renderedArea;
+      wire(freshEl, nextCtx);
+    }
+  };
+  const wire = (node, curCtx) => {
+    liveCtx = curCtx;
+    $('[data-git-refresh]', node)?.addEventListener('click', async () => {
+      if (!curCtx.areaPath) { onRefresh?.(); return; }
+      const my = ++switchSeq;
+      setSwitching(renderedArea, true);
+      try {
+        const r = await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git?area=${encodeURIComponent(curCtx.areaPath)}&fresh=1`);
+        if (my !== switchSeq || !currentNode.isConnected) return;
+        onAreaChange?.(curCtx.areaPath, r.git);
+        const nextCtx = { ...curCtx, git: r.git };
+        if (r.workspace) {
+          nextCtx.workAreas = (curCtx.workAreas || []).map((a) => (a.path === curCtx.areaPath ? { ...a, ...r.workspace, dirty: r.git?.dirty || 0 } : a));
+        }
+        swap(nextCtx, gitPanelHtml(r.git, { attr: curCtx.attr || '', repo: curCtx.repo, workAreas: nextCtx.workAreas, activeArea: curCtx.areaPath, rootGit: curCtx.rootGit, repoSync: curCtx.repoSync }));
+      } catch (e) {
+        if (my === switchSeq) {
+          setSwitching(renderedArea, false);
+          toast(e.message, true);
+          onRefresh?.();
+        }
+      }
+    });
+    $('[data-git-diff-all]', node)?.addEventListener('click', () => openGitDiffSheet(curCtx, null));
+    $$('[data-git-file]', node).forEach((b) => {
+      b.onclick = () => openGitDiffSheet(curCtx, b.dataset.gitFile);
+    });
+    $$('[data-git-ask]', node).forEach((b) => {
+      b.onclick = () => askAiAboutFile(curCtx, b.dataset.gitAsk, b);
+    });
+    $$('[data-git-commit]', node).forEach((b) => {
+      b.onclick = () => openGitCommitSheet(curCtx, { hash: b.dataset.gitCommit, subject: b.dataset.gitSubj || '' });
+    });
+    $$('[data-git-area]', node).forEach((b) => {
+      b.onclick = async () => {
+        const nextArea = b.dataset.gitArea || '';
+        if (nextArea === pendingArea) return;
+        const my = ++switchSeq;
+        pendingArea = nextArea;
+        // Switching back to the already rendered area cancels any in-flight request for another area immediately.
+        if (nextArea === renderedArea) {
+          setSwitching(renderedArea, false);
+          onAreaChange?.(renderedArea, curCtx.git);
+          return;
+        }
+        setSwitching(nextArea, true);
+        try {
+          const r = nextArea
+            ? await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git?area=${encodeURIComponent(nextArea)}`)
+            : (curCtx.rootGit
+              ? { git: curCtx.rootGit, workspace: null }
+              : await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git`));
+          if (my !== switchSeq || !currentNode.isConnected) return;
+          const nextCtx = { ...curCtx, git: r.git, areaPath: nextArea };
+          if (nextArea && r.workspace) {
+            nextCtx.workAreas = (curCtx.workAreas || []).map((a) => (a.path === nextArea ? { ...a, ...r.workspace, dirty: r.git?.dirty || 0 } : a));
+          }
+          onAreaChange?.(nextArea, r.git);
+          swap(nextCtx, gitPanelHtml(r.git, { attr: curCtx.attr || '', repo: curCtx.repo, workAreas: nextCtx.workAreas, activeArea: nextArea, rootGit: curCtx.rootGit, repoSync: curCtx.repoSync }));
+        } catch (e) {
+          if (my !== switchSeq || !currentNode.isConnected) return;
+          pendingArea = renderedArea;
+          setSwitching(renderedArea, false);
+          toast(e.message, true);
+        }
+      };
+    });
+    $$('[data-ws-new]', node).forEach((newBtn) => {
+      newBtn.onclick = (e) => {
+        if (WS?.isMounted?.()) {
+          e.preventDefault();
+          WS.openPane(newChatSpec(new URLSearchParams(newBtn.hash.split('?')[1])));
+        }
+      };
+    });
+    $$('[data-ws-vscode]', node).forEach((b) => { b.onclick = () => openInVscode(b.dataset.wsVscode); });
+    $$('[data-ws-remove]', node).forEach((rmBtn) => {
+      rmBtn.onclick = () => {
+        const a = (curCtx.workAreas || []).find((x) => x.path === rmBtn.dataset.wsRemove);
+        if (a) removeWorkspaceSheet(a, () => { if (curCtx.areaPath === a.path) onAreaChange?.(''); onRefresh?.(); });
+      };
+    });
+    const bulkBtn = $('[data-ws-bulk-rm]', node);
+    if (bulkBtn) {
+      bulkBtn.onclick = () => {
+        const mergedAreas = (curCtx.workAreas || []).filter((x) => x.merged);
+        if (mergedAreas.length) bulkRemoveWorkspacesSheet(mergedAreas, () => { onAreaChange?.(''); onRefresh?.(); }, curCtx.projectId);
+      };
+    }
+    const syncBtn = $('[data-git-sync]', node);
+    if (syncBtn) {
+      syncBtn.onclick = async () => {
+        syncBtn.disabled = true;
+        syncBtn.textContent = t('받는 중…');
+        try {
+          const r = await api(`/api/projects/${encodeURIComponent(curCtx.projectId)}/git/sync`, { method: 'POST' });
+          gitSyncFetchAt.set(curCtx.projectId, Date.now());
+          toast(r.alreadyUpToDate
+            ? t('이미 최신 상태예요 ({branch})', { branch: r.branch })
+            : t('원래 폴더({branch})에 최신 커밋 {n}개를 반영했어요', { branch: r.branch, n: r.pulled }));
+          onRefresh?.();
+        } catch (e) {
+          toast(e.message, true);
+          syncBtn.disabled = false;
+          syncBtn.textContent = t('최신 코드 받기');
+        }
+      };
+    }
+  };
+  wire(el, liveCtx);
+  // Refresh remote behind/ahead status in the background (with a 45s cooldown) so PR merges show the pull banner
+  // without blocking initial project rendering or requiring a manual refresh click.
+  if (ctx.projectId && !ctx.fresh && Date.now() - (gitSyncFetchAt.get(ctx.projectId) || 0) > 45_000) {
+    gitSyncFetchAt.set(ctx.projectId, Date.now());
+    api(`/api/projects/${encodeURIComponent(ctx.projectId)}/git/sync?fetch=1`).then((r) => {
+      if (!currentNode.isConnected) return;
+      const nextSync = r?.repoSync || null;
+      if (JSON.stringify(nextSync) === JSON.stringify(liveCtx.repoSync || null)) return;
+      liveCtx = { ...liveCtx, repoSync: nextSync };
+      if (renderedArea === '') {
+        swap(liveCtx, gitPanelHtml(liveCtx.git, { attr: liveCtx.attr || '', repo: liveCtx.repo, workAreas: liveCtx.workAreas, activeArea: '', rootGit: liveCtx.rootGit, repoSync: liveCtx.repoSync }));
+      }
+    }).catch(() => {});
+  }
 }
 
 async function viewProject([id]) {
-  const v = shell({ title: '…', fab: false });
+  const v = shell({ title: '…', fab: false, refresh: () => Promise.all([load(), loadState()]) });
   const head = $('.topbar');
   head.insertAdjacentHTML('afterbegin', `<a class="icon-btn" href="#/projects" style="margin-left:-10px">${ICON.back}</a>`);
   v.innerHTML = '<div class="skeleton" style="height:160px;margin-top:10px"></div>';
@@ -1590,11 +2554,19 @@ async function viewProject([id]) {
   let page = G.restore.ppage || 0; // survives reloads (memo save, archive toggle…) and Back from a chat
   let mtab = G.restore.pmtab || 'work';
   let stab = G.restore.pstab || 'memory';
+  // session search + branch filter: kept across reloads (memo save, server toggle…) and Back from a chat
+  let sq = G.restore.psq || '';
+  let sbranch = G.restore.pbranch ?? null; // null = every branch, '' = the original folder, else a work area's branch
   const sel = new Set();
+  let gitSel = { area: '', git: null }; // work area picked in the Git tab
+  let loadVersion = 0;
   G.cleanup = () => document.body.classList.remove('selecting');
   const load = async ({ fresh = false } = {}) => {
     if (noteEditing) { reloadAfterNote = true; return; } // don't wipe a memo that's being typed
+    const version = ++loadVersion;
     const d = await api(`/api/projects/${encodeURIComponent(id)}${fresh ? '?fresh=1' : ''}`);
+    if (!v.isConnected || version !== loadVersion) return;
+    if (noteEditing) { reloadAfterNote = true; return; }
     const p = d.project;
     $('.topbar h1').textContent = p.name;
     // load() re-runs after every edit — update the header in place instead of appending again.
@@ -1603,9 +2575,57 @@ async function viewProject([id]) {
     sub.textContent = p.path;
     head.querySelector('.icon-btn[href="#/inbox"]')?.replaceWith(Object.assign(document.createElement('button'), { className: 'icon-btn', id: 'pmore', innerHTML: ICON.more }));
     const human = d.sessions.filter((s) => !s.automated);
-    const pages = Math.max(1, Math.ceil(d.sessions.length / PAGE));
-    page = Math.min(page, pages - 1);
-    const listHtml = () => d.sessions.slice(page * PAGE, (page + 1) * PAGE).map((s) => (selecting ? selRow(s, { showProject: false }) : sessionRow(s, { showProject: false }))).join('') || `<div class="empty">${t('세션이 없어요')}</div>`;
+    // Branch filter: the original folder plus every work-area branch a session lives on (newest first).
+    // A work area switched to another branch outside Baton counts under both names, like its chip (a → b).
+    const branchesOf = (s) => {
+      const w = s.workspace;
+      if (!w) return [''];
+      return w.moved && !w.gone && w.current && w.current !== w.branch ? [w.branch, w.current] : [w.branch];
+    };
+    const branchOpts = new Map();
+    for (const s of d.sessions) {
+      for (const b of branchesOf(s)) {
+        const o = branchOpts.get(b) || { n: 0, gone: true };
+        o.n++;
+        if (b === '' || !s.workspace?.gone) o.gone = false;
+        branchOpts.set(b, o);
+      }
+    }
+    const hasBranches = [...branchOpts.keys()].some(Boolean);
+    if (sbranch !== null && (!hasBranches || !branchOpts.has(sbranch))) sbranch = null; // that branch has no sessions any more
+    const matchSession = (s, words) => {
+      if (!words.length) return true;
+      const w = s.workspace;
+      const hay = [s.title, s.firstPrompt, s.lastPrompt, s.lastReply, s.cwd, toolOf(s.tool).name, w?.name, w?.branch, w?.current].filter(Boolean).join('\n').toLowerCase();
+      return words.every((x) => hay.includes(x));
+    };
+    const filtering = () => Boolean(sq) || sbranch !== null;
+    let view = d.sessions, pages = 1;
+    const applyFilter = () => {
+      const words = sq.toLowerCase().split(/\s+/).filter(Boolean);
+      view = filtering() ? d.sessions.filter((s) => (sbranch === null || branchesOf(s).includes(sbranch)) && matchSession(s, words)) : d.sessions;
+      pages = Math.max(1, Math.ceil(view.length / PAGE));
+      page = Math.min(page, pages - 1);
+    };
+    applyFilter();
+    const countHtml = () => (filtering()
+      ? t('{n} / 전체 {total}', { n: view.length, total: d.sessions.length })
+      : `${d.sessions.length}${p.autoSessions ? ` · ${t('자동 {n}', { n: p.autoSessions })}` : ''}`);
+    const emptyHtml = () => (filtering()
+      ? `<div class="empty"><b>${t('찾는 세션이 없어요')}</b><button type="button" class="btn sm ghost" data-sclear>${t('검색 조건 지우기')}</button></div>`
+      : `<div class="empty">${t('세션이 없어요')}</div>`);
+    const listHtml = () => view.slice(page * PAGE, (page + 1) * PAGE).map((s) => (selecting ? selRow(s, { showProject: false }) : sessionRow(s, { showProject: false }))).join('') || emptyHtml();
+    // only worth the space once the list runs past one page (or a filter is already on)
+    const showFilter = d.sessions.length > PAGE || filtering();
+    const rootLabel = d.git?.branch ? `${t('원래 폴더')} · ${d.git.branch}` : t('원래 폴더');
+    const branchSelHtml = () => (hasBranches ? `<label class="psess-branch" title="${t('브랜치별 세션 보기')}">${glyph('branch', 'inl')}<select id="psbranch" aria-label="${t('브랜치별 세션 보기')}">
+        <option value="*"${sbranch === null ? ' selected' : ''}>${t('모든 브랜치')} · ${d.sessions.length}</option>
+        ${[...branchOpts].map(([b, o]) => `<option value="${esc(b)}"${sbranch === b ? ' selected' : ''}>${esc(b || rootLabel)}${o.gone ? ` (${t('정리됨')})` : ''} · ${o.n}</option>`).join('')}
+      </select></label>` : '');
+    const filterHtml = () => (showFilter ? `<div class="psess-filter">
+        <label class="search">${ICON.search}<input id="psq" type="search" placeholder="${t('제목·내용·브랜치 검색')}" aria-label="${t('이 프로젝트의 세션 검색')}" value="${esc(sq)}" autocomplete="off" enterkeyhint="search"></label>
+        ${branchSelHtml()}
+      </div>` : '');
     const pagerHtml = () => (pages > 1 ? `<button class="btn sm ghost" data-pg="-1" ${page ? '' : 'disabled'}>‹ ${t('이전')}</button><span class="pg-n">${page + 1} / ${pages}</span><button class="btn sm ghost" data-pg="1" ${page < pages - 1 ? '' : 'disabled'}>${t('다음')} ›</button>` : '');
     const latest = human[0] || d.sessions[0];
     const git = d.git;
@@ -1627,8 +2647,9 @@ async function viewProject([id]) {
     } else if (runningSrv > 1) {
       liveChip = `<button type="button" class="pchip is-live" data-jump="srv"><i class="pchip-dot"></i>${t('실행 중')} ${runningSrv}</button>`;
     }
+    const gitChipTitle = git?.preview ? t('{branch} 미리보기', git.preview) : t('브랜치 바꾸기');
     const gitChip = git
-      ? `<button type="button" class="pchip" data-jump="git">${glyph('branch')}${esc(git.branch || 'HEAD')}${git.dirty ? ` <em>· ${t('변경 {n}', { n: git.dirty })}</em>` : ''}${git.ahead ? ` <em>· ↑${git.ahead}</em>` : ''}</button>`
+      ? `<button type="button" class="pchip pchip-branch${git.preview ? ' is-preview' : ''}" data-branch-switch title="${esc(gitChipTitle)}" aria-haspopup="dialog">${glyph('branch')}${git.preview ? `<em>${t('미리보기')}</em>` : ''}<span class="pchip-branch-name">${esc(git.preview?.branch || git.branch || 'HEAD')}</span>${git.dirty ? ` <em>· ${t('변경 {n}', { n: git.dirty })}</em>` : ''}${git.ahead ? ` <em>· ↑${git.ahead}</em>` : ''}<svg class="i pchip-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>`
       : '';
     const siteChip = liveSite
       ? `<a class="pchip" href="${esc(liveSite.site || liveSite.url)}" target="_blank" rel="noopener">${glyph('globe')}${esc(liveSite.custom ? liveSite.name : t('운영 사이트'))} ↗</a>`
@@ -1639,14 +2660,37 @@ async function viewProject([id]) {
     const metaChips = [liveChip, siteChip, gitChip, repoChip].filter(Boolean).join('');
     const srvHtml = servers.length ? `<div class="section" id="psrv" data-m="work"><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${runningSrv}/${servers.length}</span><button type="button" class="more" data-srv-add>+ ${t('띄우기')}</button><a class="more" href="#/ports">${t('전체 ›')}</a></div>
       <div class="card list">${servers.map((x) => serverRow(x, { showProject: false })).join('')}</div></div>` : '';
-    const gitHtml = gitPanelHtml(git, { attr: 'data-m="git" data-s="git"', repo });
+    const workAreas = d.workAreas || [];
+    // keep the work area picked in the Git tab across reloads (memo save, server toggle…); back to the original
+    // folder only when that work area is gone or can't be read
+    if (gitSel.area && !workAreas.some((a) => a.path === gitSel.area)) gitSel = { area: '', git: null };
+    if (gitSel.area) {
+      const selected = gitSel;
+      const next = await api(`/api/projects/${encodeURIComponent(id)}/git?area=${encodeURIComponent(selected.area)}${fresh ? '&fresh=1' : ''}`).catch(() => null);
+      if (!v.isConnected || version !== loadVersion) return;
+      if (noteEditing) { reloadAfterNote = true; return; }
+      if (gitSel === selected) gitSel = next ? { area: selected.area, git: next.git } : { area: '', git: null };
+    }
+    const shownGit = gitSel.area && gitSel.git ? gitSel.git : git;
+    const gitHtml = gitPanelHtml(shownGit, { attr: 'data-m="git" data-s="git"', repo, workAreas, activeArea: shownGit === git ? '' : gitSel.area, rootGit: git, repoSync: d.repoSync || null });
+    const refocusSearch = document.activeElement?.id === 'psq'; // a reload mid-typing must not drop the search box's focus
+    const newSessionMeta = () => {
+      if (sbranch) {
+        const matchesBranch = (w) => w && !w.gone && w.current === sbranch;
+        const wa = workAreas.find(matchesBranch) || d.sessions.find((s) => matchesBranch(s.workspace))?.workspace;
+        return { href: workspaceSessionHref(p.path, sbranch, wa), label: `${t('새 세션')} · ${sbranch}`, title: t('{branch} 작업 공간에서 새 세션 열기', { branch: sbranch }) };
+      }
+      return { href: `#/new?cwd=${encodeURIComponent(p.path)}`, label: t('새 세션'), title: t('새 세션') };
+    };
+    const pnewMeta = newSessionMeta();
     v.innerHTML = `
-      ${p.archived ? `<div class="section" style="margin-top:8px"><div class="banner">${t('목록에서 숨겨둔 프로젝트예요')} <button class="btn sm" id="punarchive">${t('다시 보이기')}</button></div></div>` : ''}
-      ${p.muted ? `<div class="section"${p.archived ? '' : ' style="margin-top:8px"'}><div class="banner">${glyph('bellOff', 'inl')}${t('이 프로젝트는 알림이 꺼져 있어요')} <button class="btn sm" id="punmute">${t('다시 켜기')}</button></div></div>` : ''}
+      ${p.missing ? `<div class="section" style="margin-top:8px"><div class="banner">${t('이 폴더는 현재 디스크에 없어요. 이전 세션 기록만 볼 수 있어요')}</div></div>` : ''}
+      ${p.archived ? `<div class="section"${p.missing ? '' : ' style="margin-top:8px"'}><div class="banner">${t('목록에서 숨겨둔 프로젝트예요')} <button class="btn sm" id="punarchive">${t('다시 보이기')}</button></div></div>` : ''}
+      ${p.muted ? `<div class="section"${p.missing || p.archived ? '' : ' style="margin-top:8px"'}><div class="banner">${glyph('bellOff', 'inl')}${t('이 프로젝트는 알림이 꺼져 있어요')} <button class="btn sm" id="punmute">${t('다시 켜기')}</button></div></div>` : ''}
       <div class="phead">
         ${metaChips ? `<div class="pmeta">${metaChips}</div>` : ''}
         <div class="pacts">
-          <a class="btn sm primary" href="#/new?cwd=${encodeURIComponent(p.path)}">${ICON.plus}${t('새 세션')}</a>
+          ${p.missing ? '' : `<a class="btn sm primary pacts-new" id="pnew" href="${esc(pnewMeta.href)}" title="${esc(pnewMeta.title)}">${ICON.plus}<span>${esc(pnewMeta.label)}</span></a>`}
           ${latest ? `<a class="btn sm" href="#/s/${latest.tool}/${encodeURIComponent(latest.id)}">${t('최근 세션 열기')}</a>` : ''}
           ${latest && WS?.canSplit?.() ? `<button type="button" class="btn sm ghost pacts-split" id="psplitopen">${WS_ICON.split}${t('분할 보기')}</button>` : ''}
         </div>
@@ -1659,8 +2703,9 @@ async function viewProject([id]) {
       </div>
       <div class="project-bento" data-mtab="${mtab}" data-stab="${stab}">
         <div class="project-main">
-          <div class="section" id="psess" data-m="work"><div class="section-h"><h2>${t('세션')}</h2><span class="count">${d.sessions.length}${p.autoSessions ? ` · ${t('자동 {n}', { n: p.autoSessions })}` : ''}</span>
+          <div class="section" id="psess" data-m="work"><div class="section-h"><h2>${t('세션')}</h2><span class="count" id="pscount">${countHtml()}</span>
             ${d.sessions.length ? `<button class="more" id="pselbtn">${selecting ? t('완료') : t('선택')}</button>` : ''}</div>
+            ${filterHtml()}
             <div class="card list" id="plist">${listHtml()}</div>
             <div class="pager" id="ppager">${pagerHtml()}</div>
           </div>
@@ -1707,6 +2752,14 @@ async function viewProject([id]) {
     };
     $$('[data-mtab]', v).forEach((b) => (b.onclick = () => setMtab(b.dataset.mtab)));
     $$('[data-stab]', v).forEach((b) => (b.onclick = () => setStab(b.dataset.stab)));
+    $('[data-branch-switch]', v)?.addEventListener('click', () => openBranchSwitchSheet(p, {
+      onSwitched: () => { gitSel = { area: '', git: null }; load({ fresh: true }); },
+      onShowGit: () => {
+        setMtab('git');
+        setStab('git');
+        $('#pgit')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      },
+    }));
     $$('[data-jump]', v).forEach((b) => (b.onclick = () => {
       const target = b.dataset.jump;
       if (target === 'git') {
@@ -1732,7 +2785,11 @@ async function viewProject([id]) {
         $('#pmem')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       },
     });
-    if ($('#pgit')) bindGitPanel($('#pgit'), { projectId: p.id, path: p.path, sessions: d.sessions, git }, () => load({ fresh: true }));
+    if ($('#pgit')) {
+      if (fresh) gitSyncFetchAt.set(p.id, Date.now());
+      bindGitPanel($('#pgit'), { projectId: p.id, path: p.path, sessions: d.sessions, git: shownGit, rootGit: git, repoSync: d.repoSync || null, fresh, areaPath: shownGit === git ? '' : gitSel.area, repo, workAreas, attr: 'data-m="git" data-s="git"' },
+        () => load({ fresh: true }), (area, g) => { gitSel = { area, git: g || null }; });
+    }
     if ($('#psrv')) {
       bindServers($('#psrv'), () => load());
       $('[data-srv-add]', $('#psrv'))?.addEventListener('click', () => openAddServerSheet({ cwd: p.path, runningPorts: runningServers.map((x) => x.port) }, () => load()));
@@ -1817,21 +2874,59 @@ async function viewProject([id]) {
     $('#punarchive') && ($('#punarchive').onclick = async () => { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { archived: false } }); toast(t('목록에 다시 보이게 했어요')); load(); });
     $('#punmute') && ($('#punmute').onclick = async () => { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { muted: false } }); toast(t('알림을 다시 켰어요')); load(); });
     // session list: ⋯ / long-press menu, or checkboxes for bulk trash
-    const shown = () => d.sessions.slice(page * PAGE, (page + 1) * PAGE);
+    const shown = () => view.slice(page * PAGE, (page + 1) * PAGE);
     const drawBar = () => { $('#pcount').textContent = sel.size; $('#ptrash').disabled = !sel.size; $('#phide').disabled = !sel.size; };
     if (!selecting) attachLongPress($('#plist'));
     const bindChecks = () => $$('#plist [data-k]', v).forEach((c) => { c.checked = sel.has(c.dataset.k); c.onchange = () => { c.checked ? sel.add(c.dataset.k) : sel.delete(c.dataset.k); drawBar(); }; });
     bindChecks();
     drawBar();
     // pages of 4; sessions picked while selecting stay picked across pages
+    const redrawList = () => {
+      $('#plist').innerHTML = listHtml();
+      $('#ppager').innerHTML = pagerHtml();
+      $('#pscount').innerHTML = countHtml();
+      bindChecks(); bindPager(); bindClear();
+    };
     const bindPager = () => $$('#ppager [data-pg]', v).forEach((b) => (b.onclick = () => {
       page = Math.max(0, Math.min(pages - 1, page + Number(b.dataset.pg)));
       remember({ ppage: page });
-      $('#plist').innerHTML = listHtml();
-      $('#ppager').innerHTML = pagerHtml();
-      bindChecks(); bindPager();
+      redrawList();
     }));
     bindPager();
+    // search / branch filter: redraw only the list, so the search box keeps focus while typing
+    const syncNewBtn = () => {
+      const btn = $('#pnew', v);
+      if (!btn) return;
+      const m = newSessionMeta();
+      btn.href = m.href;
+      btn.title = m.title;
+      const span = $('span', btn);
+      if (span) span.textContent = m.label;
+    };
+    const refilter = () => {
+      page = 0;
+      applyFilter();
+      remember({ psq: sq, pbranch: sbranch, ppage: page });
+      syncNewBtn();
+      redrawList();
+    };
+    const sqIn = $('#psq'), bsel = $('#psbranch');
+    let sqTimer;
+    const clearFilter = () => {
+      clearTimeout(sqTimer);
+      sq = ''; sbranch = null;
+      if (sqIn) sqIn.value = '';
+      if (bsel) bsel.value = '*';
+      refilter();
+    };
+    const bindClear = () => { const b = $('#plist [data-sclear]', v); if (b) b.onclick = clearFilter; };
+    bindClear();
+    if (sqIn) {
+      sqIn.oninput = () => { clearTimeout(sqTimer); sqTimer = setTimeout(() => { if (sq !== sqIn.value.trim()) { sq = sqIn.value.trim(); refilter(); } }, 150); };
+      sqIn.onkeydown = (e) => { if (e.key === 'Escape' && sqIn.value) { e.preventDefault(); e.stopPropagation(); clearTimeout(sqTimer); sqIn.value = ''; sq = ''; refilter(); } };
+      if (refocusSearch) { sqIn.focus({ preventScroll: true }); const n = sqIn.value.length; sqIn.setSelectionRange(n, n); }
+    }
+    if (bsel) bsel.onchange = () => { sbranch = bsel.value === '*' ? null : bsel.value; refilter(); };
     $('#pselbtn') && ($('#pselbtn').onclick = () => { selecting = !selecting; sel.clear(); document.body.classList.toggle('selecting', selecting); load(); });
     $('#pall').onclick = () => {
       const ok = shown().filter((s) => !s.live);
@@ -1852,7 +2947,7 @@ async function viewProject([id]) {
         { value: 'pin', icon: glyph('pin'), label: p.pinned ? t('고정 해제') : t('상단 고정') },
         { value: 'rename', icon: glyph('edit'), label: t('이름 바꾸기') },
         { value: 'note', icon: glyph('doc'), label: p.note ? t('메모 고치기') : t('메모 남기기'), desc: t('다음에 돌아왔을 때 볼 메모 (메모를 눌러도 고칠 수 있어요)') },
-        { value: 'server', icon: glyph('server'), label: t('개발 서버 띄우기'), desc: t('AI에게 실행 요청을 작성하거나 직접 등록해요') },
+        ...(p.missing ? [] : [{ value: 'server', icon: glyph('server'), label: t('개발 서버 띄우기'), desc: t('AI에게 실행 요청을 작성하거나 직접 등록해요') }]),
         { value: 'mute', icon: glyph(p.muted ? 'bell' : 'bellOff'), label: p.muted ? t('이 프로젝트 알림 다시 켜기') : t('이 프로젝트 알림 끄기'), desc: p.muted ? t('세션 응답이 끝날 때마다 다시 알려줘요') : t('이 프로젝트의 모든 세션은 끝나도 알리지 않아요 (알림함에는 남아요)') },
         { value: 'archive', icon: ICON.box, label: p.archived ? t('목록에 다시 보이기') : t('목록에서 숨기기 (보관)'), desc: p.archived ? t('프로젝트 목록과 홈에 다시 표시해요') : t('프로젝트 목록 「보관」에서 언제든 다시 꺼낼 수 있어요') },
       ]);
@@ -1885,6 +2980,7 @@ function mountProjectDrawer(root, projectId, opts = {}) {
   let activeTab = validTabs.has(opts.tab) ? opts.tab : 'sessions';
   let openKeys = opts.openKeys || new Set();
   let data = null;
+  let gitSel = { area: '', git: null }; // work area picked in the Git tab: survives tab switches and reloads
 
   root.innerHTML = `<div class="ctx-head">
       <button type="button" class="ctx-head-t ctx-switch" data-ctx-switch title="${t('다른 프로젝트 보기')}" aria-label="${t('다른 프로젝트 보기')}"><span class="ctx-switch-l"><b data-ctx-name>${esc(projectName(projectId))}</b><span data-ctx-path>${esc(shortPath(projectId))}</span></span><svg class="i ctx-switch-c" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
@@ -1915,8 +3011,8 @@ function mountProjectDrawer(root, projectId, opts = {}) {
         all ||= (await api('/api/projects')).items || [];
         const needle = q.toLowerCase();
         return all
-          .filter((x) => (needle ? `${x.name} ${x.path || ''}`.toLowerCase().includes(needle) : !x.archived || x.id === projectId))
-          .map((x) => ({ value: x.id, icon: glyph(x.pinned ? 'pin' : 'folder'), label: x.name, desc: `${x.path || ''}${x.lastActivity ? ` · ${ago(x.lastActivity)}` : ''}` }));
+          .filter((x) => (needle ? `${x.name} ${x.path || ''}`.toLowerCase().includes(needle) : (!x.archived && !x.missing) || x.id === projectId))
+          .map((x) => ({ value: x.id, icon: glyph(x.pinned ? 'pin' : 'folder'), label: x.name, desc: `${x.path || ''}${x.missing ? ` · ${t('폴더 없음')}` : ''}${x.lastActivity ? ` · ${ago(x.lastActivity)}` : ''}` }));
       },
     });
     if (pid && pid !== projectId && !destroyed) opts.onSwitchProject?.(pid);
@@ -1935,7 +3031,7 @@ function mountProjectDrawer(root, projectId, opts = {}) {
     const p = data.project;
     if (activeTab === 'sessions') {
       const list = data.sessions || [];
-      bodyEl.innerHTML = `<div style="display:flex;gap:6px"><button type="button" class="btn sm primary block" data-dnew>${ICON.plus}${t('이 프로젝트에 새 세션')}</button></div>
+      bodyEl.innerHTML = `${p.missing ? `<div class="banner" style="margin-bottom:8px">${t('이 폴더는 현재 디스크에 없어요. 이전 세션 기록만 볼 수 있어요')}</div>` : `<div style="display:flex;gap:6px"><button type="button" class="btn sm primary block" data-dnew>${ICON.plus}${t('이 프로젝트에 새 세션')}</button></div>`}
         <div class="card list" data-dsessions>${list.map((s) => {
           const isOpen = openKeys.has(`${s.tool}:${s.id}`);
           return `<div class="srow${isOpen ? ' is-open' : ''}" data-ds-tool="${esc(s.tool)}" data-ds-id="${esc(s.id)}" style="cursor:pointer">
@@ -1947,7 +3043,8 @@ function mountProjectDrawer(root, projectId, opts = {}) {
             <span class="srow-acts"><button type="button" class="srow-split" data-ds-split title="${t('옆 창에 분할 열기')}" aria-label="${t('옆 창에 분할 열기')}">${WS_ICON.split}</button></span>
           </div>`;
         }).join('') || `<div class="empty">${t('세션이 없어요')}</div>`}</div>`;
-      bodyEl.querySelector('[data-dnew]').onclick = () => opts.onNewSession?.(p.path);
+      const dnew = bodyEl.querySelector('[data-dnew]');
+      if (dnew) dnew.onclick = () => opts.onNewSession?.(p.path);
       bodyEl.querySelectorAll('[data-ds-id]').forEach((row) => {
         row.onclick = (e) => {
           const sp = e.target.closest?.('[data-ds-split]');
@@ -1976,8 +3073,12 @@ function mountProjectDrawer(root, projectId, opts = {}) {
       renderMemoryPanel(bodyEl.querySelector('[data-dmem]'), p.id);
     } else if (activeTab === 'git') {
       const repo = (data.services || []).find((x) => REPO_KINDS.has(x.kind));
-      bodyEl.innerHTML = gitPanelHtml(data.git, { repo });
-      bindGitPanel(bodyEl.querySelector('#pgit'), { projectId: p.id, path: p.path, sessions: data.sessions, git: data.git }, () => load({ fresh: true }));
+      const workAreas = data.workAreas || [];
+      const area = gitSel.area && gitSel.git && workAreas.some((a) => a.path === gitSel.area) ? gitSel.area : '';
+      const shown = area ? gitSel.git : data.git;
+      bodyEl.innerHTML = gitPanelHtml(shown, { repo, workAreas, activeArea: area, rootGit: data.git, repoSync: data.repoSync || null });
+      bindGitPanel(bodyEl.querySelector('#pgit'), { projectId: p.id, path: p.path, sessions: data.sessions, git: shown, rootGit: data.git, repoSync: data.repoSync || null, areaPath: area, repo, workAreas },
+        () => load({ fresh: true }), (a, g) => { gitSel = { area: a, git: g || null }; });
     } else if (activeTab === 'env') {
       const srvHtml = data.servers?.length ? `<div class="section" data-dsrv><div class="section-h"><h2>${t('개발 서버')}</h2><span class="count">${data.servers.filter((x) => x.running).length}/${data.servers.length}</span><button type="button" class="more" data-srv-add>+ ${t('띄우기')}</button></div>
         <div class="card list">${data.servers.map((x) => serverRow(x, { showProject: false })).join('')}</div></div>` : '';
@@ -1996,6 +3097,12 @@ function mountProjectDrawer(root, projectId, opts = {}) {
     try {
       const d = await api(`/api/projects/${encodeURIComponent(projectId)}${fresh ? '?fresh=1' : ''}`);
       if (destroyed) return;
+      if (gitSel.area && !(d.workAreas || []).some((a) => a.path === gitSel.area)) gitSel = { area: '', git: null };
+      if (gitSel.area) {
+        try { gitSel.git = (await api(`/api/projects/${encodeURIComponent(projectId)}/git?area=${encodeURIComponent(gitSel.area)}${fresh ? '&fresh=1' : ''}`)).git; }
+        catch { gitSel = { area: '', git: null }; }
+        if (destroyed) return;
+      }
       data = d;
       root.querySelector('[data-ctx-name]').textContent = d.project.name;
       root.querySelector('[data-ctx-path]').textContent = shortPath(d.project.path);
@@ -2022,6 +3129,7 @@ async function viewSessions(_, params) {
   let selecting = false;
   const sel = new Set();
   const f = { tool: '', hidden: false, ...store.get('sfilter', {}) };
+  if (f.tool && !TOOL[f.tool]) f.tool = '';
   f.automated = params?.get('auto') === '1'; // opened from the Home widget's "all" link; never sticky
   const seenTools = new Set();
   let q = sessionStorage.getItem('sq') || '';
@@ -2050,11 +3158,12 @@ async function viewSessions(_, params) {
     for (const s of d.items) seenTools.add(s.tool); // history from a CLI that's since been uninstalled still gets a chip
   };
   const draw = () => {
+    if (!v.isConnected) return;
     $('#slist').innerHTML = items.length
       ? `<div class="small muted" style="margin:0 2px 8px">${t('{n}개', { n: total })}</div><div class="card list">${items.map((s) => (selecting ? selRow(s) : sessionRow(s))).join('')}</div>
          ${items.length < total ? `<button class="btn block ghost" id="smore" style="margin-top:10px">${t('더 보기')}</button>` : ''}`
       : `<div class="empty"><b>${q ? t('검색 결과가 없어요') : f.hidden ? t('숨긴 세션이 없어요') : t('세션이 없어요')}</b></div>`;
-    const more = $('#smore'); if (more) more.onclick = async () => { offset += 50; await fetchPage(); remember({ soff: offset }); draw(); };
+    const more = $('#smore'); if (more) more.onclick = async () => { offset += 50; await fetchPage(); if (v.isConnected) { remember({ soff: offset }); draw(); } };
     if (!selecting) attachLongPress($('#slist'));
     $$('[data-k]', v).forEach((c) => { c.checked = sel.has(c.dataset.k); c.onchange = () => { c.checked ? sel.add(c.dataset.k) : sel.delete(c.dataset.k); drawBar(); }; });
     drawBar();
@@ -2070,17 +3179,26 @@ async function viewSessions(_, params) {
     if (!(await hideMany([...sel], !f.hidden))) return;
     sel.clear(); await reload();
   };
-  G.cleanup = () => document.body.classList.remove('selecting');
+  let searchTimer;
+  G.cleanup = () => {
+    clearTimeout(searchTimer);
+    document.body.classList.remove('selecting');
+  };
   let reach = G.restore.soff || 0; // Back from a chat: load as far as you had scrolled with 더 보기
   const reload = async () => {
     store.set('sfilter', f); drawChips(); offset = 0; await fetchPage();
     while (offset < reach && items.length < total) { offset += 50; await fetchPage(); }
+    if (!v.isConnected) return;
     if (!reach) remember({ soff: 0 });
     reach = 0;
     drawChips(); draw();
   };
-  let searchTimer;
-  $('#sq').oninput = (e) => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { q = e.target.value.trim(); sessionStorage.setItem('sq', q); reload(); }, 220); };
+  $('#sq').oninput = (e) => {
+    clearTimeout(searchTimer);
+    const query = e.target.value.trim();
+    sessionStorage.setItem('sq', query);
+    searchTimer = setTimeout(() => { q = query; reload(); }, 220);
+  };
   await reload();
 }
 
@@ -2142,6 +3260,7 @@ async function viewBoxes() {
   const v = shell({ title: t('보관함'), fab: false, right: `<a class="icon-btn" href="#/sessions" aria-label="${t('목록')}">${ICON.back}</a>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:120px"></div></div>';
   const d = await api('/api/boxes');
+  if (!v.isConnected) return;
   v.innerHTML = `
     <div class="section"><p class="small muted" style="margin:0 2px">${t('키워드로 세션을 모아 보는 곳이에요. 주기적으로 도는 작업이 언제 돌았고 결과가 어땠는지 가끔 확인할 때 좋아요.')}</p></div>
     <div class="section">${d.items.length ? `<div class="list">${d.items.map((b) => `
@@ -2161,6 +3280,7 @@ async function viewBox([id]) {
   const v = shell({ title: t('보관함'), fab: false, right: `<button class="icon-btn" id="bedit" aria-label="${t('편집')}">${glyph('edit')}</button><a class="icon-btn" href="#/boxes" aria-label="${t('목록')}">${ICON.back}</a>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:160px"></div></div>';
   const d = await api(`/api/boxes/${encodeURIComponent(id)}`);
+  if (!v.isConnected) return;
   $('.topbar h1').textContent = `🗂 ${d.box.name}`;
   $('#bedit').onclick = async () => {
     const r = await boxSheet(d.box);
@@ -2232,14 +3352,36 @@ async function sessionMenuFromHref(href) {
 }
 async function sessionMenu(s, after, { onTrashed } = {}) {
   const canSaveMem = Boolean(s.project && G.state?.settings?.sharedMemory !== false);
+  const gone = Boolean(s.workspace?.gone);
+  const folderMissing = !gone && Boolean(s.folderMissing);
+  const readOnly = gone || folderMissing;
   const act = await pick(s.title, [
     ...(canSaveMem ? [{ value: 'saveMemory', icon: glyph('brain'), label: t('공유 메모리에 저장'), desc: t('지금까지의 대화를 AI가 정리해 프로젝트 공유 메모리에 반영해요') }] : []),
     { value: 'notify', icon: glyph(s.notify < 0 ? 'bell' : 'bellOff'), label: s.notify < 0 ? t('이 세션 알림 다시 켜기') : t('이 세션 알림 끄기'), desc: s.notify < 0 ? t('응답이 끝날 때마다 다시 알려줘요') : t('응답이 끝나도 폰·PC로 알리지 않아요 (알림함에는 남아요)') },
-    { value: 'schedule', icon: glyph('clock'), label: t('메시지 예약'), desc: t('한도가 풀리면 바로, 또는 정한 시각에 이 세션으로 보내요') },
-    { value: 'newhere', icon: glyph('plus'), label: t('이 프로젝트에서 새 세션'), desc: t('같은 폴더에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)') },
+    ...(!readOnly ? [{ value: 'routine', icon: glyph('steps'), label: t('루틴 실행'), desc: t('저장한 CLI·모델·프롬프트 루틴을 이 작업 폴더·세션으로 실행해요') }] : []),
+    ...(!readOnly ? [{ value: 'schedule', icon: glyph('clock'), label: t('메시지 예약'), desc: t('한도가 풀리면 바로, 또는 정한 시각에 이 세션으로 보내요') }] : []),
+    ...(!folderMissing ? [{
+      value: 'newhere',
+      icon: glyph(s.workspace && !gone ? 'branch' : 'plus'),
+      label: s.workspace && !gone ? t('이 작업 공간에서 새 세션') : t('이 프로젝트에서 새 세션'),
+      desc: gone
+        ? t('원래 프로젝트에서 원하는 CLI로 새 작업을 시작해요')
+        : s.workspace
+          ? t('{branch} 작업 공간에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)', { branch: s.workspace.current || s.workspace.branch })
+          : t('같은 폴더에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)'),
+    }] : []),
+    // the folder this chat really works in: its own work area if it has one
+    ...(!readOnly && ON_THIS_PC && (s.cwd || s.project) ? [{
+      value: 'vscode',
+      icon: glyph('code'),
+      label: s.workspace ? t('VS Code로 작업 공간 열기') : t('VS Code로 프로젝트 열기'),
+      desc: s.workspace ? `${s.workspace.current || s.workspace.branch} · ${s.cwd}` : (s.cwd || s.project),
+    }] : []),
     { value: 'mcp', icon: glyph('plug'), label: t('MCP 서버 보기'), desc: t('이 세션이 불러오는 MCP와 실제로 호출한 도구') },
     { value: 'move', icon: glyph('folder'), label: t('작업 폴더 옮기기'), desc: s.moved ? t('지금: {p}', { p: s.cwd }) : t('실제 작업하는 프로젝트 폴더로 이 세션을 옮겨요') },
-    { value: 'handoff', icon: glyph('shuffle'), label: t('다른 CLI로 이어가기'), desc: t('토큰이 부족할 때 다른 도구가 이 세션을 이어받아요') },
+    ...(!readOnly && !s.workspace && s.cwd && s.inGit !== false ? [{ value: 'wsSplit', icon: glyph('branch'), label: t('새 작업 공간으로 분리'), desc: t('이 대화를 별도 폴더·브랜치로 옮겨서 다른 AI와 섞이지 않게 이어가요') }] : []),
+    ...(!readOnly && s.workspace && !s.workspace.inferred ? [{ value: 'wsRemove', icon: glyph('trash'), label: t('작업 공간 정리'), desc: t('{branch} 폴더와 브랜치를 정리해요', { branch: s.workspace.current || s.workspace.branch }), danger: true }] : []),
+    ...(!readOnly ? [{ value: 'handoff', icon: glyph('shuffle'), label: t('다른 CLI로 이어가기'), desc: t('토큰이 부족할 때 다른 도구가 이 세션을 이어받아요') }] : []),
     { value: 'pin', icon: glyph('pin'), label: s.pinned ? t('고정 해제') : t('고정') },
     { value: 'rename', icon: glyph('edit'), label: t('이름 바꾸기') },
     { value: 'project', icon: glyph('folder'), label: t('프로젝트 보기'), desc: shortPath(s.project || s.cwd) },
@@ -2262,9 +3404,13 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
   else if (act === 'project') { if (s.project) location.hash = `#/p/${encodeURIComponent(s.project)}`; return; }
   else if (act === 'notify') { await meta({ notify: s.notify < 0 ? 0 : -1 }); toast(s.notify < 0 ? t('알림을 다시 켰어요') : t('이 세션 알림을 껐어요')); }
   else if (act === 'newhere') { await newSessionHere(s); return; }
+  else if (act === 'routine') { await ROUTINES.pickAndRunRoutine({ cwd: s.cwd || s.project, sessionKey: s.key, project: s.project }); return; }
   else if (act === 'schedule') { if (await scheduleSheet(s)) after?.(); return; }
   else if (act === 'mcp') { await mcpSessionSheet(s); return; }
+  else if (act === 'vscode') { await openInVscode(s.cwd || s.project); return; }
   else if (act === 'move') { if (await moveSessionSheet(s)) after?.(); return; }
+  else if (act === 'wsSplit') { splitWorkspaceSheet(s, () => after?.()); return; }
+  else if (act === 'wsRemove') { removeWorkspaceSheet(s.workspace, () => after?.()); return; }
   else if (act === 'handoff') { const d = await api(`/api/sessions/${s.tool}/${encodeURIComponent(s.id)}?limit=1&seen=0`).catch(() => ({})); await handoffSheet(s, d.links); return; }
   else if (act === 'trash') { if (await trashOne(s)) { if (onTrashed) onTrashed(); else after?.(); } return; }
   else return;
@@ -2361,8 +3507,86 @@ function textAskCard(qs, sendText) {
   return card;
 }
 
-function composerPrefs(tool) {
-  return store.get(`prefs:${tool}`, { model: '', effort: '', perm: G.state?.settings?.defaultPerm || 'auto' });
+const PERM_RANK = { plan: 0, 'sandbox-offline': 1, auto: 2, full: 3 };
+/** Clear a legacy unpinned prefs:<tool>.perm only when the new target is narrower or equal (never silently widening). */
+function releaseLegacyPermIfNarrower(tool, targetPerm) {
+  const raw = rawComposerPrefs(tool);
+  if (!raw.perm || raw.permPinned) return false;
+  const curRank = PERM_RANK[raw.perm];
+  const nextRank = PERM_RANK[targetPerm];
+  if (typeof curRank === 'number' && typeof nextRank === 'number' && nextRank < curRank) {
+    delete raw.perm;
+    store.set(`prefs:${tool}`, raw);
+    return true;
+  }
+  return false;
+}
+// prefs:<tool> = the latest pick, used by new chats. session-prefs:<tool>:<id> = what that session last used,
+// so a change in one chat never changes the buttons (or the next send) of another chat that already ran.
+const sessionPrefsKey = (tool, id) => `session-prefs:${tool}:${id}`;
+function rawComposerPrefs(tool, sessionId) {
+  const saved = (sessionId && store.get(sessionPrefsKey(tool, sessionId), null)) || store.get(`prefs:${tool}`, null);
+  return saved && typeof saved === 'object' ? { ...saved } : {};
+}
+function composerPrefs(tool, sessionId) {
+  return prefsFromRaw(tool, rawComposerPrefs(tool, sessionId));
+}
+function prefsFromRaw(tool, raw) {
+  const def = defaultPermOf(tool);
+  const opts = permCatalog(tool);
+  const validSaved = raw.perm && opts.some((o) => o.id === raw.perm);
+  return { model: raw.model || '', effort: raw.effort || '', perm: validSaved ? raw.perm : def, permPinned: Boolean(validSaved) };
+}
+function pickPermSheet(tool, currentPerm, isPinned) {
+  const opts = permCatalog(tool);
+  const defId = defaultPermOf(tool);
+  const defOpt = permOptionOf(tool, defId);
+  const dev = isDevPermUi();
+  if (!dev) {
+    const list = opts.filter((o) => o.simple || o.id === currentPerm);
+    const items = [];
+    if (isPinned) {
+      items.push({ value: '', label: t('기본값 따르기 · {label}', { label: defOpt?.simpleLabel || defOpt?.label || t('자동') }), desc: t('설정의 기본 권한을 자동으로 따라가요') });
+    }
+    for (const o of list) {
+      items.push({ value: o.id, label: o.simple ? o.simpleLabel : o.label, desc: o.desc, danger: Boolean(o.danger) });
+    }
+    return pick(t('권한'), items, isPinned ? currentPerm : '');
+  }
+  const st = permStatusOf(tool);
+  const tiers = ['plan', 'auto', 'native', 'full'];
+  let idx = 0;
+  const rows = [];
+  const parts = [];
+  if (isPinned) {
+    rows.push('');
+    parts.push(`<button class="opt-row" data-i="${idx++}"><div class="l"><b>${esc(t('기본값 따르기 · {label}', { label: defOpt?.label || t('자동') }))}</b><span>${esc(t('설정의 기본 권한을 자동으로 따라가요'))}</span></div></button>`);
+  }
+  for (const tier of tiers) {
+    const group = opts.filter((o) => o.tier === tier);
+    if (!group.length) continue;
+    parts.push(`<div class="perm-group-h">${esc(PERM_TIER_TITLE[tier]?.() || tier)}</div>`);
+    for (const o of group) {
+      rows.push(o.id);
+      const active = (isPinned ? currentPerm : defId) === o.id;
+      parts.push(`<button class="opt-row ${o.danger ? 'danger' : ''}" data-i="${idx++}">
+        <div class="l">
+          <b class="perm-row-head"><span>${esc(o.label)}</span>${o.boundary ? `<em class="perm-badge perm-b-${esc(o.tier)}">${esc(o.boundary)}</em>` : ''}</b>
+          ${o.native ? `<code class="perm-native-cmd">${esc(o.native)}</code>` : ''}
+          <span>${esc(o.desc)}</span>
+        </div>
+        ${active ? `<span class="check">${ICON.check}</span>` : ''}
+      </button>`);
+    }
+  }
+  if (st) {
+    parts.push(`<div class="perm-status-box"><b>${esc(t('감지된 {name} 설정', { name: toolOf(tool).name }))}</b>${st.file ? `<code>${esc(st.file)}</code>` : ''}<span>${esc(st.summary)}</span></div>`);
+  }
+  return sheet({
+    title: t('{name} 권한 (개발자 모드)', { name: toolOf(tool).name }),
+    body: parts.join(''),
+    onMount: (el, close) => $$('.opt-row', el).forEach((b) => (b.onclick = () => close(rows[+b.dataset.i]))),
+  });
 }
 // Mouse + keyboard machine: Enter sends, Shift+Enter breaks the line. Touch keeps Enter as a newline.
 const DESK_KEYS = matchMedia('(hover: hover) and (pointer: fine)');
@@ -2370,7 +3594,7 @@ const sendHint = () => (DESK_KEYS.matches ? t('Enter로 보내기 · Shift+Enter
 function composerHtml(tool, isNew = false) {
   return `<div class="composer"><div class="inner"><div class="mention" data-ref="mention" role="listbox" hidden></div><div class="box">
     <div class="thumbs" data-ref="thumbs" hidden></div>
-    <textarea data-ref="input" rows="1" placeholder="${isNew ? t('{name}에게 첫 메시지…', { name: TOOL[tool].name }) : t('{name}에게 이어서 물어보기…', { name: TOOL[tool].name })}" enterkeyhint="${DESK_KEYS.matches ? 'send' : 'enter'}"></textarea>
+    <textarea data-ref="input" rows="1" placeholder="${isNew ? t('{name}에게 첫 메시지…', { name: toolOf(tool).name }) : t('{name}에게 이어서 물어보기…', { name: toolOf(tool).name })}" enterkeyhint="${DESK_KEYS.matches ? 'send' : 'enter'}"></textarea>
     <div class="row"><button class="attach" data-ref="attach" aria-label="${t('사진 첨부')}" title="${t('사진 첨부 · 붙여넣기나 끌어다 놓기도 돼요')}">${ICON.image}</button><input type="file" data-ref="file" accept="image/*" multiple hidden><div class="opts" data-ref="opts"></div><button class="send" data-ref="send" disabled aria-label="${t('보내기')}" title="${t('보내기')} (${sendHint()})">${ICON.send}</button></div>
   </div></div></div>`;
 }
@@ -2411,17 +3635,18 @@ function effectiveOpts(tool, p) {
   const defEffort = variantEffort || model?.defaultEffort || cat.defaults?.effort || null;
   return { cat, model, defEffort, effort: p.effort || defEffort };
 }
-function drawOpts(root, tool) {
+/** state = { raw, sessionId }: what this composer shows and sends. A pick also becomes the default for new chats. */
+function drawOpts(root, tool, state) {
   const optsEl = $('[data-ref="opts"]', root);
   if (!optsEl) return;
-  const p = composerPrefs(tool);
+  const p = prefsFromRaw(tool, state.raw);
   const { cat, model, defEffort, effort } = effectiveOpts(tool, p);
   const mShort = model?.short || model?.label || t('기본');
   const mTag = !p.model ? ` <i class="def">${t('기본')}</i>` : ['fable', 'opus', 'sonnet', 'haiku'].includes(p.model) ? ` <i class="def">${t('최신')}</i>` : '';
   optsEl.innerHTML = `
     <button class="opt" data-o="model">${esc(mShort)}${mTag}</button>
     <button class="opt" data-o="effort">${t('노력')} ${esc(effort || '?')}${!p.effort ? ` <i class="def">${t('기본')}</i>` : ''}</button>
-    <button class="opt perm-${p.perm}" data-o="perm">${PERM[p.perm]?.label || t('자동')}</button>`;
+    <button class="opt ${permTierClass(tool, p.perm)}" data-o="perm">${esc(permChipLabel(tool, p.perm))}</button>`;
   $$('[data-o]', optsEl).forEach((b) => (b.onclick = async () => {
     const k = b.dataset.o;
     let v;
@@ -2440,15 +3665,27 @@ function drawOpts(root, tool) {
       v = await pick(t('추론 노력 (effort)'), list.map((e) => (e
         ? { value: e, label: e, desc: EFFORT_DESC[e] }
         : { value: '', label: `${t('기본값 ·')} ${defEffort || t('알 수 없음')}`, desc: src })), p.effort);
-    } else v = await pick(t('권한'), Object.entries(PERM).map(([id, x]) => ({ value: id, label: x.label, desc: permDesc(tool, id) })), p.perm);
+    } else v = await pickPermSheet(tool, p.perm, p.permPinned);
     if (v === undefined) return;
-    p[k] = v;
-    if (tool === 'agy' && (k === 'model' || k === 'effort')) {
-      const selected = effectiveOpts(tool, p).model;
-      if (selected?.efforts?.length && p.effort && !selected.efforts.includes(p.effort)) p.effort = '';
-      if (p.model && selected?.variants?.[p.effort]) p.model = selected.variants[p.effort];
-    }
-    store.set(`prefs:${tool}`, p); drawOpts(root, tool);
+    // Only change the field the user actually picked so editing model/effort never pins perm.
+    const apply = (raw) => {
+      if (k === 'perm') {
+        if (!v) { delete raw.perm; delete raw.permPinned; }
+        else { raw.perm = v; raw.permPinned = true; }
+      } else {
+        raw[k] = v;
+        if (tool === 'agy' && (k === 'model' || k === 'effort')) {
+          const selected = effectiveOpts(tool, { model: raw.model || '', effort: raw.effort || '' }).model;
+          if (selected?.efforts?.length && raw.effort && !selected.efforts.includes(raw.effort)) raw.effort = '';
+          if (raw.model && selected?.variants?.[raw.effort]) raw.model = selected.variants[raw.effort];
+        }
+      }
+      return raw;
+    };
+    state.raw = apply({ ...state.raw });
+    if (state.sessionId) store.set(sessionPrefsKey(tool, state.sessionId), state.raw);
+    store.set(`prefs:${tool}`, apply(rawComposerPrefs(tool)));
+    drawOpts(root, tool, state);
   }));
 }
 
@@ -2761,30 +3998,113 @@ const userBubble = (text, imgs = []) => `<div class="msg-user msg-new">${imgs.le
 const imgPayload = (imgs) => (imgs?.length ? imgs.map((a) => ({ mime: a.mime, data: a.data })) : undefined);
 
 // ---------------------------------------------------------------- @ picker
-// Type @ to search this chat's files, folders and skills; picking one just writes text into the prompt.
+// Type @ to search this chat's files, folders, skills and MCP servers; picking one writes text at the cursor.
 const MENTION_CACHE = new Map();
-const mentionScore = (text, q) => {
+const MENTION_ALL_CAPS = { skill: 5, mcp: 4, file: 8 };
+const MENTION_FILE_CAP = 80;
+const MENTION_SEARCH_ALL_CAP = 30;
+const MENTION_SEARCH_FILE_CAP = 60;
+const mentionScore = (text, q, desc = '') => {
   if (!q) return 0;
-  const s = text.toLowerCase();
+  const s = String(text || '').toLowerCase();
   const base = s.replace(/\/$/, '').split('/').pop();
   if (base.startsWith(q)) return 0;
   if (base.includes(q)) return 1;
   if (s.includes(q)) return 2;
   let i = 0;
   for (const c of s) if (c === q[i]) i++;
-  return i === q.length ? 3 : -1;
+  if (i === q.length) return 3;
+  if (desc && String(desc).toLowerCase().includes(q)) return 4;
+  return -1;
 };
-// Each CLI's own way to ask for a skill; the ones without one get a plain sentence.
-const skillText = (tool, name) => (tool === 'claude' ? `/${name}` : tool === 'codex' ? `$${name}` : t('「{name}」 스킬을 써서', { name }));
-// another CLI's skill: this CLI can't load it by name, so point the agent at the file
-const borrowText = (p) => t('`{path}` 스킬 파일을 읽고 그대로 따라서', { path: p });
-const mcpText = (name) => t('「{name}」 MCP를 써서', { name });
 const mentionPath = (p) => (/\s/.test(p) ? `@"${p}"` : `@${p}`);
+// Inline text inserted at the cursor: Claude Code slash commands only trigger at index 0, Codex $skill works anywhere.
+const mentionText = (tool, r, atStart) => {
+  if (r.kind === 'dir' || r.kind === 'file') return mentionPath(r.x);
+  if (r.kind === 'skill') {
+    if (tool === 'claude' && atStart) return `/${r.x.name}`;
+    if (tool === 'codex') return `$${r.x.name}`;
+    return t('「{name}」 스킬', { name: r.x.name });
+  }
+  if (r.kind === 'other') return t('`{path}` 스킬', { path: r.x.path });
+  return t('「{name}」 MCP', { name: r.x.name });
+};
+const applyMentionInsert = (value, tok, tool, r) => {
+  const head = value.slice(0, tok.start), tail = value.slice(tok.end);
+  const ins = mentionText(tool, r, head.length === 0) + ' ';
+  return { value: head + ins + tail.replace(/^ /, ''), caret: head.length + ins.length };
+};
+
+function buildMentionView(d, qRaw, tab) {
+  const q = String(qRaw || '').toLowerCase();
+  const rank = (arr, kind, text, desc) => arr
+    .map((x) => ({ x, kind, s: mentionScore(text(x), q, desc ? desc(x) : '') }))
+    .filter((r) => r.s >= 0)
+    .sort((a, b) => a.s - b.s);
+
+  const skills = q ? rank(d.skills, 'skill', (x) => x.name, (x) => x.description) : d.skills.map((x) => ({ x, kind: 'skill', s: 0 }));
+  const others = q ? rank(d.others, 'other', (x) => x.name, (x) => x.description) : d.others.map((x) => ({ x, kind: 'other', s: 0 }));
+  const mcp = q ? rank(d.mcp, 'mcp', (x) => x.name) : d.mcp.map((x) => ({ x, kind: 'mcp', s: 0 }));
+  const files = q
+    ? [...rank(d.dirs, 'dir', (x) => x), ...rank(d.files, 'file', (x) => x)]
+      .sort((a, b) => a.s - b.s || (a.kind === b.kind ? a.x.length - b.x.length : a.kind === 'dir' ? -1 : 1))
+    : [...d.dirs.filter((x) => !x.slice(0, -1).includes('/')).map((x) => ({ x, kind: 'dir', s: 0 })),
+       ...d.files.filter((x) => !x.includes('/')).map((x) => ({ x, kind: 'file', s: 0 }))];
+
+  const allSkillTotal = d.skills.length + d.others.length;
+  const allFileTotal = d.dirs.length + d.files.length;
+  const tabs = [{ id: 'all', label: t('전체'), count: null }];
+  if (allSkillTotal > 0) tabs.push({ id: 'skill', label: t('스킬'), count: skills.length + others.length });
+  if (d.mcp.length > 0) tabs.push({ id: 'mcp', label: 'MCP', count: mcp.length });
+  if (allFileTotal > 0 || d.truncated) tabs.push({ id: 'file', label: t('파일'), count: d.truncated && !allFileTotal ? null : files.length });
+
+  const singleCat = tabs.length === 2 ? tabs[1].id : null;
+  const activeTab = singleCat || (tabs.some((x) => x.id === tab) ? tab : 'all');
+  const rows = [];
+
+  if (activeTab === 'skill') {
+    if (skills.length && others.length) rows.push({ sec: t('이 도구 스킬') });
+    for (const r of skills) rows.push(r);
+    if (others.length) {
+      rows.push({ sec: t('다른 도구 스킬') });
+      for (const r of others) rows.push(r);
+    }
+  } else if (activeTab === 'mcp') {
+    for (const r of mcp) rows.push(r);
+  } else if (activeTab === 'file') {
+    const cap = q ? MENTION_SEARCH_FILE_CAP : MENTION_FILE_CAP;
+    for (const r of files.slice(0, cap)) rows.push(r);
+  } else if (!q) {
+    const allSk = [...skills, ...others];
+    if (allSk.length) {
+      rows.push({ sec: t('스킬') });
+      for (const r of allSk.slice(0, MENTION_ALL_CAPS.skill)) rows.push(r);
+      if (allSk.length > MENTION_ALL_CAPS.skill) rows.push({ kind: 'more', label: t('스킬 {n}개 모두 보기', { n: allSk.length }), action: { tab: 'skill' } });
+    }
+    if (mcp.length) {
+      rows.push({ sec: 'MCP' });
+      for (const r of mcp.slice(0, MENTION_ALL_CAPS.mcp)) rows.push(r);
+      if (mcp.length > MENTION_ALL_CAPS.mcp) rows.push({ kind: 'more', label: t('MCP {n}개 모두 보기', { n: mcp.length }), action: { tab: 'mcp' } });
+    }
+    if (files.length) {
+      rows.push({ sec: t('폴더 · 파일') });
+      for (const r of files.slice(0, MENTION_ALL_CAPS.file)) rows.push(r);
+      if (files.length > MENTION_ALL_CAPS.file) rows.push({ kind: 'more', label: t('폴더·파일 {n}개 모두 보기', { n: files.length }), action: { tab: 'file' } });
+    }
+  } else {
+    const order = { skill: 0, other: 1, mcp: 2, dir: 3, file: 4 };
+    const merged = [...skills, ...others, ...mcp, ...files]
+      .sort((a, b) => a.s - b.s || order[a.kind] - order[b.kind] || (typeof a.x !== 'string' ? 0 : a.x.length - b.x.length));
+    for (const r of merged.slice(0, MENTION_SEARCH_ALL_CAP)) rows.push(r);
+  }
+
+  return { tabs: tabs.length > 2 ? tabs : [], activeTab, rows };
+}
 
 function wireMention(root, tool, ta, ctx, onChange) {
   const box = $('[data-ref="mention"]', root);
   if (!box || !ctx) return { key: () => false };
-  let items = [], sel = 0, tok = null, seq = 0;
+  let items = [], sel = 0, tok = null, seq = 0, tab = 'all', lastData = null;
   const cacheKey = () => `${tool}|${JSON.stringify(ctx())}`;
   const load = async () => {
     const k = cacheKey();
@@ -2797,7 +4117,7 @@ function wireMention(root, tool, ta, ctx, onChange) {
     MENTION_CACHE.set(k, { at: Date.now(), data });
     return data;
   };
-  const close = () => { box.hidden = true; items = []; tok = null; seq++; };
+  const close = () => { box.hidden = true; items = []; tok = null; tab = 'all'; lastData = null; seq++; };
   const token = () => {
     if (ta.selectionStart !== ta.selectionEnd) return null;
     const before = ta.value.slice(0, ta.selectionStart);
@@ -2805,32 +4125,40 @@ function wireMention(root, tool, ta, ctx, onChange) {
     return m ? { start: before.length - m[2].length - 1, end: ta.selectionStart, q: m[2] } : null;
   };
   const draw = (d) => {
-    const q = tok.q.toLowerCase();
-    let list;
-    if (!q) {
-      list = [...d.skills.slice(0, 4).map((x) => ({ x, kind: 'skill' })), ...d.others.slice(0, 2).map((x) => ({ x, kind: 'other' })), ...d.mcp.slice(0, 2).map((x) => ({ x, kind: 'mcp' })),
-        ...d.dirs.filter((x) => !x.slice(0, -1).includes('/')).map((x) => ({ x, kind: 'dir' })),
-        ...d.files.filter((x) => !x.includes('/')).map((x) => ({ x, kind: 'file' }))];
-    } else {
-      const rank = (arr, kind, text) => arr.map((x) => ({ x, kind, s: mentionScore(text(x), q) })).filter((r) => r.s >= 0);
-      const order = { skill: 0, other: 1, mcp: 2, dir: 3, file: 4 };
-      list = [...rank(d.skills, 'skill', (x) => x.name), ...rank(d.others, 'other', (x) => x.name), ...rank(d.mcp, 'mcp', (x) => x.name), ...rank(d.dirs, 'dir', (x) => x), ...rank(d.files, 'file', (x) => x)]
-        .sort((a, b) => a.s - b.s || order[a.kind] - order[b.kind] || (typeof a.x !== 'string' ? 0 : a.x.length - b.x.length));
-    }
-    items = list.slice(0, 10);
+    lastData = d;
+    const view = buildMentionView(d, tok.q, tab);
+    tab = view.activeTab;
+    items = view.rows.filter((r) => !r.sec);
     sel = Math.min(sel, Math.max(0, items.length - 1));
-    const empty = d.truncated && !d.files.length ? t('이 폴더는 너무 커서 파일 목록을 보여주지 않아요') : t('찾는 파일·폴더·스킬·MCP가 없어요');
-    box.innerHTML = !items.length ? `<div class="mention-empty">${empty}</div>` : items.map((r, i) => {
+    const empty = (view.activeTab === 'file' || view.activeTab === 'all') && d.truncated && !d.files.length
+      ? t('이 폴더는 너무 커서 파일 목록을 보여주지 않아요')
+      : view.activeTab === 'skill' ? t('찾는 스킬이 없어요')
+        : view.activeTab === 'mcp' ? t('찾는 MCP가 없어요')
+          : view.activeTab === 'file' ? t('찾는 파일·폴더가 없어요')
+            : t('찾는 파일·폴더·스킬·MCP가 없어요');
+    const tabsHtml = view.tabs.length
+      ? `<div class="mention-tabs" role="tablist">${view.tabs.map((tb) => `<button type="button" class="mention-tab${tb.id === view.activeTab ? ' on' : ''}" role="tab" aria-selected="${tb.id === view.activeTab}" data-tab="${tb.id}">${esc(tb.label)}${tb.count != null ? `<span>${tb.count}</span>` : ''}</button>`).join('')}</div>`
+      : '';
+    let idx = 0;
+    const listHtml = !items.length ? `<div class="mention-empty">${empty}</div>` : view.rows.map((r) => {
+      if (r.sec) return `<div class="mention-sec">${esc(r.sec)}</div>`;
+      const i = idx++;
+      if (r.kind === 'more') {
+        return `<div class="mention-item mention-more${i === sel ? ' on' : ''}" role="option" data-i="${i}"><span class="mi">${ICON.chev}</span><b>${esc(r.label)}</b></div>`;
+      }
       const sk = r.kind === 'skill' || r.kind === 'other' || r.kind === 'mcp';
       const icon = glyph(r.kind === 'mcp' ? 'plug' : sk ? 'spark' : r.kind === 'dir' ? 'folder' : 'file');
       const path0 = sk ? '' : r.x.replace(/\/$/, '');
       const name = sk ? r.x.name : path0.split('/').pop() + (r.kind === 'dir' ? '/' : '');
-      const sub = r.kind === 'mcp' ? t('MCP 서버') : r.kind === 'other' ? `${t('{name} 스킬', { name: TOOL[r.x.from]?.name || r.x.from })}${r.x.description ? ` · ${r.x.description}` : ''}`
-        : sk ? (r.x.description || t('스킬')) : path0.includes('/') ? path0.slice(0, path0.lastIndexOf('/') + 1) : '';
+      const sub = r.kind === 'mcp' ? t('MCP 서버')
+        : r.kind === 'other' ? `${t('{name} 스킬', { name: TOOL[r.x.from]?.name || r.x.from })}${r.x.description ? ` · ${r.x.description}` : ''}`
+          : r.kind === 'skill' ? (r.x.scope === 'project' ? `${t('프로젝트 스킬')}${r.x.description ? ` · ${r.x.description}` : ''}` : (r.x.description || t('스킬')))
+            : path0.includes('/') ? path0.slice(0, path0.lastIndexOf('/') + 1) : '';
       return `<div class="mention-item${i === sel ? ' on' : ''}" role="option" data-i="${i}"><span class="mi">${icon}</span><b>${esc(name)}</b><span class="ms">${esc(sub)}</span></div>`;
     }).join('');
+    box.innerHTML = `${tabsHtml}<div class="mention-list">${listHtml}</div>`;
     box.hidden = false;
-    box.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+    box.querySelector('.mention-item.on')?.scrollIntoView({ block: 'nearest' });
   };
   const update = async () => {
     const next = token();
@@ -2838,7 +4166,7 @@ function wireMention(root, tool, ta, ctx, onChange) {
     if (next.q !== tok?.q) sel = 0;
     tok = next;
     const my = ++seq;
-    if (!MENTION_CACHE.get(cacheKey())?.data) { box.innerHTML = `<div class="mention-empty">${t('찾는 중…')}</div>`; box.hidden = false; }
+    if (!MENTION_CACHE.get(cacheKey())?.data) { box.innerHTML = `<div class="mention-list"><div class="mention-empty">${t('찾는 중…')}</div></div>`; box.hidden = false; }
     const d = await load();
     if (my !== seq) return; // typed on or closed meanwhile
     draw(d);
@@ -2846,29 +4174,36 @@ function wireMention(root, tool, ta, ctx, onChange) {
   const choose = (i) => {
     const r = items[i];
     if (!r || !tok) return;
-    const v = ta.value;
-    const head = v.slice(0, tok.start), tail = v.slice(tok.end);
-    let caret;
-    if (r.kind !== 'dir' && r.kind !== 'file') {
-      // skills / MCP go to the front of the prompt, where Claude Code (/name) and Codex ($name) look for skills
-      const ins = r.kind === 'skill' ? skillText(tool, r.x.name) : r.kind === 'other' ? borrowText(r.x.path) : mcpText(r.x.name);
-      const tl = /\s$/.test(head) || !head ? tail.replace(/^[ \t]+/, '') : tail;
-      const rest = head + tl;
-      const already = rest === ins || rest.startsWith(ins + ' ');
-      ta.value = already ? rest : `${ins} ${rest}`;
-      caret = (already ? 0 : ins.length + 1) + head.length;
-    } else {
-      const ins = mentionPath(r.x) + ' ';
-      ta.value = head + ins + tail.replace(/^ /, '');
-      caret = head.length + ins.length;
+    if (r.action?.tab && lastData) {
+      tab = r.action.tab;
+      sel = 0;
+      draw(lastData);
+      const listEl = box.querySelector('.mention-list');
+      if (listEl) listEl.scrollTop = 0;
+      ta.focus();
+      return;
     }
+    const { value, caret } = applyMentionInsert(ta.value, tok, tool, r);
+    ta.value = value;
     close();
     ta.focus();
     ta.setSelectionRange(caret, caret);
     onChange(); // resize + save the draft (setting .value doesn't fire input)
   };
   box.addEventListener('pointerdown', (e) => e.preventDefault()); // keep the textarea (and phone keyboard) focused
-  box.addEventListener('click', (e) => { const el = e.target.closest('[data-i]'); if (el) choose(+el.dataset.i); });
+  box.addEventListener('click', (e) => {
+    const tabBtn = e.target.closest('[data-tab]');
+    if (tabBtn && lastData) {
+      tab = tabBtn.dataset.tab;
+      sel = 0;
+      draw(lastData);
+      const listEl = box.querySelector('.mention-list');
+      if (listEl) listEl.scrollTop = 0;
+      return;
+    }
+    const el = e.target.closest('[data-i]');
+    if (el) choose(+el.dataset.i);
+  });
   ta.addEventListener('input', update);
   ta.addEventListener('click', update);
   ta.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ta) close(); }, 150));
@@ -2881,7 +4216,7 @@ function wireMention(root, tool, ta, ctx, onChange) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         sel = (sel + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
         $$('.mention-item', box).forEach((el, i) => el.classList.toggle('on', i === sel));
-        box.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+        box.querySelector('.mention-item.on')?.scrollIntoView({ block: 'nearest' });
         e.preventDefault(); return true;
       }
       if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') { e.preventDefault(); choose(sel); return true; }
@@ -2890,7 +4225,8 @@ function wireMention(root, tool, ta, ctx, onChange) {
   };
 }
 
-function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = false } = {}) {
+function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = false, sessionId = null } = {}) {
+  const prefs = { sessionId, raw: rawComposerPrefs(tool, sessionId) };
   const ta = $('[data-ref="input"]', root), btn = $('[data-ref="send"]', root);
   let atts = [];
   const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, window.innerHeight * 0.38) + 'px'; btn.disabled = !ta.value.trim() && !atts.length; };
@@ -2971,13 +4307,21 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = 
     const text = ta.value.trim() || (imgs.length ? t('이 사진을 봐줘.') : '');
     if (!text) return;
     btn.disabled = true;
-    const ok = await onSend(text, composerPrefs(tool), imgs);
+    const ok = await onSend(text, prefsFromRaw(tool, prefs.raw), imgs);
     if (ok) { ta.value = ''; atts = []; drawThumbs(); saveDraft(''); fit(); if (!DESK_KEYS.matches) ta.blur(); } else btn.disabled = false;
   };
-  drawOpts(root, tool);
+  drawOpts(root, tool, prefs);
   fit();
   return {
-    setBusy(b) { ta.placeholder = b ? t('응답이 끝나면 이어서 보낼 수 있어요') : t('{name}에게 이어서 물어보기…', { name: TOOL[tool].name }); },
+    /** The model/effort/perm shown under this message box (= what the next message sends). */
+    getPrefs: () => prefsFromRaw(tool, prefs.raw),
+    /** Keep the shown settings for this session after a message was sent, or once a new chat gets its session id. */
+    remember(id = prefs.sessionId) {
+      if (!id) return;
+      prefs.sessionId = id;
+      store.set(sessionPrefsKey(tool, id), prefs.raw);
+    },
+    setBusy(b) { ta.placeholder = b ? t('응답이 끝나면 이어서 보낼 수 있어요') : t('{name}에게 이어서 물어보기…', { name: toolOf(tool).name }); },
     focus() { ta.focus(); },
     insert(text) {
       ta.value = ta.value.trim() ? `${ta.value.trim()}\n\n${text}` : text;
@@ -3004,12 +4348,14 @@ function mountChatPane(root, opts = {}) {
   chatLayout(root, {
     backHref: '#/',
     title: t('불러오는 중…'),
-    subHtml: `<span class="tool-badge ${tool}">${TOOL[tool].name}</span>`,
+    subHtml: `<span class="tool-badge ${esc(tool)}">${esc(toolOf(tool).name)}</span>`,
     tool,
     showBack: !meta.splitMode,
-    extraHead: `<button class="icon-btn" data-ref="cmore" aria-label="${t('세션 메뉴')}">${ICON.more}</button>`,
+    extraHead: `${refreshButton({ disabled: true })}<button class="icon-btn" data-ref="cmore" aria-label="${t('세션 메뉴')}">${ICON.more}</button>`,
   });
   let live = null, session = null, start = 0, busy = false, links = { from: [], to: [] };
+  let loadVersion = 0, sending = false;
+  let loadedOlder = false;
   let outcome = null, lim = null;
   const msgsEl = $('[data-ref="msgs"]', root), scroll = $('[data-ref="scroll"]', root), alertsEl = $('[data-ref="calerts"]', root);
   const wsCtl = $('[data-ref="ws-ctl"]', root);
@@ -3042,17 +4388,26 @@ function mountChatPane(root, opts = {}) {
   const renderAlerts = () => {
     if (destroyed || !session || !alertsEl.isConnected) return;
     const stick = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+    const gone = Boolean(session.workspace?.gone);
+    const folderMissing = !gone && Boolean(session.folderMissing);
+    const readOnly = gone || folderMissing;
+    const compEl = $('.composer', root);
+    if (compEl) compEl.hidden = readOnly;
     const parts = [];
-    if (session.terminal) parts.push(session.background
+    // Its work area (#137) was removed: readable, but Baton won't continue it in the original folder.
+    if (gone) parts.push(`<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 대화의 작업 공간({branch})은 정리됐어요. 기록은 볼 수 있지만 이어서 보낼 수는 없어요.', { branch: esc(session.workspace.branch) })}</span><button type="button" class="btn sm" data-ws-gone-new>${t('새 세션')}</button></div>`);
+    if (folderMissing) parts.push(`<div class="banner warn">${glyph('folder', 'inl')}<span class="bt">${t('이 대화의 폴더는 현재 디스크에 없어요. 이전 기록만 볼 수 있어요.')}</span></div>`);
+    if (!readOnly && session.workspace?.moved) parts.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간은 지금 {current} 브랜치예요 (처음 만든 브랜치: {branch}). 이어서 보내면 {current}에서 작업해요.', { current: esc(session.workspace.current), branch: esc(session.workspace.branch) })}</span></div>`);
+    if (!readOnly && session.terminal) parts.push(session.background
       ? `<div class="banner warn">${t('⏳ 다른 도구가 백그라운드에서 이 세션을 실행 중이에요. 진행 상황은 여기서 볼 수 있고, 끝난 뒤에 보내면 이어서 작업할 수 있어요.')}</div>`
       : `<div class="banner warn">${t('⚠️ 이 세션은 PC 터미널에서도 열려 있어요. 여기서 보내면 기록이 갈라질 수 있으니 PC 쪽이 쉬고 있을 때 보내세요.')}</div>`);
-    if (!busy && outcome) parts.push(outcomeCard(session, outcome, lim));
-    if (!busy && outcome?.kind !== 'limited') parts.push(limitWarn(session, lim));
+    if (!readOnly && !busy && outcome) parts.push(outcomeCard(session, outcome, lim));
+    if (!readOnly && !busy && outcome?.kind !== 'limited') parts.push(limitWarn(session, lim));
     alertsEl.innerHTML = parts.join('');
     $$('[data-handoff]', alertsEl).forEach((b) => (b.onclick = () => handoffSheet(session, links, outcome?.kind === 'limited' ? { reason: t('한도에 걸렸어요. 어디서 이어갈까요?') } : {})));
-    $$('[data-newhere]', alertsEl).forEach((b) => (b.onclick = () => newSessionHere(session)));
+    $$('[data-newhere], [data-ws-gone-new]', alertsEl).forEach((b) => (b.onclick = () => newSessionHere(session)));
     $$('[data-sched-now]', alertsEl).forEach((b) => (b.onclick = async () => { if (await scheduleSheet(session)) load({ keepScroll: true }); }));
-    $$('[data-retryfull]', alertsEl).forEach((b) => (b.onclick = () => send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...composerPrefs(tool), perm: 'full' })));
+    $$('[data-retryfull]', alertsEl).forEach((b) => (b.onclick = () => send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...comp.getPrefs(), perm: 'full' })));
     $$('[data-oc-close]', alertsEl).forEach((b) => (b.onclick = () => {
       outcome = null; renderAlerts();
       api(`/api/sessions/${tool}/${encodeURIComponent(id)}/outcome`, { method: 'DELETE' }).then(() => loadState()).catch(() => {});
@@ -3060,12 +4415,20 @@ function mountChatPane(root, opts = {}) {
     if (stick) scroll.scrollTop = scroll.scrollHeight;
   };
 
-  const load = async ({ keepScroll = false } = {}) => {
-    const d = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}`);
+  const load = async ({ keepScroll = false, manual = false } = {}) => {
+    if (manual && (busy || sending)) return;
+    const version = ++loadVersion;
+    const keepOlder = manual && loadedOlder;
+    const query = keepOlder ? `?from=${start}` : '';
+    const d = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}${query}`);
     if (destroyed || !msgsEl.isConnected) return;
+    if (manual && (version !== loadVersion || busy || sending)) return;
+    const oldScroll = scroll.scrollTop;
+    const stickToBottom = !keepScroll || (manual && scroll.scrollHeight - oldScroll - scroll.clientHeight < 80);
+    loadedOlder = keepOlder;
     session = d.session; start = d.start; links = d.links || links;
     $('[data-ref="ctitle"]', root).textContent = session.title;
-    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projectName(session.project || session.cwd))}</span>${session.model ? `<span>· ${esc(session.model)}</span>` : ''}${session.notify < 0 ? `<span class="flag bell">${t('🔕 알림 꺼짐')}</span>` : ''}<span data-ref="cmcp"></span><span data-ref="cmem"></span>`;
+    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${esc(tool)}">${esc(toolOf(tool).name)}</span><span>${esc(projectName(session.project || session.cwd))}</span>${wsFlag(session.workspace)}${session.model ? `<span>· ${esc(session.model)}</span>` : ''}${session.notify < 0 ? `<span class="flag bell">${t('🔕 알림 꺼짐')}</span>` : ''}<span data-ref="cmcp"></span><span data-ref="cmem"></span>`;
     mcpChip(root, session);
     memoryChip(root, session);
     renderWsControls();
@@ -3088,15 +4451,16 @@ function mountChatPane(root, opts = {}) {
       box.innerHTML = scheduledBanner(sd.items || []);
       $$('[data-sched-cancel]', box).forEach((b) => (b.onclick = async () => { await api(`/api/scheduled/${b.dataset.schedCancel}/cancel`, { method: 'POST' }); toast(t('예약을 취소했어요')); load({ keepScroll: true }); }));
     }).catch(() => {});
-    api('/api/limits').catch(() => ({})).then((l) => { if (!destroyed) { lim = l; renderAlerts(); } });
+    api('/api/limits').catch(() => ({})).then((l) => { window.dispatchEvent(new CustomEvent('baton:usage', { detail: { limits: l } })); if (!destroyed) { lim = l; renderAlerts(); } });
     if (!d.messages.length) msgsEl.insertAdjacentHTML('beforeend', `<div class="empty">${t('표시할 대화가 없어요')}</div>`);
     const lastMsg = d.messages[d.messages.length - 1];
     const lastAi = [...$$('.msg-ai', msgsEl)].pop();
-    const hasPendingAsk = !busy && !live && Boolean(d.pendingAsk?.questions?.length);
+    const readOnly = Boolean(session.workspace?.gone) || Boolean(session.folderMissing);
+    const hasPendingAsk = !readOnly && !busy && !live && Boolean(d.pendingAsk?.questions?.length);
     if (hasPendingAsk) {
       const card = pendingAskCard(
         d.pendingAsk,
-        (text, reqId) => send(text, composerPrefs(tool), [], reqId),
+        (text, reqId) => send(text, comp.getPrefs(), [], reqId),
         async (reqId) => {
           try {
             const qs = reqId ? `?requestId=${encodeURIComponent(reqId)}` : '';
@@ -3113,17 +4477,17 @@ function mountChatPane(root, opts = {}) {
       if (lastAi) lastAi.after(card);
       else $('[data-ref="schedbanners"]', msgsEl)?.before(card);
     }
-    const asked = !busy && !live && !hasPendingAsk && lastMsg?.role === 'assistant';
+    const asked = !readOnly && !busy && !live && !hasPendingAsk && lastMsg?.role === 'assistant';
     const strictTextAsk = Boolean(d.askMcpStrict);
     const mq = asked ? parseQuestions(lastMsg.text, { strict: strictTextAsk }) : null;
     const ch = asked && !mq ? parseChoices(lastMsg.text, { strict: strictTextAsk }) : null;
-    if (mq && lastAi) lastAi.after(textAskCard(mq, (text) => send(text, composerPrefs(tool), [])));
+    if (mq && lastAi) lastAi.after(textAskCard(mq, (text) => send(text, comp.getPrefs(), [])));
     if (ch && lastAi) {
       lastAi.insertAdjacentHTML('afterend', `<div class="quick-replies"><span>💬 ${t('눌러서 바로 답하기')}</span><div class="qr-opts">${ch.options.map((o, k) => `<button class="btn sm" data-qr-i="${k}" title="${esc(o.full)}">${esc(o.label)}</button>`).join('')}</div></div>`);
       $$('[data-qr-i]', msgsEl).forEach((b) => (b.onclick = async () => {
         const box = b.closest('.quick-replies');
         $$('button', box).forEach((x) => { x.disabled = true; });
-        if (await send(ch.options[Number(b.dataset.qrI)].label, composerPrefs(tool), [])) box.remove();
+        if (await send(ch.options[Number(b.dataset.qrI)].label, comp.getPrefs(), [])) box.remove();
         else $$('button', box).forEach((x) => { x.disabled = false; });
       }));
     }
@@ -3131,9 +4495,14 @@ function mountChatPane(root, opts = {}) {
       const older = $('[data-ref="older"]', msgsEl);
       if (!older) return;
       older.onclick = async () => {
+        older.disabled = true;
         const h0 = scroll.scrollHeight;
-        const o = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}?before=${start}&seen=0`);
-        if (destroyed) return;
+        const o = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}?before=${start}&seen=0`).catch((e) => {
+          if (older.isConnected) { older.disabled = false; toast(e.message, true); }
+        });
+        if (!o || destroyed || !older.isConnected) return;
+        loadVersion++;
+        loadedOlder = true;
         start = o.start; older.remove();
         const hb = $('[data-ref="hobanners"]', msgsEl);
         hb.insertAdjacentHTML('afterend', msgsHtml(o.messages));
@@ -3150,7 +4519,8 @@ function mountChatPane(root, opts = {}) {
       };
     };
     wireOlder();
-    if (!keepScroll) requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; });
+    if (stickToBottom) requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; });
+    else if (manual) scroll.scrollTop = oldScroll;
     if (d.run && !live) attachRun(d.run.id);
   };
 
@@ -3173,10 +4543,13 @@ function mountChatPane(root, opts = {}) {
 
   const send = async (text, prefs, imgs, askRequestId = null) => {
     if (busy) { toast(t('아직 응답 중이에요'), true); return false; }
+    sending = true;
+    loadVersion++;
     try {
       const body = { tool, sessionId: id, prompt: text, model: prefs.model, effort: prefs.effort, perm: prefs.perm, images: imgPayload(imgs) };
       if (askRequestId) body.askRequestId = askRequestId;
       const { run } = await api('/api/run', { body });
+      comp.remember();
       $('.empty', msgsEl)?.remove();
       attachRun(run.id, text, imgs);
       loadState();
@@ -3186,9 +4559,9 @@ function mountChatPane(root, opts = {}) {
       toast(e.message, true);
       if (e.data?.code === 'STALE_ASK') load({ keepScroll: true });
       return false;
-    }
+    } finally { sending = false; }
   };
-  const comp = wireComposer(root, tool, send, `draft:${key}`, () => ({ session: id }));
+  const comp = wireComposer(root, tool, send, `draft:${key}`, () => ({ session: id }), { sessionId: id });
   $('[data-ref="cmore"]', root).onclick = () => session && sessionMenu(session, () => load({ keepScroll: true }), {
     onTrashed: () => {
       if (opts.onClosePane) opts.onClosePane();
@@ -3197,17 +4570,35 @@ function mountChatPane(root, opts = {}) {
     },
   });
 
+  const refreshBtn = $('[data-view-refresh]', root);
+  bindRefreshButton(refreshBtn, () => Promise.all([load({ keepScroll: true, manual: true }), loadState()]));
   const ready = load().catch((e) => {
     if (!destroyed && msgsEl.isConnected) msgsEl.innerHTML = `<div class="empty"><b>${t('불러오지 못했어요')}</b>${esc(e.message)}</div>`;
-  });
+  }).finally(() => { refreshBtn.disabled = false; });
   const onVis = () => { if (!destroyed && document.visibilityState === 'visible' && !live) load({ keepScroll: true }); };
   document.addEventListener('visibilitychange', onVis);
   let following = false;
+  // Follow background progress. For a PC terminal, refresh the warning without replacing the message list.
   const follow = setInterval(async () => {
-    if (destroyed || following || live || document.visibilityState !== 'visible' || !session?.terminal || !session.background) return;
+    if (destroyed || following || live || busy || document.visibilityState !== 'visible' || !session?.terminal) return;
     following = true;
-    const atBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-    try { await load({ keepScroll: true }); if (atBottom) scroll.scrollTop = scroll.scrollHeight; } catch { /* next tick */ } finally { following = false; }
+    try {
+      if (!session.background) {
+        const current = session;
+        const { session: state } = await api(`/api/sessions/${tool}/${encodeURIComponent(id)}?meta=1`);
+        if (destroyed || live || busy || session !== current) return;
+        if (!state.running && !(state.terminal && state.background)) {
+          if (state.terminal !== current.terminal || state.background !== current.background) {
+            session = { ...current, ...state };
+            renderAlerts();
+          }
+          return;
+        }
+      }
+      const atBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+      await load({ keepScroll: true });
+      if (atBottom) scroll.scrollTop = scroll.scrollHeight;
+    } catch { /* next tick */ } finally { following = false; }
   }, 5000);
 
   return {
@@ -3290,6 +4681,7 @@ const MEM_SECTION_TITLES = [
   [/^Decisions/, () => t('결정·주의점')],
   [/^Current state/, () => t('진행 중인 작업')],
   [/^Recent activity/, () => t('다른 세션의 최근 활동')],
+  [/^Dev servers of other work areas/, () => t('다른 작업 공간의 개발 서버 (재사용 금지)')],
   [/^Dev servers/, () => t('실행 중인 개발 서버')],
   [/^Claude Code auto-memory/, () => t('Claude Code 자동 메모리')],
   [/^New \/ updated/, () => t('새로 바뀐 기억')],
@@ -3587,8 +4979,10 @@ function mountNewChatPane(root, opts = {}) {
     $('[data-ws-close]', wsCtl) && ($('[data-ws-close]', wsCtl).onclick = () => opts.onClosePane?.());
   };
 
-  const sessionDraft = Boolean(opts.prefillId || opts.prompt);
-  const draftKey = opts.prefillId ? `baton.prefill.${opts.prefillId}` : (opts.prompt ? 'draft:new:req' : 'draft:new');
+  // Targeted shortcuts keep the ordinary new-chat text draft. Only their folder selection is link-specific.
+  const promptId = opts.shortcut ? null : opts.prefillId;
+  const sessionDraft = Boolean(promptId || opts.prompt);
+  const draftKey = promptId ? `baton.prefill.${promptId}` : (opts.prompt ? 'draft:new:req' : 'draft:new');
   if (opts.prompt && sessionStorage.getItem(draftKey) === null) {
     sessionStorage.setItem(draftKey, opts.prompt);
   }
@@ -3617,38 +5011,525 @@ function mountNewChatPane(root, opts = {}) {
     }
     store.set('newcwd', cwd); keepDraft(); render2();
   };
+  // Separate work area (#137): offered only for a git project. "This folder" stays the default; users can also
+  // join an active worktree / open an existing branch, or create a fresh work area.
+  const area = {
+    mode: 'here', name: '', prefix: 'auto', base: 'default', baseTouched: false,
+    info: null, inspectFailed: false, for: null, seq: 0, creating: false, sending: false, loading: null,
+    targets: null, targetsFor: null, targetsSeq: 0, targetsLoading: false, targetsFetching: false,
+    targetQuery: '', moreBranches: 0, target: null,
+  };
+  const effectiveCwd = () => (area.mode === 'existing' && area.target?.kind === 'worktree' && area.target.path ? area.target.path : cwd);
+  // The choice is part of the draft: after a reload the message comes back, and so must the chosen workspace mode.
+  const areaKey = opts.shortcut ? `${draftKey}:area:${opts.prefillId}` : `${draftKey}:area`;
+  const saveArea = () => {
+    try {
+      sessionStorage.setItem(areaKey, JSON.stringify({
+        cwd, mode: area.mode, name: area.name, prefix: area.prefix, base: area.base, baseTouched: area.baseTouched,
+        target: area.target ? (area.target.kind === 'worktree'
+          ? { kind: 'worktree', path: area.target.path, branch: area.target.branch, detached: Boolean(area.target.detached), name: area.target.name, isMain: Boolean(area.target.isMain) }
+          : { kind: 'branch', name: area.target.name, ref: area.target.ref, branchKind: area.target.branchKind, remote: area.target.remote || null }) : null,
+      }));
+    } catch { /* storage full / private mode */ }
+  };
+  const savedArea = () => { try { return JSON.parse(sessionStorage.getItem(areaKey) || 'null'); } catch { return null; } };
+  const setCreating = (on, label = null) => {
+    area.creating = on;
+    const bar = $('.newbar', root);
+    if (!bar) return;
+    $$('button, input, select', bar).forEach((el) => { el.disabled = on; });
+    const busyEl = $('[data-ref="nwsbusy"]', bar);
+    if (busyEl) {
+      if (label) { const sp = $('span', busyEl); if (sp) sp.textContent = label; }
+      busyEl.hidden = !on;
+    }
+  };
+  const formatBusyWho = (busyList) => {
+    const first = (busyList || [])[0];
+    if (!first) return '';
+    const firstName = TOOL[first.tool]?.name || first.tool;
+    return busyList.length > 1 ? t('{name} 외 {n}개', { name: firstName, n: busyList.length - 1 }) : firstName;
+  };
+  const sameTarget = (a, b) => Boolean(a && b && a.kind === b.kind && (a.kind === 'worktree' ? a.path === b.path : (a.name === b.name && a.ref === b.ref)));
+  const reconcileTarget = (targets) => {
+    if (!area.target || !targets) return;
+    if (area.target.kind === 'worktree') {
+      const hit = (targets.worktrees || []).find((w) => w.path === area.target.path);
+      const branchStillMatches = hit && (!area.target.branch || hit.branch === area.target.branch)
+        && (area.target.detached === undefined || Boolean(hit.detached) === Boolean(area.target.detached));
+      area.target = branchStillMatches
+        ? { kind: 'worktree', path: hit.path, branch: hit.branch, detached: Boolean(hit.detached), name: hit.name, isMain: hit.isMain, busy: hit.busy || [] }
+        : null;
+      if (!area.target) saveArea();
+    } else if (area.target.kind === 'branch') {
+      const hit = (targets.branches || []).find((b) => b.name === area.target.name && (!area.target.ref || b.ref === area.target.ref));
+      if (hit) {
+        area.target = { kind: 'branch', name: hit.name, ref: hit.ref, branchKind: hit.kind, remote: hit.remote || null };
+      } else if (area.target.branchKind !== 'remote' && !area.info?.subdir) {
+        // At the repository root, a local branch can follow its new checkout.
+        const wt = (targets.worktrees || []).find((w) => !w.detached && w.branch === area.target.name);
+        area.target = wt ? { kind: 'worktree', path: wt.path, branch: wt.branch, detached: false, name: wt.name, isMain: wt.isMain, busy: wt.busy || [] } : null;
+        if (!area.target) saveArea();
+      } else {
+        // Require a fresh choice if switching to a checkout could change the selected ref or subfolder.
+        area.target = null;
+        saveArea();
+      }
+    }
+  };
+  const loadTargets = ({ fetch = false, force = false } = {}) => {
+    if (!fetch && !force && area.targetsFor === cwd && (area.targets || area.targetsLoading)) return;
+    const isReload = area.targetsFor === cwd && Boolean(area.targets);
+    const my = ++area.targetsSeq;
+    area.targetsFor = cwd;
+    area.targetsLoading = !isReload;
+    area.targetsFetching = Boolean(fetch);
+    renderExistingBody();
+    api(`/api/workspaces/targets?cwd=${encodeURIComponent(cwd)}${fetch ? '&fetch=1' : ''}`)
+      .then((res) => {
+        if (destroyed || my !== area.targetsSeq) return;
+        area.targets = res;
+        area.targetsLoading = false;
+        area.targetsFetching = false;
+        reconcileTarget(res);
+        if (area.info && res?.worktrees) {
+          area.info.workAreasCount = res.worktrees.filter((w) => !w.isMain).length;
+          const cntEl = $('[data-ref="nwsexist-n"]', root);
+          if (cntEl) {
+            cntEl.textContent = area.info.workAreasCount > 0 ? String(area.info.workAreasCount) : '';
+            cntEl.hidden = !(area.info.workAreasCount > 0);
+          }
+        }
+        renderExistingBody();
+      })
+      .catch(() => {
+        if (destroyed || my !== area.targetsSeq) return;
+        area.targetsLoading = false;
+        area.targetsFetching = false;
+        renderExistingBody();
+      });
+  };
+  const loadArea = ({ force = false } = {}) => {
+    if (!force && area.for === cwd && !area.inspectFailed) { renderArea(); return area.loading; }
+    const my = ++area.seq;
+    const firstFolder = area.for === null;
+    const isRetry = area.for === cwd;
+    area.for = cwd;
+    area.inspectFailed = false;
+    if (!isRetry) {
+      area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'auto'; area.baseTouched = false;
+      area.targetsSeq++; // Discard any pending target list from the previous folder.
+      area.targets = null; area.targetsFor = null; area.targetsLoading = false; area.targetsFetching = false; area.targetQuery = ''; area.moreBranches = 0; area.target = null;
+      const saved = savedArea();
+      if (saved && saved.cwd === cwd) {
+        const m = saved.mode === 'new' || saved.mode === 'existing' ? saved.mode : 'here';
+        Object.assign(area, {
+          mode: m,
+          name: String(saved.name || ''),
+          prefix: saved.prefix !== undefined && isValidWsPrefix(String(saved.prefix)) ? String(saved.prefix) : 'auto',
+          base: saved.base === 'current' ? 'current' : 'default',
+          baseTouched: Boolean(saved.baseTouched),
+          target: saved.target && (saved.target.kind === 'worktree' || saved.target.kind === 'branch') ? saved.target : null,
+        });
+      } else if (firstFolder && opts.shortcut && cwd === opts.cwd) {
+        const { branch, path, detached } = opts.shortcut;
+        area.mode = 'existing';
+        area.targetQuery = branch;
+        if (path) area.target = { kind: 'worktree', path, branch, detached };
+      }
+    }
+    renderArea();
+    area.loading = (async () => {
+      let info = null;
+      let failed = false;
+      try { info = await api(`/api/workspaces/inspect?cwd=${encodeURIComponent(cwd)}`); }
+      catch { failed = true; }
+      if (destroyed || my !== area.seq) return;
+      area.info = info;
+      // Git inspection can also return a successful HTTP response without eligible workspace data.
+      area.inspectFailed = failed || (area.mode !== 'here' && !info?.gone && !info?.eligible);
+      // the picked sub-folder only exists on the current branch: start there unless the user chose otherwise
+      const sub = info?.subdir;
+      if (sub && !sub.inBase && sub.inCurrent && !area.baseTouched) area.base = 'current';
+      renderArea();
+      if (area.mode === 'existing' && info?.git && info.eligible) loadTargets();
+    })();
+    return area.loading;
+  };
+  const renderExistingBody = ({ resetScroll = false } = {}) => {
+    const body = $('[data-ref="wsexist-body"]', root);
+    if (!body) return;
+    const refBtn = $('[data-ref="nwsrefresh"]', root);
+    if (refBtn) {
+      refBtn.disabled = area.creating || area.targetsFetching;
+      refBtn.hidden = Boolean(area.targets && !area.targets.hasRemotes);
+      refBtn.classList.toggle('is-spin', area.targetsFetching);
+    }
+    if (area.targetsLoading && !area.targets) {
+      body.innerHTML = `<div class="wsbusy"><i class="spin"></i><span>${t('작업 공간과 브랜치를 불러오는 중…')}</span></div>`;
+      return;
+    }
+    const targets = area.targets;
+    if (!targets || !targets.git) {
+      body.innerHTML = `<div class="wshint">${t('작업 공간과 브랜치 목록을 불러오지 못했어요.')}</div>`;
+      return;
+    }
+    const q = area.targetQuery.trim().toLowerCase();
+    // Hide the main checkout when it is already the folder picked in "이 폴더에서".
+    const allWts = (targets.worktrees || []).filter((w) => !(w.isMain && w.current));
+    const matchWt = (w) => !q || [w.branch, w.name, w.path, w.isMain ? t('원래 폴더') : ''].filter(Boolean).join(' ').toLowerCase().includes(q);
+    const matchBr = (b) => !q || [b.name, b.remote, b.subject].filter(Boolean).join(' ').toLowerCase().includes(q);
+    const wts = allWts.filter(matchWt);
+    const brs = (targets.branches || []).filter(matchBr);
+    if (q) brs.sort((a, b) => Number(b.name.toLowerCase() === q) - Number(a.name.toLowerCase() === q));
+    const branchPageSize = 30;
+    const shownBrs = brs.slice(0, (q ? branchPageSize : 8) + area.moreBranches);
+    const moreCount = Math.min(branchPageSize, brs.length - shownBrs.length);
+
+    const wtRow = (w, i) => {
+      const sel = sameTarget(area.target, { kind: 'worktree', path: w.path });
+      const who = formatBusyWho(w.busy);
+      const label = w.isMain ? `${t('원래 폴더')} · ${w.branch || 'HEAD'}` : (w.branch || w.name);
+      const tags = [
+        w.current ? `<span class="wstag">${t('현재')}</span>` : '',
+        who ? `<span class="wstag warn">${esc(t('{name} 작업 중', { name: who }))}</span>` : '',
+        w.merged ? `<span class="wstag ok">${t('머지됨')}</span>` : '',
+        w.prNumber ? `<span class="wstag">PR #${w.prNumber}</span>` : '',
+      ].filter(Boolean).join('');
+      return `<button type="button" class="wsitem${sel ? ' on' : ''}" data-ws-wt="${i}" aria-pressed="${sel}">
+        <span class="wsitem-ic">${glyph(w.isMain ? 'folder' : 'branch')}</span>
+        <span class="wsitem-main">
+          <span class="wsitem-top"><code>${esc(label)}</code>${tags}</span>
+          <span class="wsitem-sub">${esc(w.path)}</span>
+        </span>
+      </button>`;
+    };
+    const brRow = (b, i) => {
+      const sel = sameTarget(area.target, { kind: 'branch', name: b.name, ref: b.ref });
+      const tag = b.kind === 'remote'
+        ? `<span class="wstag">${esc(t('원격 · {remote}', { remote: b.remote || 'origin' }))}</span>`
+        : `<span class="wstag">${t('로컬')}</span>`;
+      const subParts = [b.subject, b.updated ? ago(b.updated) : ''].filter(Boolean).join(' · ');
+      return `<button type="button" class="wsitem${sel ? ' on' : ''}" data-ws-br="${i}" aria-pressed="${sel}">
+        <span class="wsitem-ic">${glyph('branch')}</span>
+        <span class="wsitem-main">
+          <span class="wsitem-top"><code>${esc(b.name)}</code>${tag}</span>
+          ${subParts ? `<span class="wsitem-sub">${esc(subParts)}</span>` : ''}
+        </span>
+      </button>`;
+    };
+
+    const warnBanner = targets.fetchWarning ? `<div class="wshint warn">${glyph('alert', 'inl')}${esc(targets.fetchWarning)}</div>` : '';
+    const groups = [];
+    if (wts.length) {
+      groups.push(`<div class="wsexist-grp"><div class="wsexist-h">${t('열려 있는 작업 공간')} <span>${wts.length}</span></div>${wts.map(wtRow).join('')}</div>`);
+    }
+    if (shownBrs.length) {
+      groups.push(`<div class="wsexist-grp"><div class="wsexist-h">${t('기존 브랜치로 작업 공간 열기')} <span>${brs.length}</span></div>${shownBrs.map(brRow).join('')}${moreCount > 0 ? `<button type="button" class="btn sm ghost wsexist-more" data-ws-more>${t('브랜치 {n}개 더 보기', { n: moreCount })}</button>` : ''}</div>`);
+    }
+    const emptyMsg = !groups.length
+      ? `<div class="wsexist-empty">${q ? t('일치하는 작업 공간이나 브랜치가 없어요') : t('열려 있는 작업 공간이나 다른 브랜치가 아직 없어요')}</div>`
+      : '';
+
+    let selHint = '';
+    const sel = area.target;
+    const settingsNote = area.info?.settings?.length
+      ? ' ' + esc(t('설정 파일({files})은 자동으로 복사돼요.', { files: `${area.info.settings.slice(0, 3).join(', ')}${area.info.settings.length > 3 ? ' …' : ''}` }))
+      : '';
+    if (sel?.kind === 'worktree') {
+      const who = formatBusyWho(sel.busy);
+      selHint = who
+        ? `<div class="wshint warn">${glyph('alert', 'inl')}${t('이 작업 공간({branch})에서 {name}가 작업 중이에요. 읽기 전용(리뷰)은 괜찮지만 동시 수정은 파일이 섞일 수 있어요.', { branch: esc(sel.branch || sel.name), name: esc(who) })}</div>`
+        : `<div class="wshint">${glyph('branch', 'inl')}${t('이미 열려 있는 작업 공간({branch})에서 바로 새 세션을 시작해요. 새 폴더를 만들지 않아요.', { branch: esc(sel.branch || sel.name) })}</div>`;
+    } else if (sel?.kind === 'branch') {
+      const baseMsg = sel.branchKind === 'remote'
+        ? t('원격 브랜치({ref})를 새 폴더에 체크아웃해 작업 공간을 열어요. 나중에 정리해도 로컬 브랜치는 삭제되지 않아요.', { ref: esc(`${sel.remote || 'origin'}/${sel.name}`) })
+        : t('기존 로컬 브랜치({branch})를 새 폴더에 체크아웃해 작업 공간을 열어요. 나중에 정리해도 로컬 브랜치는 삭제되지 않아요.', { branch: esc(sel.name) });
+      selHint = `<div class="wshint">${glyph('branch', 'inl')}${baseMsg}${settingsNote}</div>`;
+    } else {
+      selHint = `<div class="wshint">${t('열려 있는 작업 공간에서 다른 CLI로 바로 대화하거나, 체크아웃되지 않은 기존 브랜치를 새 작업 공간으로 열 수 있어요.')}</div>`;
+    }
+
+    const scrollTop = resetScroll ? 0 : $('[data-ws-target-list]', body)?.scrollTop || 0;
+    body.innerHTML = `${warnBanner}<div class="wsexist-list" data-ws-target-list>${groups.join('')}${emptyMsg}</div>${selHint}`;
+    $('[data-ws-target-list]', body).scrollTop = scrollTop;
+    $$('[data-ws-wt]', body).forEach((btn) => {
+      btn.onclick = () => {
+        if (area.creating) return;
+        const w = wts[Number(btn.dataset.wsWt)];
+        if (!w) return;
+        area.target = { kind: 'worktree', path: w.path, branch: w.branch, detached: Boolean(w.detached), name: w.name, isMain: w.isMain, busy: w.busy || [] };
+        saveArea();
+        renderExistingBody();
+      };
+    });
+    $$('[data-ws-br]', body).forEach((btn) => {
+      btn.onclick = () => {
+        if (area.creating) return;
+        const b = shownBrs[Number(btn.dataset.wsBr)];
+        if (!b) return;
+        area.target = { kind: 'branch', name: b.name, ref: b.ref, branchKind: b.kind, remote: b.remote || null };
+        saveArea();
+        renderExistingBody();
+      };
+    });
+    const moreBtn = $('[data-ws-more]', body);
+    if (moreBtn) moreBtn.onclick = () => {
+      const restoreFocus = document.activeElement === moreBtn;
+      area.moreBranches += moreCount;
+      renderExistingBody();
+      if (restoreFocus) $(`[data-ws-br="${shownBrs.length}"]`, body)?.focus();
+    };
+    if (area.creating) $$('button', body).forEach((el) => { el.disabled = true; });
+  };
+  const renderArea = () => {
+    const box = $('[data-ref="nws"]', root);
+    if (!box) return;
+    const info = area.info;
+    if (area.inspectFailed) {
+      box.hidden = false;
+      const keepNote = area.mode !== 'here'
+        ? t('작업 공간 상태를 확인하지 못했어요. 선택한 작업 공간 설정은 유지하고 있어요.')
+        : t('작업 공간 상태를 확인하지 못했어요.');
+      box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${keepNote}</span><button type="button" class="btn sm" data-ws-retry>${t('다시 확인')}</button>${area.mode !== 'here' ? `<button type="button" class="btn sm ghost" data-ws-here>${t('이 폴더에서 시작')}</button>` : ''}</div>`;
+      const retryBtn = $('[data-ws-retry]', box);
+      if (retryBtn) retryBtn.onclick = () => { if (!area.creating) loadArea({ force: true }); };
+      const hereBtn = $('[data-ws-here]', box);
+      if (hereBtn) hereBtn.onclick = () => { if (area.creating) return; area.mode = 'here'; area.target = null; saveArea(); renderArea(); };
+      return;
+    }
+    if (info?.gone) {
+      box.hidden = false;
+      box.innerHTML = `<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 작업 공간({branch})은 정리돼서 새 대화를 열 수 없어요.', { branch: esc(info.branch || '') })}</span>${info.project ? `<button type="button" class="btn sm" data-ws-orig>${t('원래 프로젝트로')}</button>` : ''}</div>`;
+      const origBtn = $('[data-ws-orig]', box);
+      if (origBtn && info.project) origBtn.onclick = () => { if (area.creating) return; cwd = info.project; store.set('newcwd', cwd); keepDraft(); render2(); };
+      return;
+    }
+    if (!info?.git || !info.eligible) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    const isNew = area.mode === 'new';
+    const isExisting = area.mode === 'existing';
+    const busyList = info.busy || [];
+    const firstBusy = busyList[0];
+    const busyWho = formatBusyWho(busyList);
+    const cur = info.current?.branch || '';
+    const baseName = info.base?.label || cur;
+    const defLabel = info.base?.remote ? t('원격 최신 ({base})에서 시작', { base: baseName }) : t('기본 브랜치 ({base})에서 시작', { base: baseName });
+    // offered unless it is literally the same start point (e.g. local main = origin/main): unpushed commits differ
+    const canCurrent = Boolean(cur) && cur !== baseName && !(baseName.endsWith(`/${cur}`) && info.current?.sameAsBase);
+    if (!canCurrent && area.base === 'current') area.base = 'default';
+    const baseCtl = canCurrent
+      ? `<select data-ref="nwsbase" aria-label="${t('시작 기준')}"><option value="default"${area.base === 'default' ? ' selected' : ''}>${esc(defLabel)}</option><option value="current"${area.base === 'current' ? ' selected' : ''}>${esc(t('지금 작업 중인 브랜치 ({branch})에서 시작', { branch: cur }))}</option></select>`
+      : `<span>${esc(defLabel)}</span>`;
+    const sub = info.subdir;
+    let subHint = '';
+    if (sub && !(area.base === 'current' ? sub.inCurrent : sub.inBase)) {
+      subHint = `<div class="wshint warn">${glyph('alert', 'inl')}${sub.inCurrent && canCurrent
+        ? t('고른 폴더({dir})가 {base}에는 없어요. 지금 브랜치에서 시작하세요', { dir: esc(sub.path), base: esc(baseName) })
+        : t('고른 폴더({dir})가 커밋되지 않아 새 작업 공간에 없어요. 프로젝트 최상위 폴더를 골라주세요', { dir: esc(sub.path) })}</div>`;
+    } else if (sub && area.base === 'current' && !sub.inBase && !area.baseTouched) {
+      subHint = `<div class="wshint">${glyph('folder', 'inl')}${t('고른 폴더({dir})가 지금 브랜치에만 있어서 지금 브랜치에서 시작해요', { dir: esc(sub.path) })}</div>`;
+    }
+    let hint = '';
+    if (area.mode === 'here' && firstBusy) {
+      const busyMsg = info.workspace
+        ? t('이 작업 공간({branch})에서 {name}가 작업 중이에요. 읽기 전용(리뷰)은 괜찮지만 동시 수정은 파일이 섞일 수 있어요.', { branch: esc(info.workspace.current || info.workspace.branch), name: esc(busyWho) })
+        : t('이 폴더에서 {name}가 작업 중이에요. 파일이 섞이지 않게 새 작업 공간을 추천해요', { name: esc(busyWho) });
+      hint = `<div class="wshint warn wshint-row"><span>${glyph('alert', 'inl')}${busyMsg}</span><button type="button" class="btn sm" data-ws-switch>${t('새 작업 공간으로')}</button></div>`;
+    } else if (area.mode === 'here' && info.workspace) {
+      hint = `<div class="wshint">${glyph('branch', 'inl')}${t('작업 공간 {branch}에서 이어서 작업해요', { branch: esc(info.workspace.current || info.workspace.branch) })}</div>`;
+    }
+    const wtCount = Number(info.workAreasCount || 0);
+    const wtBadge = `<span class="wsseg-n" data-ref="nwsexist-n"${wtCount > 0 ? '' : ' hidden'}>${wtCount > 0 ? wtCount : ''}</span>`;
+    box.innerHTML = `<div class="seg" data-ref="nwsmode">
+        <button type="button" class="${area.mode === 'here' ? 'on' : ''}" data-m="here">${glyph('folder')}${t('이 폴더에서')}</button>
+        <button type="button" class="${isExisting ? 'on' : ''}" data-m="existing">${glyph('branch')}${t('기존 작업 공간')}${wtBadge}</button>
+        <button type="button" class="${isNew ? 'on' : ''}" data-m="new">${ICON.plus}${t('새 작업 공간')}</button>
+      </div>${hint}${isExisting ? `<div class="wsexist">
+        <div class="wsexist-bar">
+          <label class="search">${ICON.search}<input type="search" data-ref="nwsq" placeholder="${t('브랜치·작업 공간 검색')}" aria-label="${t('브랜치·작업 공간 검색')}" value="${esc(area.targetQuery)}" autocomplete="off"></label>
+          <button type="button" class="btn sm ghost wsexist-ref" data-ref="nwsrefresh" title="${t('원격 브랜치 새로고침')}">${glyph('refresh', 'inl')}<span>${t('원격 새로고침')}</span></button>
+        </div>
+        <div data-ref="wsexist-body"></div>
+      </div>` : ''}${isNew ? `<div class="wsnew">
+        <div class="wsname-row">
+          <select data-ref="nwsprefix" aria-label="${t('브랜치 접두사')}">${wsPrefixOptionsHtml(area.prefix)}</select>
+          <input type="text" data-ref="nwsname" maxlength="60" autocomplete="off" placeholder="${t('작업 이름 (예: login-bug)')}" value="${esc(area.name)}">
+        </div>
+        <div class="wsline"><span class="wsbr">${glyph('branch', 'inl')}<code data-ref="nwsslug"></code></span>${baseCtl}</div>
+        ${subHint}
+        <div class="wshint" data-ref="nwslugnote" hidden></div>
+        <div class="wshint">${area.base === 'current' ? t('커밋하지 않은 변경은 새 작업 공간으로 옮겨지지 않아요.') + ' ' : ''}${t('원래 폴더는 그대로 두고, 새 폴더와 새 브랜치에서 따로 작업해요. 다른 AI와 파일이 섞이지 않아요.')}${info.settings?.length ? ' ' + esc(t('설정 파일({files})은 자동으로 복사돼요.', { files: `${info.settings.slice(0, 3).join(', ')}${info.settings.length > 3 ? ' …' : ''}` })) : ''}</div>
+      </div>` : ''}<div class="wsbusy" data-ref="nwsbusy" hidden><i class="spin"></i><span>${t('새 작업 공간을 만드는 중…')}</span></div>`;
+    const drawSlug = () => {
+      const el = $('[data-ref="nwsslug"]', box);
+      const promptText = $('[data-ref="input"]', root)?.value || '';
+      const pv = wsPreview(area.name, area.prefix, promptText);
+      if (el) el.textContent = pv.branch;
+      const preEl = $('[data-ref="nwsprefix"]', box);
+      if (preEl && !area.creating) preEl.disabled = pv.explicitPrefix;
+      const noteEl = $('[data-ref="nwslugnote"]', box);
+      if (noteEl) {
+        const msg = wsAutoHint(pv);
+        noteEl.textContent = msg;
+        noteEl.hidden = !msg;
+      }
+    };
+    drawSlug();
+    area.drawSlug = drawSlug;
+    const switchMode = (next) => {
+      if (area.creating) return;
+      area.mode = next;
+      saveArea();
+      renderArea();
+      if (area.mode === 'existing') {
+        loadTargets();
+        if (DESK_KEYS.matches) $('[data-ref="nwsq"]', box)?.focus();
+      } else if (area.mode === 'new' && DESK_KEYS.matches) {
+        $('[data-ref="nwsname"]', box)?.focus();
+      }
+    };
+    $$('[data-m]', box).forEach((b) => (b.onclick = () => switchMode(b.dataset.m)));
+    const swBtn = $('[data-ws-switch]', box);
+    if (swBtn) swBtn.onclick = () => switchMode('new');
+    if (isExisting) {
+      const qEl = $('[data-ref="nwsq"]', box);
+      if (qEl) {
+        qEl.oninput = () => {
+          area.targetQuery = qEl.value;
+          area.moreBranches = 0;
+          renderExistingBody({ resetScroll: true });
+        };
+        qEl.onkeydown = (e) => {
+          if (e.key === 'Escape' && qEl.value) { e.preventDefault(); e.stopPropagation(); qEl.value = ''; qEl.oninput(); }
+          else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $('[data-ref="input"]', root)?.focus(); }
+        };
+      }
+      const refBtn = $('[data-ref="nwsrefresh"]', box);
+      if (refBtn) refBtn.onclick = () => { if (!area.creating) loadTargets({ fetch: true }); };
+      renderExistingBody();
+      if (!area.targets && !area.targetsLoading) loadTargets();
+    }
+    const preEl = $('[data-ref="nwsprefix"]', box);
+    if (preEl) preEl.onchange = () => { area.prefix = preEl.value; drawSlug(); saveArea(); };
+    const nameEl = $('[data-ref="nwsname"]', box);
+    if (nameEl) {
+      nameEl.oninput = () => { area.name = nameEl.value; drawSlug(); saveArea(); };
+      nameEl.onkeydown = (e) => {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          $('[data-ref="input"]', root)?.focus();
+        }
+      };
+    }
+    const baseEl = $('[data-ref="nwsbase"]', box);
+    if (baseEl) baseEl.onchange = () => { area.base = baseEl.value; area.baseTouched = true; saveArea(); renderArea(); };
+    if (area.creating) setCreating(true);
+  };
   const send = async (text, prefs, imgs) => {
+    // One request at a time: editing the message re-enables the send button while a work area is still being made,
+    // and a second request would make a second work area (-2) running the same task.
+    if (area.sending) { toast(t('아직 보내는 중이에요'), true); return false; }
+    area.sending = true;
+    try { return await sendOnce(text, prefs, imgs); } finally { area.sending = false; }
+  };
+  const sendOnce = async (text, prefs, imgs) => {
+    // a restored work-area choice must not be dropped because the folder check hasn't answered yet
+    const folderSeq = area.seq;
+    if (area.for === cwd && area.loading) await area.loading;
+    if (destroyed || folderSeq !== area.seq) return false;
+    if (area.mode !== 'here' && (area.inspectFailed || !area.info?.eligible || area.for !== cwd)) {
+      toast(t('작업 공간 상태를 확인하지 못해 전송을 멈췄어요. 다시 확인 후 보내주세요'), true);
+      return false;
+    }
     let body = { tool, cwd, prompt: text, model: prefs.model, effort: prefs.effort, perm: prefs.perm, images: imgPayload(imgs) };
-    let run;
-    try { ({ run } = await api('/api/run', { body })); }
+    const makingNew = area.mode === 'new' && area.info?.eligible && area.for === cwd;
+    const usingExisting = area.mode === 'existing' && area.info?.eligible && area.for === cwd;
+    let openingBranch = false;
+    let verifyingExisting = false;
+    let chosenWorkspace = area.mode === 'here' ? (area.info?.workspace || null) : null;
+    if (makingNew) {
+      body.workspace = { name: area.name.trim(), prefix: area.prefix, base: area.base };
+      setCreating(true, t('새 작업 공간을 만드는 중…'));
+    } else if (usingExisting) {
+      if (!area.target) {
+        toast(t('작업 공간이나 브랜치를 골라주세요'), true);
+        $('[data-ref="nwsq"]', root)?.focus();
+        return false;
+      }
+      if (area.target.kind === 'worktree') {
+        verifyingExisting = true;
+        body.workspace = {
+          mode: 'existing',
+          path: area.target.path,
+          branch: area.target.branch || '',
+          detached: Boolean(area.target.detached),
+        };
+        chosenWorkspace = area.target.isMain
+          ? null
+          : { branch: area.target.branch, name: area.target.name, path: area.target.path, repo: area.info?.project };
+      } else {
+        openingBranch = true;
+        body.workspace = { mode: 'branch', branch: area.target.name, ref: area.target.ref };
+        setCreating(true, t('기존 브랜치로 작업 공간을 여는 중…'));
+      }
+    }
+    const creatingWs = makingNew || openingBranch;
+    let r;
+    try { r = await api('/api/run', { body }); }
     catch (e) {
-      if (e.data?.code === 'NO_DIR') {
-        const ok = await pick(`${cwd} ${t('폴더가 없어요')}`, [{ value: true, label: t('새로 만들고 시작하기') }, { value: false, label: t('취소') }]);
+      if (creatingWs) setCreating(false);
+      const code = e.data?.code;
+      if (usingExisting && (code === 'WORKSPACE_CHANGED' || code === 'WORKSPACE_GONE' || code === 'BRANCH_CONFLICT' || code === 'BRANCH_IN_USE')) {
+        toast(e.message, true);
+        area.target = null;
+        saveArea();
+        loadTargets({ force: true });
+        return false;
+      }
+      if (code === 'NO_DIR' && !usingExisting) {
+        const ok = await pick(`${body.cwd} ${t('폴더가 없어요')}`, [{ value: true, label: t('새로 만들고 시작하기') }, { value: false, label: t('취소') }]);
         if (!ok) return false;
-        ({ run } = await api('/api/run', { body: { ...body, mkdir: true } }));
+        r = await api('/api/run', { body: { ...body, mkdir: true } });
       } else { toast(e.message, true); return false; }
     }
     if (prefillCwdKey) sessionStorage.removeItem(prefillCwdKey);
-    showLive(run, text, imgs);
+    sessionStorage.removeItem(areaKey);
+    if (r.workspace && !verifyingExisting) {
+      if (openingBranch) {
+        toast(r.workspace.reused
+          ? t('기존 작업 공간에서 시작했어요 · {branch}', { branch: r.workspace.branch })
+          : t('브랜치 작업 공간에서 시작했어요 · {branch}', { branch: r.workspace.branch }));
+      } else {
+        toast(t('새 작업 공간에서 시작했어요 · {branch}', { branch: r.workspace.branch }));
+      }
+      for (const w of r.workspace.warnings || []) toast(w, true);
+    }
+    const liveWs = r.workspace ? (r.workspace.isMain ? null : r.workspace) : chosenWorkspace;
+    showLive(r.run, text, imgs, liveWs);
     return true;
   };
-  const showLive = (run, text, imgs = []) => {
+  const showLive = (run, text, imgs = [], workspace = null) => {
     $('.newbar', root)?.remove();
     const msgs = $('[data-ref="msgs"]', root);
-    msgs.innerHTML = (opts.from ? `<div class="banner link">↩ ${t('{name} 세션을 이어받는 중', { name: TOOL[opts.from.split(':')[0]]?.name || '' })}</div>` : '') + userBubble(text, imgs);
+    const warnBanners = (workspace?.warnings || []).map((w) => `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${esc(w)}</span></div>`).join('');
+    msgs.innerHTML = (opts.from ? `<div class="banner link">↩ ${t('{name} 세션을 이어받는 중', { name: TOOL[opts.from.split(':')[0]]?.name || '' })}</div>` : '') + warnBanners + userBubble(text, imgs);
     $('[data-ref="ctitle"]', root).textContent = text.slice(0, 60);
-    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projectName(cwd))}</span>`;
+    const projLabel = projectName(workspace?.project || workspace?.repo || area.info?.project || cwd);
+    $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projLabel)}</span>${wsFlag(workspace)}`;
+    const runCwd = run.cwd || cwd; // a new work area runs in its own folder, not the folder picked above
     let sid = null;
     live = liveRun(msgs, run.id, {
       onSession: (id) => {
         sid = id;
+        comp?.remember(id);
         if (opts.onSessionCreated) opts.onSessionCreated(tool, id);
         else { const h = `#/s/${tool}/${encodeURIComponent(id)}`; G.skipHash = h; history.replaceState(null, '', h); }
       },
       onDone: () => {
         if (destroyed) return;
         if (!sid) {
-          enhanceServerCards(msgs, { sessionCwd: cwd, projectRoot: cwd, insertPrompt: (text) => comp?.insert?.(text), isAlive: () => !destroyed });
+          enhanceServerCards(msgs, { sessionCwd: runCwd, projectRoot: runCwd, insertPrompt: (text) => comp?.insert?.(text), isAlive: () => !destroyed });
           return;
         }
         if (opts.onPromotedToChat) opts.onPromotedToChat(tool, sid);
@@ -3663,11 +5544,14 @@ function mountNewChatPane(root, opts = {}) {
     $('.chat-head', root).insertAdjacentHTML('afterend', `<div class="newbar">
       <div class="seg" data-ref="ntool">${INSTALLED().map((k) => `<button class="${k === tool ? 'on' : ''}" data-t="${k}">${TOOL[k].name}</button>`).join('')}<a class="seg-add" href="#/setup" title="${t('도구 추가')}">+</a></div>
       <button class="dirpick" data-ref="ndir">${ICON.folder}<span class="v">${esc(cwd)}</span>${ICON.down}</button>
+      <div class="wsopt" data-ref="nws" hidden></div>
     </div>`);
     $('[data-ref="msgs"]', root).innerHTML = `<div class="empty" style="padding-top:12vh"><b>${t('무엇을 만들어볼까요? 🏃')}</b>${t('보낸 뒤에는 이 화면에서 바로 대화가 이어져요')}</div>`;
-    $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
-    $('[data-ref="ndir"]', root).onclick = pickDir;
-    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd }), { sessionOnly: sessionDraft });
+    $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { if (area.creating) return; tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
+    $('[data-ref="ndir"]', root).onclick = () => { if (!area.creating) pickDir(); };
+    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd: effectiveCwd() }), { sessionOnly: sessionDraft });
+    $('[data-ref="input"]', root)?.addEventListener('input', () => area.drawSlug?.());
+    if (!opts.attach) loadArea();
   };
   render2();
   if (opts.attach) showLive({ id: opts.attach }, opts.label || t('이어서 진행해줘'));
@@ -3681,10 +5565,12 @@ function mountNewChatPane(root, opts = {}) {
   };
 }
 
-async function viewNew(_, params) {
+function newChatSpec(params) {
   const prefillId = params.get('prefill') || undefined;
   const prompt = prefillId ? (sessionStorage.getItem(`baton.prefill.${prefillId}`) || undefined) : undefined;
-  const spec = {
+  const branch = params.get('branch');
+  return {
+    shortcut: branch ? { branch, path: params.get('worktree'), detached: params.get('detached') === '1' } : null,
     kind: 'new',
     tool: params.get('tool') || undefined,
     cwd: params.get('cwd') || undefined,
@@ -3694,6 +5580,10 @@ async function viewNew(_, params) {
     prefillId,
     prompt,
   };
+}
+
+async function viewNew(_, params) {
+  const spec = newChatSpec(params);
   if (WS?.canSplit?.()) {
     WS.openFromRoute(spec);
     G.cleanup = () => WS.destroy();
@@ -3742,7 +5632,6 @@ function organizeSettings(view) {
     ['workspace', t('작업 · 세션'), t('기본 폴더, 실행 권한과 세션 관리'), ICON.folder, ['workspace', 'sessions']],
     ['notifications', t('알림'), t('세션 응답 완료 푸시 알림'), ICON.bell, ['notifications']],
     ['memory', t('프로젝트 공유 메모리'), t('공유 메모리 사용 여부와 정리에 쓸 도구·모델'), ICON.send, ['memory']],
-    ['advanced', t('고급 · 회사 환경'), t('CLI 연결과 환경 변수'), ICON.more, ['advanced']],
     ['clis', t('AI 도구 지원 버전'), t('Baton이 검증한 CLI 버전과 설치된 버전'), ICON.check, ['clis']],
   ];
   const list = document.createElement('div');
@@ -3773,13 +5662,15 @@ async function viewSettings() {
   v.classList.add('settings-view');
   const s = await api('/api/settings');
   const ps = await pushStatus().catch(() => ({ supported: false }));
+  if (!v.isConnected) return;
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const isIOS = /iPhone|iPad/.test(navigator.userAgent);
   const sw = (k) => `<label class="switch"><input type="checkbox" data-k="${k}" ${s[k] ? 'checked' : ''}><i></i></label>`;
-  const memoryModels = (G.state?.catalogs?.[s.memoryTool]?.models || []).map((m) => `<option value="${esc(m.id)}" ${m.id === s.memoryModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
+  const memTool = TOOL[s.memoryTool] ? s.memoryTool : (INSTALLED()[0] || 'claude');
+  const memoryModels = (G.state?.catalogs?.[memTool]?.models || []).map((m) => `<option value="${esc(m.id)}" ${m.id === s.memoryModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
   v.innerHTML = `
     <div class="section" data-settings="general"><div class="card">
-      <a class="setting" href="#/setup"><div class="l"><b>🚀 ${t('시작하기 · 도구 설치/연동')}</b><span>${t('Claude Code·Codex·Antigravity·OpenCode·Cursor 설치, 로그인, 폰 연결, 자동 시작')}</span></div><span class="muted">›</span></a>
+      <a class="setting" href="#/setup"><div class="l"><b>🚀 ${t('시작하기 · 도구 설치/연동')}</b><span>${t('Claude Code·Codex·Antigravity·OpenCode 설치, 로그인, 폰 연결, 자동 시작')}</span></div><span class="muted">›</span></a>
       <div class="setting"><div class="l"><b>Language · 언어</b></div><select data-k="lang" data-reload><option value="en" ${s.lang !== 'ko' ? 'selected' : ''}>English</option><option value="ko" ${s.lang === 'ko' ? 'selected' : ''}>한국어</option></select></div>
     </div></div>
     <div class="section" data-settings="appearance"><div class="section-h"><h2 id="appearance-title">${t('테마')}</h2></div>
@@ -3814,7 +5705,6 @@ async function viewSettings() {
     <div class="section" data-settings="workspace"><div class="section-h"><h2>${t('작업 폴더')}</h2></div><div class="card">
       <div class="setting"><div class="l"><b>${t('기본 작업 폴더')}</b><span>${esc(s.defaultCwd || G.state?.defaultCwd || '~')}</span><span>${t('Baton 실행 계정의 홈 폴더 기준이에요. workspace가 있으면 자동 선택하며, 폴더를 자동 생성하지 않아요.')}</span></div><button class="btn sm" id="default-folder">${t('변경')}</button></div>
     </div></div>
-    <div class="section" data-settings="advanced"><div class="section-h"><h2>${t('회사 환경 · CLI 환경 변수')}</h2></div><div class="card" id="envbox"><div class="skeleton" style="height:60px;margin:14px"></div></div></div>
     <div class="section" data-settings="notifications"><div class="section-h"><h2>${t('알림')}</h2></div><div class="card">
       ${!ps.supported || (isIOS && !standalone) ? `<div class="setting"><div class="l"><b>${t('홈 화면에 추가해야 알림을 받을 수 있어요')}</b><span>${t('Safari 공유 버튼 → 「홈 화면에 추가」 → 추가된 Baton 앱에서 이 화면을 다시 열어주세요')}</span></div></div>`
         : `<div class="setting"><div class="l"><b>${t('푸시 알림')}</b><span>${ps.sub ? t('이 기기에서 켜져 있어요') : t('세션 응답이 끝날 때 알림을 받아요')}</span></div>
@@ -3825,11 +5715,41 @@ async function viewSettings() {
     </div></div>
     <div class="section" data-settings="memory"><div class="section-h"><h2>${t('프로젝트 공유 메모리')}${glyph('brain', 'h2i')}</h2></div><div class="card">
       <div class="setting"><div class="l"><b>${t('공유 메모리 사용')}</b><span>${t('같은 프로젝트의 AI CLI끼리 결정·규칙·진행 상태를 자동으로 공유해요. 프로젝트마다 따로 끌 수 있어요')}</span></div>${sw('sharedMemory')}</div>
-      <div class="setting"><div class="l"><b>${t('핵심 정리에 쓸 도구')}</b><span>${t('가볍고 빠른 모델을 추천해요')}</span></div><select data-k="memoryTool">${INSTALLED().map((k) => [k, TOOL[k]]).map(([k, tl]) => `<option value="${k}" ${s.memoryTool === k ? 'selected' : ''}>${tl.name}</option>`).join('')}</select></div>
+      <div class="setting"><div class="l"><b>${t('핵심 정리에 쓸 도구')}</b><span>${t('가볍고 빠른 모델을 추천해요')}</span></div><select data-k="memoryTool">${INSTALLED().map((k) => [k, TOOL[k]]).map(([k, tl]) => `<option value="${k}" ${memTool === k ? 'selected' : ''}>${tl.name}</option>`).join('')}</select></div>
       <div class="setting"><div class="l"><b>${t('모델')}</b></div><select data-k="memoryModel">${memoryModels}</select></div>
     </div></div>
     <div class="section" data-settings="sessions"><div class="section-h"><h2>${t('세션')}</h2></div><div class="card">
-      <div class="setting"><div class="l"><b>${t('기본 권한')}</b></div><select data-k="defaultPerm">${Object.entries(PERM).map(([k, p]) => `<option value="${k}" ${s.defaultPerm === k ? 'selected' : ''}>${p.label}</option>`).join('')}</select></div>
+      <div class="setting"><div class="l"><b>${t('권한 UI')}</b><span>${t('간편 모드는 3단계로 단순하게, 개발자 모드는 CLI별 세부 권한과 사용자 설정 현황을 함께 보여줘요')}</span></div>
+        <select data-k="permUiMode">
+          <option value="simple" ${(s.permUiMode || 'simple') === 'simple' ? 'selected' : ''}>${t('간편 (바이브 코딩)')}</option>
+          <option value="developer" ${s.permUiMode === 'developer' ? 'selected' : ''}>${t('개발자 (CLI별 상세)')}</option>
+        </select>
+      </div>
+      <div class="setting"><div class="l"><b>${t('기본 권한')}</b><span>${t('도구별로 따로 고르지 않은 모든 CLI에 적용돼요')}</span></div><select data-k="defaultPerm">${Object.entries(PERM).map(([k, p]) => `<option value="${k}" ${s.defaultPerm === k ? 'selected' : ''}>${p.label}</option>`).join('')}</select></div>
+      ${s.permUiMode === 'developer' ? INSTALLED().map((tid) => {
+        const opts = permCatalog(tid);
+        const cur = s.toolPerms?.[tid] || '';
+        const st = permStatusOf(tid);
+        return `<div class="setting perm-tool-row"><div class="l"><b>${esc(toolOf(tid).name)} ${t('기본 권한')}</b><span>${st ? `${st.file ? `${esc(st.file)} · ` : ''}${esc(st.summary)}` : ''}</span></div>
+          <select data-tool-perm="${esc(tid)}">
+            <option value="" ${!cur ? 'selected' : ''}>${t('전역 기본값 따르기')}</option>
+            ${opts.map((o) => `<option value="${esc(o.id)}" ${cur === o.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+          </select></div>`;
+      }).join('') : (() => {
+        const overrides = Object.entries(s.toolPerms || {}).filter(([tid, pid]) => pid && permCatalog(tid).some((o) => o.id === pid));
+        if (!overrides.length) return '';
+        const summary = overrides.map(([tid, pid]) => `${toolOf(tid).name}: ${permOptionOf(tid, pid)?.label || pid}`).join(' · ');
+        return `<div class="setting perm-tool-row"><div class="l"><b>${t('CLI별 별도 기본 권한 적용 중')}</b><span>${esc(summary)}</span></div><button class="btn sm" id="clear-tool-perms">${t('초기화')}</button></div>`;
+      })()}
+      ${(() => {
+        const pinned = INSTALLED().map((tid) => {
+          const p = composerPrefs(tid);
+          const def = defaultPermOf(tid);
+          return p.permPinned && p.perm !== def ? `${toolOf(tid).name} (${permChipLabel(tid, p.perm)})` : null;
+        }).filter(Boolean);
+        if (!pinned.length) return '';
+        return `<div class="setting perm-tool-row"><div class="l"><b>${t('이 기기에서 따로 고정된 권한')}</b><span>${esc(pinned.join(' · '))}</span></div><button class="btn sm" id="clear-local-perms">${t('기본값으로 맞추기')}</button></div>`;
+      })()}
       <a class="setting" href="#/usage"><div class="l"><b>${t('사용량 · 한도')}</b><span>${t('CLI별 남은 한도와 토큰 사용량')}</span></div><span class="muted">›</span></a>
       <div class="setting"><div class="l"><b>${t('목록 새로고침')}</b><span>${t('세션 파일을 다시 읽어요')}</span></div><button class="btn sm" id="reindex">${ICON.refresh}</button></div>
     </div></div>
@@ -3845,11 +5765,48 @@ async function viewSettings() {
     const patch = { [k]: val };
     if (k === 'memoryTool') patch.memoryModel = '';
     await api('/api/settings', { body: patch });
+    // Narrower defaults take effect immediately for legacy unpinned prefs; wider defaults keep existing values safe.
+    if (k === 'defaultPerm') {
+      for (const tid of TOOL_IDS()) {
+        const eff = G.state?.settings?.toolPerms?.[tid] || val;
+        releaseLegacyPermIfNarrower(tid, eff);
+      }
+    }
     if (el.dataset.reload !== undefined) { location.reload(); return; }
     await loadState();
     toast(t('저장했어요'));
-    if (k === 'memoryTool') viewSettings();
+    if (k === 'memoryTool' || k === 'permUiMode' || k === 'defaultPerm') viewSettings();
   }));
+  $$('[data-tool-perm]', v).forEach((el) => (el.onchange = async () => {
+    const tid = el.dataset.toolPerm;
+    const next = { ...(G.state?.settings?.toolPerms || {}) };
+    if (el.value) next[tid] = el.value;
+    else delete next[tid];
+    await api('/api/settings', { body: { toolPerms: next } });
+    const target = el.value || G.state?.settings?.defaultPerm || 'auto';
+    releaseLegacyPermIfNarrower(tid, target);
+    await loadState();
+    toast(t('저장했어요'));
+    viewSettings();
+  }));
+  $('#clear-tool-perms', v) && ($('#clear-tool-perms', v).onclick = async () => {
+    await api('/api/settings', { body: { toolPerms: {} } });
+    await loadState();
+    toast(t('CLI별 기본 권한을 초기화했어요'));
+    viewSettings();
+  });
+  $('#clear-local-perms', v) && ($('#clear-local-perms', v).onclick = () => {
+    for (const tid of TOOL_IDS()) {
+      const raw = rawComposerPrefs(tid);
+      if ('perm' in raw || 'permPinned' in raw) {
+        delete raw.perm;
+        delete raw.permPinned;
+        store.set(`prefs:${tid}`, raw);
+      }
+    }
+    toast(t('이 기기의 권한을 기본값으로 맞췄어요'));
+    viewSettings();
+  });
   $$('[name="appearance"]', v).forEach(input => {
     input.onchange = () => window.BatonTheme.set(input.value);
   });
@@ -3867,36 +5824,15 @@ async function viewSettings() {
   $('#poff') && ($('#poff').onclick = async () => { const sub = ps.sub; await api('/api/push/unsubscribe', { body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); toast(t('알림을 껐어요')); viewSettings(); });
   $('#ptest') && ($('#ptest').onclick = async () => { const r = await api('/api/push/test', { method: 'POST' }); toast(t('{n}개 기기로 보냈어요', { n: r.sent })); });
   $('#reindex').onclick = async () => { await api('/api/refresh', { method: 'POST' }); toast(t('새로 읽었어요')); };
-  envSection(v);
-}
-
-/** Company setups: which backend each CLI uses, env imported from the login shell, extra variables. */
-async function envSection(v) {
-  const box = $('#envbox', v);
-  if (!box) return;
-  const d = await api('/api/env');
-  const pc = d.providers.claude, px = d.providers.codex;
-  box.innerHTML = `
-    <div class="setting"><div class="l"><b>Claude Code</b><span>${esc(pc.label)}${pc.region ? ` · ${esc(pc.region)}` : ''}${pc.baseUrl ? ` · ${esc(pc.baseUrl)}` : ''}${pc.models?.main ? ` · ${esc(pc.models.main)}` : ''}</span></div></div>
-    <div class="setting"><div class="l"><b>Codex</b><span>${esc(px.label)}${px.baseUrl ? ` · ${esc(px.baseUrl)}` : ''}${px.envKey ? ` · ${esc(px.envKey)} ${px.envKeySet ? '✓' : t('(설정 안 됨)')}` : ''}</span></div></div>
-    <div class="setting col"><div class="l"><b>${t('터미널 설정 가져오기')}</b>
-      <span>${d.shellError ? t('로그인 셸을 읽지 못했어요: {e}', { e: esc(d.shellError) }) : d.shell ? t('{shell}의 환경 변수를 Baton이 실행하는 CLI에 그대로 넘겨요 (Bedrock·프록시 설정 등)', { shell: esc(d.shell) }) : t('Windows에서는 사용자 환경 변수를 그대로 써요')}</span></div>
-      ${d.imported.length ? `<div class="envkeys">${d.imported.map((k) => `<code>${esc(k)}</code>`).join(' ')}</div>` : ''}</div>
-    <div class="setting col"><div class="l"><b>${t('추가 환경 변수')}</b><span>${t('KEY=VALUE 한 줄에 하나. 셸에 없는 값만 넣으면 돼요. 비밀 값은 저장 후 __KEEP__로 가려져요.')}</span></div>
-      <textarea id="envtext" rows="5" spellcheck="false" placeholder="CLAUDE_CODE_USE_BEDROCK=1&#10;AWS_PROFILE=company&#10;AWS_REGION=us-east-1&#10;HTTPS_PROXY=http://proxy.company:8080">${esc(d.extraText)}</textarea>
-      <div class="pact"><button class="btn sm primary" id="envsave">${t('저장')}</button><span class="small muted">${t('CLAUDE_CONFIG_DIR·CODEX_HOME 같은 경로는 Baton을 다시 시작해야 적용돼요')}</span></div></div>`;
-  $('#envsave', box).onclick = async () => {
-    try { await api('/api/env', { body: { text: $('#envtext', box).value } }); toast(t('저장했어요')); await loadState(); envSection(v); }
-    catch (e) { toast(e.message, true); }
-  };
 }
 
 async function viewInbox() {
   const v = shell({ title: t('알림'), fab: false });
   const d = await api('/api/events');
+  if (!v.isConnected) return;
   v.innerHTML = d.items.length ? `<div class="card" style="margin-top:8px">${d.items.map((e) => `<a class="ev ${e.read ? '' : 'unread'}" href="${esc(e.url || '#/')}"><div class="b"><div class="tt">${esc(e.title)}</div>${e.body ? `<div class="bd">${esc(e.body)}</div>` : ''}<div class="tm">${ago(e.ts)}</div></div></a>`).join('')}</div>`
     : `<div class="empty" style="padding-top:20vh"><b>${t('알림이 없어요')}</b>${t('세션 응답 완료나 시스템 알림이 여기에 쌓여요')}</div>`;
-  if (d.unread) { await api('/api/events/read', { method: 'POST' }); if (G.state) G.state.unread = 0; $('.badge-dot')?.remove(); }
+  if (d.unread) { await api('/api/events/read', { method: 'POST' }); if (G.state) G.state.unread = 0; if (v.isConnected) $('.badge-dot')?.remove(); }
 }
 
 // ---------------------------------------------------------------- USAGE
@@ -3917,9 +5853,10 @@ function modelName(tool, id) {
 }
 async function viewUsage(_, params) {
   const period = params.get('p') || 'd7';
-  const v = shell({ title: t('사용량'), fab: false, right: `<button class="icon-btn" id="ulrefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
+  const v = shell({ title: t('사용량'), fab: false, refresh: false, right: `<button class="icon-btn" id="ulrefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:220px"></div></div><div class="section"><div class="skeleton" style="height:260px"></div></div>';
   const [lim, d] = await Promise.all([api('/api/limits').catch(() => ({})), api('/api/usage')]);
+  window.dispatchEvent(new CustomEvent('baton:usage', { detail: { limits: lim, usage: d } }));
   const P = { today: t('오늘'), d7: t('7일'), d30: t('30일') };
   const parts = [];
 
@@ -4024,6 +5961,7 @@ async function homeUsageCard() {
   if (!el) return;
   try {
     const [lim, d] = await Promise.all([api('/api/limits').catch(() => ({})), api('/api/usage')]);
+    window.dispatchEvent(new CustomEvent('baton:usage', { detail: { limits: lim, usage: d } }));
     const cell = (tid) => {
       const ws = (lim[tid]?.windows || []).filter((w) => !(w.resetsAt && w.resetsAt < Date.now()));
       const top = ws.sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0))[0];
@@ -4046,10 +5984,12 @@ async function homeUsageCard() {
 // ---------------------------------------------------------------- TOOLS hub
 async function viewTools() {
   const v = shell({ title: t('도구'), fab: false });
+  const setCardSub = (id, text) => { const sub = $(`#${id}`, v); if (sub) sub.textContent = text; };
   const card = (href, icon, title, sub, id) => `<a class="card tool-card" href="${href}"><div class="ti">${icon}</div><div class="tb"><b>${title}</b><span id="${id}">${sub}</span></div><span class="muted">›</span></a>`;
   v.innerHTML = `<div class="section tool-grid">
     ${card('#/ports', TOOL_ICON.ports, t('서빙 중인 포트'), t('불러오는 중…'), 'tc-ports')}
     ${card('#/repos', TOOL_ICON.repos, t('Git 저장소'), t('프로젝트에 연결된 저장소와 그 저장소를 쓰는 프로젝트'), 'tc-repos')}
+    ${card('#/routines', TOOL_ICON.routines, t('루틴'), t('CLI·모델·프롬프트를 묶어 반복 작업을 자동 실행'), 'tc-routines')}
     ${card('#/skills', TOOL_ICON.skills, t('스킬'), t('어떤 스킬이 어디 있고 언제 쓰였는지'), 'tc-skills')}
     ${card('#/mcp', TOOL_ICON.mcp, t('MCP 서버'), t('에이전트가 물고 있는 MCP와 실제 호출 기록'), 'tc-mcp')}
     ${card('#/usage', TOOL_ICON.usage, t('사용량 · 한도'), t('CLI별 남은 한도와 토큰'), 'tc-usage')}
@@ -4057,12 +5997,20 @@ async function viewTools() {
     ${card('#/cleanup', TOOL_ICON.clean, t('세션 정리'), t('테스트·자동 실행·"hi" 세션 한 번에 지우기'), 'tc-clean')}
     ${card('#/trash', TOOL_ICON.trash, t('휴지통'), t('지운 세션 되살리기 (30일 보관)'), 'tc-trash')}
   </div>`;
-  api('/api/ports').then((d) => { const sv = d.servers || [], on = sv.filter((s) => s.running).length, off = sv.length - on; $('#tc-ports') && ($('#tc-ports').textContent = t('개발 서버 {n}개 실행 중', { n: on }) + (off ? ` · ${t('꺼진 서버 {n}개', { n: off })}` : '')); }).catch(() => {});
-  api('/api/skills').then((d) => { const mine = d.skills.filter(isMySkill).length, sys = d.skills.length - mine; $('#tc-skills') && ($('#tc-skills').textContent = t('내 스킬 {mine}개 · 자동 제공 {sys}개', { mine, sys })); }).catch(() => {});
-  api('/api/mcp').then((d) => { const mine = d.servers.filter(isMyMcp).length, sys = d.servers.length - mine; $('#tc-mcp') && ($('#tc-mcp').textContent = t('내 설정 {mine}개 · 자동 제공 {sys}개', { mine, sys })); }).catch(() => {});
-  api('/api/cleanup').then((d) => { $('#tc-clean') && ($('#tc-clean').textContent = t('정리 후보 {n}개', { n: d.items.length })); }).catch(() => {});
-  api('/api/scheduled').then((d) => { $('#tc-sched') && ($('#tc-sched').textContent = d.items.length ? t('{n}개 대기 중 · 다음: {when}', { n: d.items.length, when: whenFull(d.items[0].runAt) }) : t('대기 중인 예약 없음')); }).catch(() => {});
-  api('/api/trash').then((d) => { $('#tc-trash') && ($('#tc-trash').textContent = d.items.length ? t('{n}개 보관 중 · 30일 뒤 완전 삭제', { n: d.items.length }) : t('비어 있어요')); }).catch(() => {});
+  api('/api/ports').then((d) => { const sv = d.servers || [], on = sv.filter((s) => s.running).length, off = sv.length - on; setCardSub('tc-ports', t('개발 서버 {n}개 실행 중', { n: on }) + (off ? ` · ${t('꺼진 서버 {n}개', { n: off })}` : '')); }).catch(() => {});
+  api('/api/routines').then((d) => {
+    const active = (d.runs || []).filter((x) => x.status === 'running' || x.status === 'paused' || x.status === 'interrupted').length;
+    const mine = (d.routines || []).length;
+    const starters = (d.starters || []).length;
+    setCardSub('tc-routines', active
+      ? t('진행·확인 필요 {active}개 · 내 루틴 {mine}개', { active, mine })
+      : t('내 루틴 {mine}개 · 기본 스타터 {starters}개', { mine, starters }));
+  }).catch(() => {});
+  api('/api/skills').then((d) => { const mine = d.skills.filter(isMySkill).length, sys = d.skills.length - mine; setCardSub('tc-skills', t('내 스킬 {mine}개 · 자동 제공 {sys}개', { mine, sys })); }).catch(() => {});
+  api('/api/mcp').then((d) => { const mine = d.servers.filter(isMyMcp).length, sys = d.servers.length - mine; setCardSub('tc-mcp', t('내 설정 {mine}개 · 자동 제공 {sys}개', { mine, sys })); }).catch(() => {});
+  api('/api/cleanup').then((d) => { setCardSub('tc-clean', t('정리 후보 {n}개', { n: d.items.length })); }).catch(() => {});
+  api('/api/scheduled').then((d) => { setCardSub('tc-sched', d.items.length ? t('{n}개 대기 중 · 다음: {when}', { n: d.items.length, when: whenFull(d.items[0].runAt) }) : t('대기 중인 예약 없음')); }).catch(() => {});
+  api('/api/trash').then((d) => { setCardSub('tc-trash', d.items.length ? t('{n}개 보관 중 · 30일 뒤 완전 삭제', { n: d.items.length }) : t('비어 있어요')); }).catch(() => {});
 }
 
 // Every whitespace-separated term must appear somewhere in the fields (case-insensitive).
@@ -4115,7 +6063,7 @@ function serverRow(s, { showProject = true } = {}) {
   return `<div class="srv ${st.cls}">
     <span class="srv-dot ${st.cls}" aria-hidden="true"></span>
     <div class="body">
-      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag" title="${t('예전 버전이 자동으로 등록한 서버예요. 계속 쓰려면 켜기, 아니면 삭제하세요')}">${t('예전 자동 등록')}</span>` : ''}${shareBadge}${blockedBadge}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
+      <div class="t"><b class="pn">:${s.port}</b><span class="tt">${showProject ? `<a href="#/p/${encodeURIComponent(s.project)}">${esc(projectName(s.project))}</a>` : esc(projectName(s.project))}${s.title && s.title !== projectName(s.project) ? ` <span class="muted">· ${esc(s.title)}</span>` : ''}</span>${wsFlag(s.workspace)}${!saved ? `<span class="flag">${t('임시')}</span>` : s.auto ? `<span class="flag" title="${t('예전 버전이 자동으로 등록한 서버예요. 계속 쓰려면 켜기, 아니면 삭제하세요')}">${t('예전 자동 등록')}</span>` : ''}${shareBadge}${blockedBadge}${s.portShared ? `<span class="flag warn">${t('포트 겹침')}</span>` : ''}</div>
       <div class="m"><span class="st ${st.cls}">${esc(st.text)}</span> · ${esc(s.cwd)}</div>
       <div class="m"><code>${esc(s.label || s.cmd)}</code></div>
       ${s.agent ? `<div class="m"><a href="#/s/${s.agent.tool}/${encodeURIComponent(s.agent.id)}"><span class="tool-badge ${s.agent.tool}">${TOOL[s.agent.tool]?.name || s.agent.tool}</span> ${t('「{title}」 세션이 띄움', { title: esc(s.agent.title || '') })}</a></div>` : ''}
@@ -4527,7 +6475,7 @@ function openAddServerSheet(opts = '', onDone) {
         aiBtn.disabled = true;
         try {
           const res = await api('/api/projects');
-          const items = (res.items || []).filter((p) => !p.archived);
+          const items = (res.items || []).filter((p) => !p.archived && !p.missing);
           if (items.length) {
             projSel.innerHTML = `<option value="">${t('프로젝트를 선택하세요')}</option>`
               + items.map((p) => `<option value="${esc(p.path)}" data-pid="${esc(p.id)}">${esc(p.name)} (${esc(p.path)})</option>`).join('');
@@ -4717,6 +6665,7 @@ async function viewRepos() {
   const v = shell({ title: t('Git 저장소'), fab: false });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   const d = await api('/api/repos');
+  if (!v.isConnected) return;
   let q = sessionStorage.getItem('rq') || '';
   const kindOf = (host) => (/github/.test(host || '') ? 'github' : /gitlab/.test(host || '') ? 'gitlab' : /bitbucket/.test(host || '') ? 'bitbucket' : 'git');
   const badge = (r) => r.mine ? `<span class="flag run">${t('내 저장소')}</span>` : r.org ? `<span class="flag run">${t('내 조직')} · ${esc(r.owner)}</span>` : d.login ? `<span class="flag">${t('외부 저장소')}</span>` : '';
@@ -4746,8 +6695,44 @@ async function viewRepos() {
 
 // ---------------------------------------------------------------- PORTS
 const ON_THIS_PC = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname);
+/**
+ * Open a folder as a VS Code window (#179) — meant for a work area's folder, so you can edit what the AI changed.
+ * Only offered on this PC: from a phone or another computer the link would open that device's VS Code.
+ * If VS Code (or, on WSL, its WSL extension) looks missing, show a short setup guide instead of a dead click.
+ */
+async function openInVscode(folder) {
+  let d;
+  try { d = await api(`/api/vscode?path=${encodeURIComponent(folder)}`); } catch (e) { toast(e.message, true); return; }
+  const ready = d.url && d.installed !== false && d.installed !== 'nohandler' && d.wslExt !== false;
+  if (ready) { location.href = d.url; return; }
+  vscodeGuideSheet(folder, d);
+}
+function vscodeGuideSheet(folder, d) {
+  const wsl = d.os === 'wsl';
+  const steps = [];
+  if (!d.url) steps.push(t('WSL 배포판 이름을 알 수 없어 링크를 만들지 못했어요. Baton을 WSL 터미널에서 다시 켜 주세요.'));
+  else if (d.installed === false) {
+    steps.push(wsl ? t('Windows에 VS Code를 설치해 주세요 (WSL 안이 아니라 Windows 쪽이에요).') : t('VS Code를 설치해 주세요.'));
+    if (wsl) steps.push(t('VS Code에서 Microsoft의 「WSL」 확장을 설치해 주세요.'));
+  } else if (d.installed === 'nohandler') {
+    steps.push(t('VS Code는 있지만 vscode:// 링크를 열 프로그램으로 등록돼 있지 않아요. 압축 파일로 설치했다면 .deb·.rpm·Snap 패키지로 다시 설치해 주세요.'));
+  } else if (d.wslExt === false) {
+    steps.push(t('VS Code에서 Microsoft의 「WSL」 확장을 설치해 주세요. WSL 안의 폴더는 이 확장으로 열려요.'));
+  }
+  steps.push(t('설치한 뒤 다시 누르면 돼요. 처음 한 번은 브라우저와 VS Code가 열어도 되는지 물어봐요.'));
+  if (wsl && d.url) steps.push(t('WSL 폴더를 처음 열 때는 VS Code가 WSL 안에 필요한 구성 요소를 받느라 1분쯤 걸릴 수 있어요.'));
+  const title = d.installed === false ? t('VS Code가 설치돼 있지 않은 것 같아요') : t('VS Code로 열기 전에 준비가 필요해요');
+  sheet({
+    title,
+    closable: true,
+    body: `<ol class="vsc-steps">${steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol><p class="small muted">${glyph('folder', 'inl')}${esc(folder)}</p>`,
+    footer: `<a class="btn ghost" href="https://code.visualstudio.com/download" target="_blank" rel="noopener">${t('VS Code 받기')} ↗</a>${d.url ? `<a class="btn primary" href="${esc(d.url)}" data-vsc-anyway>${t('그래도 열기')}</a>` : ''}`,
+    onMount: (el, close) => { $('[data-vsc-anyway]', el)?.addEventListener('click', () => close()); },
+  });
+}
+
 async function viewPorts() {
-  const v = shell({ title: t('서빙 중인 포트'), fab: false, right: `<button class="icon-btn" id="prefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
+  const v = shell({ title: t('서빙 중인 포트'), fab: false, refresh: false, right: `<button class="icon-btn" id="prefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   const d = await api('/api/ports');
   const servers = d.servers || [];
@@ -4765,8 +6750,8 @@ async function viewPorts() {
     const unshare = p.tailnetServe?.length && ![443, 8443].includes(p.tailnetServe[0].port) && !p.baton ? `<button class="btn sm ghost" data-unshare="${p.tailnetServe[0].port}">${t('공유 끄기')}</button>` : '';
     return `<div class="card port-card ${p.baton ? 'baton' : ''}">
       <div class="ph"><span class="pnum">:${p.port}</span><div class="pt"><b>${esc(title || p.name || t('알 수 없음'))}</b><span>${esc(p.name || '')}${p.startedAt ? ` · ${t('{when}부터 실행 중', { when: ago(p.startedAt) })}` : ''}</span></div></div>
-      ${p.project ? `<a class="pline" href="#/p/${encodeURIComponent(p.project)}">${glyph('folder', 'inl')}${esc(projectName(p.project))} <span class="muted">${esc(p.cwd || '')}</span></a>` : p.cwd ? `<div class="pline">${glyph('folder', 'inl')}${esc(p.cwd)}</div>` : ''}
-      ${p.agent ? `<a class="pline" href="#/s/${p.agent.tool}/${encodeURIComponent(p.agent.id)}"><span class="tool-badge ${p.agent.tool}">${TOOL[p.agent.tool].name}</span> ${t('「{title}」 세션이 띄움', { title: esc(p.agent.title || '') })}</a>` : ''}
+      ${p.project ? `<a class="pline" href="#/p/${encodeURIComponent(p.project)}">${glyph('folder', 'inl')}${esc(projectName(p.project))} ${wsFlag(p.workspace)}<span class="muted">${esc(p.cwd || '')}</span></a>` : p.cwd ? `<div class="pline">${glyph('folder', 'inl')}${esc(p.cwd)}</div>` : ''}
+      ${p.agent ? `<a class="pline" href="#/s/${p.agent.tool}/${encodeURIComponent(p.agent.id)}"><span class="tool-badge ${esc(p.agent.tool)}">${esc(toolOf(p.agent.tool).name)}</span> ${t('「{title}」 세션이 띄움', { title: esc(p.agent.title || '') })}</a>` : ''}
       <div class="pline small muted">${p.local ? `${glyph('lock', 'inl')}${t('이 PC에서만 접속 (127.0.0.1)')}` : `${glyph('globe', 'inl')}${t('테일넷에서 접속 가능')}`}${p.tailnetServe?.length ? ` · ${p.tailnetServe.some((x) => x.funnel) ? `${glyph('alert', 'inl')}${t('인터넷 공개(Funnel)')}` : t('테일넷 공유 중')}` : ''}</div>
       ${p.cmd ? `<details class="pcmd"><summary>${t('실행 명령')}</summary><code>${esc(p.cmd)}</code></details>` : ''}
       ${p.baton ? '' : `<div class="pact">${reach}${unshare}<button class="btn sm ghost danger" data-stop="${p.pid}" data-port="${p.port}">${t('중지')}</button></div>`}
@@ -4835,7 +6820,9 @@ async function viewSkills(_, params) {
   const v = shell({ title: t('스킬'), fab: false, right: `<a class="icon-btn" href="#/skills/new" aria-label="${t('새 스킬 만들기')}">${ICON.plus}</a>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   const d = await api('/api/skills');
+  if (!v.isConnected) return;
   const f = store.get('skfilter', { tool: '', used: false });
+  if (f.tool && !TOOL[f.tool]) f.tool = '';
   let q = sessionStorage.getItem('skq') || '';
   const draw = () => {
     const filtered = d.skills.filter((s) => (!f.tool || s.tool === f.tool) && (!f.used || s.uses)
@@ -4990,7 +6977,7 @@ async function viewSkillNew(_, params) {
   // opened from a project page (?project=<root>): the skill goes into that project, and back leads there
   const fromProject = params.get('project') || '';
   const backHref = editId ? `#/skill/${editId}` : fromProject ? `#/p/${encodeURIComponent(fromProject)}` : '#/skills';
-  const v = shell({ title: editId ? t('스킬 고치기') : t('새 스킬 만들기'), fab: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
+  const v = shell({ title: editId ? t('스킬 고치기') : t('새 스킬 만들기'), fab: false, refresh: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
   const installed = INSTALLED().filter((x) => TOOL[x]);
   let S = null;
   try { S = JSON.parse(sessionStorage.getItem(SK_KEY) || 'null'); } catch { S = null; }
@@ -5010,7 +6997,7 @@ async function viewSkillNew(_, params) {
   if (!S.tools.length) S.tools = installed.slice();
   const keep = () => sessionStorage.setItem(SK_KEY, JSON.stringify(S));
   let projects = null;
-  const loadProjects = async () => { if (!projects) { try { projects = (await api('/api/projects')).items.filter((p) => p.id && shortPath(p.id) !== '~'); } catch { projects = []; } } return projects; };
+  const loadProjects = async () => { if (!projects) { try { projects = (await api('/api/projects')).items.filter((p) => p.id && !p.missing && shortPath(p.id) !== '~'); } catch { projects = []; } } return projects; };
   if (S.scope === 'project' && !S.project) { const ps = await loadProjects(); S.project = ps[0] ? shortPath(ps[0].id) : ''; }
 
   if (editId && !S.editId) {
@@ -5321,11 +7308,12 @@ function mcpRow(s, { session = false, here = false, showTool = false, showOrigin
 }
 
 async function viewMcps() {
-  const v = shell({ title: t('MCP 서버'), fab: false, right: `<button class="icon-btn" id="madd" aria-label="${t('추가')}">${ICON.plus}</button><button class="icon-btn" id="mcheck" aria-label="${t('연결 확인')}">${ICON.refresh}</button>` });
+  const v = shell({ title: t('MCP 서버'), fab: false, refresh: false, right: `<button class="icon-btn" id="madd" aria-label="${t('추가')}">${ICON.plus}</button><button class="icon-btn" id="mcheck" aria-label="${t('연결 확인')}">${ICON.refresh}</button>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   $('#madd').onclick = () => { location.hash = '#/mcp/new'; };
   let d = await api('/api/mcp');
   const f = store.get('mcpfilter', { tool: '', used: false });
+  if (f.tool && !TOOL[f.tool]) f.tool = '';
   let q = sessionStorage.getItem('mcpq') || '';
   const draw = () => {
     const filtered = d.servers.filter((s) => (!f.tool || s.tool === f.tool) && (!f.used || s.uses)
@@ -5619,7 +7607,7 @@ async function viewMcpNew(_, params) {
   const paramTab = params.get('tab') || '';
   const origin = ['edit', 'project', 'preset', 'manual', 'tab'].map((k) => params.get(k) || '').join('|');
   const backHref = editId ? `#/mcp/${encodeURIComponent(editId)}` : fromProject ? `#/p/${encodeURIComponent(fromProject)}` : fromSetup ? '#/setup' : '#/mcp';
-  const v = shell({ title: editId ? t('MCP 설정 편집') : t('MCP 추가'), fab: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
+  const v = shell({ title: editId ? t('MCP 설정 편집') : t('MCP 추가'), fab: false, refresh: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
   const installed = INSTALLED().filter((x) => TOOL[x]);
   let S = null;
   try { S = JSON.parse(sessionStorage.getItem(MCP_KEY) || 'null'); } catch { S = null; }
@@ -5636,7 +7624,7 @@ async function viewMcpNew(_, params) {
   if (!S.tools.length) S.tools = installed.slice();
   const keep = () => sessionStorage.setItem(MCP_KEY, JSON.stringify(S));
   let projects = null;
-  const loadProjects = async () => { if (!projects) { try { projects = (await api('/api/projects')).items.filter((p) => p.id && shortPath(p.id) !== '~'); } catch { projects = []; } } return projects; };
+  const loadProjects = async () => { if (!projects) { try { projects = (await api('/api/projects')).items.filter((p) => p.id && !p.missing && shortPath(p.id) !== '~'); } catch { projects = []; } } return projects; };
   if (S.scope === 'project' && !S.project) { const ps = await loadProjects(); S.project = ps[0] ? shortPath(ps[0].id) : ''; }
   let presetList = null, existingRep = null;
   const loadPresets = async () => {
@@ -6474,7 +8462,7 @@ async function mcpSessionSheet(session) {
 
 // ---------------------------------------------------------------- CLEANUP / TRASH
 async function viewCleanup() {
-  const v = shell({ title: t('세션 정리'), fab: false });
+  const v = shell({ title: t('세션 정리'), fab: false, refresh: false });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   const d = await api('/api/cleanup');
   const REASON = { '테스트 폴더': t('테스트용 폴더에서 만든 세션'), '짧은 한마디': t('"hi" 같은 한 줄로 끝난 대화'), '빈 대화': t('대화 내용이 거의 없음'), '테스트 메시지': t('AI가 테스트로 보낸 메시지'), '자동 실행': t('스크립트·다른 AI가 CLI로 호출한 세션') };
@@ -6489,7 +8477,7 @@ async function viewCleanup() {
       return `<div class="section"><div class="section-h"><label class="ck"><input type="checkbox" data-all="${r}" ${all ? 'checked' : ''}><h2>${t(r)}</h2></label><span class="count">${list.length}</span></div>
         <p class="small muted" style="margin:-4px 2px 8px">${REASON[r]}${r === t('자동 실행') ? t(' · 목록에서만 빼려면 「숨기기」, 지우면 프로젝트 활동 기록에서도 빠져요') : ''}</p>
         <div class="card list">${list.slice(0, n).map((s) => `<label class="srow ckrow"><input type="checkbox" data-k="${esc(s.key)}" ${sel.has(s.key) ? 'checked' : ''}>
-          <div class="body"><div class="t"><span class="tt">${esc(s.title)}</span></div><div class="m"><span class="tool-badge ${s.tool}">${TOOL[s.tool].name}</span><span>${esc(projectName(s.project || s.cwd))}</span><span>· ${ago(s.updated)}</span></div></div></label>`).join('')}
+          <div class="body"><div class="t"><span class="tt">${esc(s.title)}</span></div><div class="m"><span class="tool-badge ${esc(s.tool)}">${esc(toolOf(s.tool).name)}</span><span>${esc(projectName(s.project || s.cwd))}</span><span>· ${ago(s.updated)}</span></div></div></label>`).join('')}
         ${list.length > n ? `<button class="btn block ghost" data-more="${r}">${t('{n}개 더 보기', { n: list.length - n })}</button>` : ''}</div></div>`;
     }).join('') : `<div class="empty" style="padding-top:20vh"><b>${t('정리할 세션이 없어요 ✨')}</b></div>`;
     $('#clbar').hidden = !sel.size;
@@ -6519,9 +8507,10 @@ async function viewCleanup() {
 async function viewTrash() {
   const v = shell({ title: t('휴지통'), fab: false });
   const d = await api('/api/trash');
+  if (!v.isConnected) return;
   v.innerHTML = d.items.length ? `
     <p class="small muted" style="margin:4px 2px 12px">${t('지운 지 30일이 지나면 완전히 삭제돼요')}</p>
-    <div class="card list">${d.items.map((s) => `<div class="srow"><div class="tool-avatar ${s.tool}">${TOOL[s.tool].short}</div>
+    <div class="card list">${d.items.map((s) => `<div class="srow"><div class="tool-avatar ${esc(s.tool)}">${esc(toolOf(s.tool).short)}</div>
       <div class="body"><div class="t"><span class="tt">${esc(s.title || s.id)}</span></div><div class="m"><span>${esc(projectName(s.project || ''))}</span><span>· ${t('{when} 지움', { when: ago(s.deletedAt) })}</span></div></div>
       <button class="btn sm" data-restore="${esc(s.key)}">${t('되살리기')}</button></div>`).join('')}</div>
     <button class="btn block ghost danger" id="tempty" style="margin-top:16px">${t('휴지통 비우기 ({n}개 완전 삭제)', { n: d.items.length })}</button>`
@@ -6548,7 +8537,7 @@ async function trashOne(s, after) {
 const OS_LABEL = { windows: 'Windows', macos: 'macOS', linux: 'Linux', wsl: 'WSL (Windows Subsystem for Linux)' };
 
 async function viewSetup() {
-  const v = shell({ title: t('시작하기'), fab: false, right: `<button class="icon-btn" id="surefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
+  const v = shell({ title: t('시작하기'), fab: false, refresh: false, right: `<button class="icon-btn" id="surefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
   v.classList.add('setup-view');
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:120px"></div></div><div class="section"><div class="skeleton" style="height:320px"></div></div>';
   const st = await api('/api/setup?fresh=1');
@@ -6568,12 +8557,11 @@ async function viewSetup() {
   ];
   const stepH = (i, id, title, sub, optional) => `<div class="section-h step-h" id="step-${id}"><h2><span class="stepnum ${steps[i][2] ? 'done' : ''}">${steps[i][2] ? '✓' : i + 1}</span>${title}${optional ? ` <span class="opt">${t('선택')}</span>` : ''}</h2></div>${sub ? `<p class="small muted step-sub">${sub}</p>` : ''}`;
 
-  const LOGIN_LABEL = { claude: t('Claude 계정으로 로그인'), codex: t('ChatGPT 계정으로 로그인'), agy: t('Google 계정으로 로그인'), cursor: t('Cursor 계정으로 로그인') };
+  const LOGIN_LABEL = { claude: t('Claude 계정으로 로그인'), codex: t('ChatGPT 계정으로 로그인'), agy: t('Google 계정으로 로그인') };
   const LOGIN_HINT = {
     claude: t('Pro·Max 구독 계정으로 바로 연결돼요. 버튼을 누르고 「로그인 페이지 열기」에서 승인한 뒤, 화면에 나온 코드를 붙여넣으면 끝이에요. API 키는 필요 없어요.'),
     codex: t('ChatGPT Plus·Pro 계정으로 바로 연결돼요. 로그인 페이지를 열고 화면에 보이는 코드를 입력하면 끝이에요.'),
     agy: t('Google 계정으로 바로 연결돼요. 로그인 페이지를 열어 승인하면 끝이에요.'),
-    cursor: t('Cursor 계정으로 바로 연결돼요. 로그인 페이지를 열어 승인하면 끝이에요.'),
   };
   const toolCard = (x) => {
     const state = !x.installed ? 'missing' : x.loggedIn ? 'ready' : x.optionalLogin ? 'ready' : 'login';
@@ -6602,12 +8590,12 @@ async function viewSetup() {
   const toolStrip = () => `<div class="tool-strip">${st.tools.map((x) => `<span class="ts-item ${ready(x) ? 'on' : x.installed ? 'half' : ''}"><span class="tool-avatar ${x.id}">${esc(TOOL[x.id]?.short || '?')}</span>${esc(x.name)}<em>${ready(x) ? (x.provider ? esc(x.provider) : '✓') : x.installed ? t('로그인 필요') : t('없음')}</em></span>`).join('')}</div>`;
 
   const AI_MODES = [
-    ['sub', glyph('card'), t('구독 계정'), t('Claude Pro·Max, ChatGPT Plus, Google, Cursor')],
+    ['sub', glyph('card'), t('구독 계정'), t('Claude Pro·Max, ChatGPT Plus, Google')],
     ['key', glyph('key'), t('API 키'), t('키를 붙여넣으면 맞는 도구에 알아서 연결해요')],
-    ['company', glyph('building'), t('회사 계정'), t('Amazon Bedrock · Google Vertex · 사내 게이트웨이')],
     ['local', glyph('server'), t('내 컴퓨터·서버의 모델'), t('Ollama · LM Studio · vLLM 같은 자체 서빙')],
   ];
   let aiMode = sessionStorage.getItem('setup.ai') || 'sub';
+  if (!AI_MODES.some(([id]) => id === aiMode)) aiMode = 'sub';
 
   const phoneSteps = () => {
     const isPhone = /iPhone|iPad|Android/.test(navigator.userAgent);
@@ -6652,7 +8640,8 @@ async function viewSetup() {
 
     <div class="section">${stepH(1, 'ai', t('AI 연결'), t('AI를 어떻게 쓰고 있나요? 하나만 있어도 충분해요.'))}
       <div class="choice-grid" id="aimodes">${AI_MODES.map(([id, icon, title, desc]) => `<button class="choice ${aiMode === id ? 'on' : ''}" data-mode="${id}"><span class="ci">${icon}</span><b>${title}</b><span>${desc}</span></button>`).join('')}</div>
-      <div id="aipanel"></div></div>
+      <div id="aipanel"></div>
+      <p class="small muted panel-help" style="margin-top:10px">${t('Bedrock·Vertex·사내 게이트웨이·프록시 등 회사 환경은 터미널에서 각 CLI를 설정해 두면 Baton이 자동으로 인식해 그대로 써요.')}</p></div>
 
     <div class="section">${stepH(2, 'mcp', t('AI에 도구 붙이기 (MCP)'), t('브라우저 조작, 최신 문서 검색, GitHub·노션 연동 같은 능력을 더해줘요. 고르면 실제로 연결되는지 테스트까지 하고 CLI마다 맞게 추가해요.'), true)}
       <div id="mcppresets"><div class="skeleton" style="height:140px"></div></div></div>
@@ -6677,13 +8666,6 @@ async function viewSetup() {
       box.innerHTML = `<div class="card pad"><label class="field"><span>${t('API 키 붙여넣기')}</span><input type="password" id="akey" placeholder="sk-ant-… · sk-… · sk-or-… · gsk_…" autocomplete="off" spellcheck="false"></label>
         <div id="akeyout" class="small muted">${t('Anthropic(Claude), OpenAI, OpenRouter, Groq 키를 알아봐요. 키는 이 PC의 CLI 설정 파일에만 저장돼요.')}</div></div>${toolStrip()}`;
       $('#akey', box).oninput = (e) => keyDetect(e.target.value.trim(), $('#akeyout', box));
-    } else if (aiMode === 'company') {
-      const c = (id, title, desc) => { const x = st.tools.find((y) => y.id === id); return `<div class="setting"><div class="l"><b>${title}</b><span>${desc}</span></div>${x?.installed ? `<button class="btn sm primary" data-connect="${id}">${t('연결')}</button>` : `<button class="btn sm" data-job="install" data-tool="${id}">${t('먼저 설치')}</button>`}</div>`; };
-      box.innerHTML = `<p class="small muted panel-help">${t('회사 IT에서 받은 정보(주소·키·리전)를 그대로 넣으면 돼요. CLI 자체 설정 파일에 저장해서 터미널에서도 똑같이 동작해요.')}</p>
-        <div class="card">${c('claude', 'Claude Code', t('Amazon Bedrock · Google Vertex · LLM 게이트웨이(LiteLLM 등) · Anthropic API 키'))}
-        ${c('codex', 'Codex', t('Azure OpenAI · 사내 게이트웨이 · OpenAI API 키'))}
-        <a class="setting" href="#/settings"><div class="l"><b>${t('프록시·인증서 같은 환경 변수')}</b><span>${t('회사 네트워크에서 HTTPS_PROXY, NODE_EXTRA_CA_CERTS 등이 필요하면 설정 → 회사 환경에서 넣어요')}</span></div><span class="muted">›</span></a>
-        <div class="jobbox" hidden></div></div>${toolStrip()}`;
     } else {
       box.innerHTML = `<div class="card pad" id="llmscan"><div class="row-h"><b>${t('이 PC에서 실행 중인 모델 서버')}</b><button class="btn sm ghost" id="llmre">${t('다시 찾기')}</button></div><div id="llmlist"><div class="skeleton" style="height:60px"></div></div></div>${toolStrip()}`;
       const scan = async () => {
@@ -6901,13 +8883,18 @@ async function handoffSheet(session, links = { from: [], to: [] }, { reason = ''
     if (!m) return;
     mode = m;
   }
-  const msg = await promptSheet(t('{name}에게 보낼 메시지', { name: TOOL[toTool].name }), t('이어서 진행해줘'), { multiline: true, okLabel: t('넘기기') });
+  const prefs = composerPrefs(toTool, toSessionId);
+  // Preserve read-only intent using the session's server-recorded lastPerm (falling back to composer only if never run via Baton).
+  const srcPerm = session.lastPerm || composerPrefs(session.tool, session.id).perm;
+  const srcReadOnly = permOptionOf(session.tool, srcPerm)?.tier === 'plan';
+  const handoffPerm = (srcReadOnly && permOptionOf(toTool, prefs.perm)?.tier !== 'plan') ? 'plan' : prefs.perm;
+  const handoffPermLabel = permChipLabel(toTool, handoffPerm);
+  const msg = await promptSheet(t('{name}에게 보낼 메시지', { name: TOOL[toTool].name }), t('이어서 진행해줘'), { multiline: true, okLabel: `${t('넘기기')} · ${handoffPermLabel}` });
   if (msg === undefined || msg === null) return;
-  const prefs = composerPrefs(toTool);
   let r;
   if (mode === 'summary') toast(t('{name}가 지금까지를 정리하는 중… (최대 2분)', { name: TOOL[session.tool].name }));
   try {
-    r = await api('/api/handoff', { body: { fromTool: session.tool, fromId: session.id, toTool, toSessionId, prompt: msg, model: prefs.model, effort: prefs.effort, perm: prefs.perm, mode } });
+    r = await api('/api/handoff', { body: { fromTool: session.tool, fromId: session.id, toTool, toSessionId, prompt: msg, model: prefs.model, effort: prefs.effort, perm: handoffPerm, mode } });
   } catch (e) { toast(e.message, true); return; }
   if (r.summaryFailed) toast(t('원래 CLI가 요약하지 못해서 기록에서 자동 정리했어요'), true);
   else toast(t('{name}로 넘겼어요 · 정리 노트: {note}', { name: TOOL[toTool].name, note: r.note }));
@@ -6945,9 +8932,13 @@ async function newSessionHere(session) {
     label: `${TOOL[id].name}${id === session.tool ? ` · ${t('지금 CLI')}` : ''}${id === best && id !== session.tool ? ` · ${t('여유 많음')}` : ''}`,
     desc: u ? t('{label} {p}% 사용', { label: u.weekly ? t('주간') : t('5시간'), p: u.usedPercent }) : t('한도 정보 없음'),
   }));
-  const tool = await pick(t('어떤 CLI로 새 세션을 열까요?'), opts);
+  const title = session.workspace && !session.workspace.gone
+    ? t('{branch} 작업 공간에서 어떤 CLI로 열까요?', { branch: session.workspace.current || session.workspace.branch })
+    : t('어떤 CLI로 새 세션을 열까요?');
+  const tool = await pick(title, opts);
   if (!tool) return;
-  const cwd = session.cwd || session.project || '~';
+  // same folder (in a work area: same branch, e.g. a reviewer); a removed work area -> the original project
+  const cwd = (session.workspace?.gone ? session.project : session.cwd) || session.project || '~';
   location.hash = `#/new?cwd=${encodeURIComponent(cwd)}&tool=${tool}`;
 }
 
@@ -6964,9 +8955,11 @@ function limitWarn(session, lim) {
   const u = toolUsage(lim, session.tool);
   if (!u || u.usedPercent < 80) return '';
   const others = INSTALLED().some((id) => id !== session.tool);
+  const full = u.usedPercent >= 100; // already used up: offer to queue the next message even if the error wording wasn't recognized
   const reset = u.resetsAt ? ` · ${resetText(u.resetsAt)}` : '';
+  const btns = `${full ? `<button class="btn sm" data-sched-now>${t('⏰ 예약')}</button>` : ''}${others ? `<button class="btn sm" data-newhere>${t('새 세션')}</button><button class="btn sm" data-handoff>${t('다른 CLI로')}</button>` : ''}`;
   return `<div class="banner warn"><span class="bt">⚡ ${t('{name} {label} 한도 {p}% 사용', { name: TOOL[session.tool].name, label: u.weekly ? t('주간') : t('5시간'), p: u.usedPercent })}${reset}</span>
-    ${others ? `<span class="bb"><button class="btn sm" data-newhere>${t('새 세션')}</button><button class="btn sm" data-handoff>${t('다른 CLI로')}</button></span>` : ''}</div>`;
+    ${btns ? `<span class="bb">${btns}</span>` : ''}</div>`;
 }
 
 /** How the session's last run ended (limit hit / tools blocked / error): stays until the next run or ✕. */
@@ -6982,29 +8975,25 @@ function outcomeCard(session, o, lim) {
   }
   if (o.kind === 'denied') {
     return `<div class="done-card denied oc">${close}<div>${t('🔒 권한이 없어 실행하지 못한 작업이 있어요:')} <b>${esc((o.denied || []).join(', '))}</b>${when}</div>
-      <div class="row"><button class="btn sm primary" data-retryfull>${t('전체 허용으로 「계속해」 보내기')}</button></div></div>`;
+      <div class="row"><button class="btn sm primary" data-retryfull>${t('다음 한 턴 전체 허용으로 「계속해」 보내기')}</button></div></div>`;
   }
   return `<div class="done-card err oc">${close}<div class="oc-err">⚠️ ${esc(o.error || t('실패했어요'))}</div>${when}</div>`;
 }
 
-// ---------------------------------------------------------------- CONNECT (API keys, Bedrock, Vertex, gateways, own servers)
+// ---------------------------------------------------------------- CONNECT (API keys, own servers)
 const CONNECT = {
   claude: [
     { kind: 'apikey', label: () => t('Anthropic API 키'), desc: () => t('console.anthropic.com에서 만든 키로 사용량만큼 결제'),
       fields: [{ k: 'apiKey', label: 'API key', type: 'password', ph: 'sk-ant-…' }] },
-    { kind: 'bedrock', label: () => 'Amazon Bedrock', desc: () => t('회사 AWS 계정으로. 이 PC에 AWS 자격 증명(aws configure / SSO)이 있어야 해요'),
-      fields: [{ k: 'region', label: 'AWS region', ph: 'us-east-1', value: 'us-east-1' }, { k: 'profile', label: t('AWS 프로필 (선택)'), ph: 'default' }, { k: 'model', label: t('모델 ID 또는 추론 프로필 (선택)'), ph: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0' }] },
-    { kind: 'vertex', label: () => 'Google Vertex AI', desc: () => t('회사 GCP 계정으로. gcloud auth application-default login이 되어 있어야 해요'),
-      fields: [{ k: 'project', label: 'GCP project id', ph: 'my-project' }, { k: 'region', label: 'Region', ph: 'us-east5', value: 'us-east5' }, { k: 'model', label: t('모델 ID (선택)'), ph: 'claude-sonnet-4-5@20250929' }] },
-    { kind: 'gateway', label: () => t('LLM 게이트웨이 · 내 서버'), desc: () => t('Anthropic Messages API(/v1/messages)를 지원하는 주소. LiteLLM 등으로 사내 모델·자체 서빙 모델을 연결할 때'),
-      fields: [{ k: 'baseUrl', label: 'Base URL', ph: 'https://llm.company.com' }, { k: 'apiKey', label: t('토큰 (선택)'), type: 'password' }, { k: 'model', label: t('모델 이름'), ph: 'my-model' }] },
+    { kind: 'gateway', label: () => t('내 서버 · 호환 게이트웨이'), desc: () => t('Anthropic Messages API(/v1/messages)를 지원하는 주소. LiteLLM 등으로 자체 서빙 모델을 연결할 때'),
+      fields: [{ k: 'baseUrl', label: 'Base URL', ph: 'http://localhost:4000' }, { k: 'apiKey', label: t('토큰 (선택)'), type: 'password' }, { k: 'model', label: t('모델 이름'), ph: 'my-model' }] },
     { kind: 'subscription', label: () => t('Claude 구독으로 되돌리기'), desc: () => t('위 설정을 지우고 claude.ai 로그인으로 (필요하면 로그인 버튼을 눌러주세요)'), fields: [] },
   ],
   codex: [
     { kind: 'apikey', label: () => t('OpenAI API 키'), desc: () => t('platform.openai.com 키로 사용량만큼 결제 (codex login --with-api-key)'),
       fields: [{ k: 'apiKey', label: 'API key', type: 'password', ph: 'sk-…' }] },
-    { kind: 'server', label: () => t('내 서버 · 사내 게이트웨이 · Azure OpenAI'), desc: () => t('OpenAI Responses API(/v1/responses)를 지원해야 해요. chat 전용 서버는 LiteLLM 같은 프록시를 앞에 두세요'),
-      fields: [{ k: 'name', label: t('이름'), ph: 'Company LLM', value: 'Custom server' }, { k: 'baseUrl', label: 'Base URL', ph: 'https://llm.company.com/v1' }, { k: 'apiKey', label: t('API 키 (선택)'), type: 'password' }, { k: 'model', label: t('모델 이름'), ph: 'gpt-oss-120b' }] },
+    { kind: 'server', label: () => t('내 서버 · 호환 서버'), desc: () => t('OpenAI Responses API(/v1/responses)를 지원해야 해요. chat 전용 서버는 LiteLLM 같은 프록시를 앞에 두세요'),
+      fields: [{ k: 'name', label: t('이름'), ph: 'Local LLM', value: 'Custom server' }, { k: 'baseUrl', label: 'Base URL', ph: 'http://localhost:4000/v1' }, { k: 'apiKey', label: t('API 키 (선택)'), type: 'password' }, { k: 'model', label: t('모델 이름'), ph: 'gpt-oss-120b' }] },
     { kind: 'subscription', label: () => t('ChatGPT 계정으로 되돌리기'), desc: () => t('Baton이 추가한 사용자 지정 서버 설정을 끄고 기본(OpenAI)으로'), fields: [] },
   ],
   opencode: [
@@ -7105,7 +9094,7 @@ async function scheduleSheet(session, { prompt = '' } = {}) {
   }
   const msg = await promptSheet(t('보낼 메시지'), prompt || t('계속해줘. 한도 때문에 멈춘 작업을 이어서 진행해줘.'), { multiline: true, okLabel: t('예약') });
   if (!msg || !msg.trim()) return false;
-  const prefs = composerPrefs(session.tool);
+  const prefs = composerPrefs(session.tool, session.id);
   try {
     const { item } = await api('/api/scheduled', { body: { tool: session.tool, sessionId: session.id, prompt: msg.trim(), model: prefs.model, effort: prefs.effort, perm: prefs.perm, when, at } });
     toast(t('⏰ {when}에 보낼게요', { when: whenFull(item.runAt) }));
@@ -7137,6 +9126,11 @@ async function viewScheduled() {
 WS = createDesktopWorkspace({
   app, G, TOOL, ICON, glyph, t, esc, ago, projectName, api, toast, sheet, pick, searchPick, folderPicker, store,
   mountChatPane, mountNewChatPane, mountProjectDrawer, drawRunPill, render, isKeyboardField,
+});
+ROUTINES = createRoutinesUI({
+  G, $, $$, esc, t, api, toast, shell, sheet, pick, promptSheet, folderPicker,
+  TOOL, toolOf, INSTALLED, TOOL_IDS, ICON, glyph, md, ago, fmtDur, shortPath, projectName,
+  permCatalog, permChipLabel, permTierClass, defaultPermOf, pickPermSheet, effectiveOpts, EFFORT_DESC,
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 navigator.serviceWorker?.addEventListener('message', (e) => {

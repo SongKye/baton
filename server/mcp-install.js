@@ -5,7 +5,6 @@
 //   Codex         ~/.codex/config.toml [mcp_servers.<name>]     <project>/.codex/config.toml (Codex reads it only in trusted folders)
 //   Antigravity   ~/.gemini/config/mcp_config.json              <project>/.agents/plugins/baton-mcp/{plugin.json,mcp_config.json}
 //   OpenCode      ~/.config/opencode/opencode.json "mcp"        <project>/opencode.json "mcp"
-//   Cursor        ~/.cursor/mcp.json                            <project>/.cursor/mcp.json
 // Every file is backed up (<file>.baton-backup) before it is changed.
 // A server is described by a template: { name, transport, command, args, url, env, headers, inputs } where
 // values may hold {{KEY}} placeholders that the user's answers (inputs) fill in — presets, the AI and
@@ -27,9 +26,8 @@ const FILES = {
   codex: path.join(CODEX_HOME, 'config.toml'),
   agy: path.join(HOME, '.gemini', 'config', 'mcp_config.json'),
   opencode: path.join(XDG_CONFIG, 'opencode', 'opencode.json'),
-  cursor: path.join(HOME, '.cursor', 'mcp.json'),
 };
-export const MCP_TOOLS = ['claude', 'codex', 'agy', 'opencode', 'cursor'];
+export const MCP_TOOLS = ['claude', 'codex', 'agy', 'opencode'];
 export const AGY_PLUGIN = 'baton-mcp'; // the workspace plugin Baton keeps a project's Antigravity servers in
 const fail = (msg, code) => Object.assign(new Error(msg), code ? { code } : {});
 
@@ -203,7 +201,6 @@ function targetFile(tool, w) {
   if (tool === 'codex') return path.join(w.root, '.codex', 'config.toml');
   if (tool === 'agy') return path.join(w.root, '.agents', 'plugins', AGY_PLUGIN, 'mcp_config.json');
   if (tool === 'opencode') return path.join(w.root, 'opencode.json');
-  if (tool === 'cursor') return path.join(w.root, '.cursor', 'mcp.json');
   throw fail('unsupported tool');
 }
 
@@ -343,7 +340,6 @@ export function entryFor(tool, spec, w = { scope: 'global' }) {
     return http ? { type: 'remote', url: spec.url, ...on, ...(headers ? { headers, oauth: false } : {}) } : { type: 'local', command: [spec.command, ...(spec.args || [])], ...on, ...(env ? { environment: env } : {}) };
   }
   if (tool === 'agy') return http ? { serverUrl: spec.url, ...(headers ? { headers } : {}) } : { command: spec.command, args: spec.args || [], ...(env ? { env } : {}) };
-  if (tool === 'cursor') return http ? { url: spec.url, ...(headers ? { headers } : {}) } : { type: 'stdio', command: spec.command, args: spec.args || [], ...(env ? { env } : {}) };
   throw fail('unsupported tool');
 }
 const tomlSection = (name, e) => [`[mcp_servers.${tKey(name)}]`, ...Object.entries(e).map(([k, v]) => `${k} = ${Array.isArray(v) ? `[${v.map(tStr).join(', ')}]` : typeof v === 'object' ? tInline(v) : tStr(v)}`)].join('\n');
@@ -376,7 +372,7 @@ export function checkRendered(tool, r) {
   } else if (tool === 'opencode') {
     if (e.type === 'local' ? !strs(e.command) || !e.command.length || !map(e.environment) : e.type !== 'remote' || !isUrl(e.url) || !map(e.headers)) bad.push('fields');
   } else {
-    const url = tool === 'agy' ? e.serverUrl : e.url;
+    const url = e.serverUrl;
     if (url ? !isUrl(url) || !map(e.headers) : !e.command || !strs(e.args) || !map(e.env)) bad.push('fields');
   }
   return bad.map((x) => `${tool}: ${x}`);
@@ -479,7 +475,7 @@ export async function removeMcp(id) {
     const toml = await fsp.readFile(s.file, 'utf8');
     await backup(s.file);
     await fsp.writeFile(s.file, dropTomlServer(toml, s.name));
-  } else if (mine && ['agy', 'cursor', 'opencode'].includes(s.tool) && /\.json$/.test(s.file)) {
+  } else if (mine && ['agy', 'opencode'].includes(s.tool) && /\.json$/.test(s.file)) {
     const cur = readJsonFile(s.file) || {};
     if (s.tool === 'opencode' && opencodeV2(cur)) delete cur.mcp.servers[s.name];
     else { const key = s.tool === 'opencode' ? 'mcp' : 'mcpServers'; if (cur[key]) delete cur[key][s.name]; }

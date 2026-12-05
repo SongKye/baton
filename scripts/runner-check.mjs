@@ -1,5 +1,6 @@
 // Exercise actual spawning/parsing/control and the production SSE handler against local fake CLIs.
 import assert from 'node:assert/strict';
+import { assertIsolated, createTestEnv } from './lib-test-home.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,11 +12,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (!process.argv.includes('--child')) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'baton-runner-'));
   try {
-    const app = path.join(tmp, 'app'), home = path.join(tmp, 'home'), bin = path.join(tmp, 'bin');
-    await fs.mkdir(path.join(app, 'public'), { recursive: true });
-    await fs.mkdir(home); await fs.mkdir(bin);
-    for (const d of ['server', 'scripts', 'public/locales']) await fs.cp(path.join(root, d), path.join(app, d), { recursive: true });
-    await fs.copyFile(path.join(root, 'public/app.js'), path.join(app, 'public/app.js'));
+    const env = createTestEnv(tmp, import.meta.url);
+    const app = path.join(tmp, 'app'), bin = path.join(tmp, 'bin');
+    await fs.mkdir(bin);
+    for (const d of ['server', 'scripts', 'public']) await fs.cp(path.join(root, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(root, 'package.json'), path.join(app, 'package.json'));
     await fs.symlink(path.join(root, 'node_modules'), path.join(app, 'node_modules'), 'junction');
     const fixture = path.join(app, 'scripts', 'runner-fixture.mjs');
@@ -26,12 +26,17 @@ if (!process.argv.includes('--child')) {
         ? `@echo off\r\n"${process.execPath}" "${fixture}" ${tool} %*\r\n`
         : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${tool} "$@"\n`, { mode: 0o755 });
     }
-    const env = { ...process.env, HOME: home, USERPROFILE: home, BATON_NO_SHELL_ENV: '1', PATH: bin + path.delimiter + process.env.PATH };
-    for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) delete env[key];
+    env.PATH = bin + path.delimiter + env.PATH;
     execFileSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'runner-check.mjs'), '--child', ...process.argv.slice(2)], { cwd: app, env, stdio: 'inherit', timeout: 120000 });
-  } finally { await fs.rm(tmp, { recursive: true, force: true }); }
+  } finally { await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 }); }
 } else {
+  assertIsolated(import.meta.url);
   const runner = await import('../server/runner.js');
+  // limit wording drifts between CLI versions; a missed match hides the "send when the limit resets" card
+  for (const msg of ["You've hit your 5-hour limit · resets 1:20pm (Asia/Seoul)", "You've hit your weekly limit · resets Dec 3", '5-hour limit reached ∙ resets 3pm',
+    "You've hit your usage limit. Upgrade to Pro or try again in 2 hours", 'RESOURCE_EXHAUSTED: Quota exceeded', 'You have exhausted your capacity on this model', '429 Too Many Requests'])
+    assert.equal(runner.isLimitError(msg), true, msg);
+  for (const msg of ['Error: ENOENT: no such file or directory', 'limit the output to 10 lines']) assert.equal(runner.isLimitError(msg), false, msg);
   const util = await import('../server/util.js');
   const finished = (run, onEvent) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => { runner.stopRun(run.id); reject(new Error(`fixture timed out: ${run.tool} ${run.prompt}; ${run.stderr}`)); }, 15000);
@@ -100,6 +105,24 @@ if (!process.argv.includes('--child')) {
     const blocked = await finished(start('codex', 'sandboxed', {}, { perm: 'auto' }));
     assert.deepEqual(blocked.denied, ['shell: git commit'], JSON.stringify(blocked.denied));
     assert.deepEqual((await finished(start('codex', 'sandboxed', {}, { perm: 'full' }))).denied, []);
+    // DNS errors with network enabled (auto) must not be flagged as sandbox blocks, whereas offline sandbox flags them
+    assert.deepEqual((await finished(start('codex', 'dns_fail', {}, { perm: 'auto' }))).denied, []);
+    assert.deepEqual((await finished(start('codex', 'dns_fail', {}, { perm: 'sandbox-offline' }))).denied, ['shell: curl https://example.com']);
+    // OpenCode permission errors populate denied while remote 403 Forbidden / ENOENT errors do not
+    assert.deepEqual((await finished(start('opencode', 'opencode_denied', {}, { perm: 'auto' }))).denied, ['bash']);
+    const oc403 = await finished(start('opencode', 'opencode_403', {}, { perm: 'auto' }));
+    assert.deepEqual(oc403.denied, []);
+    assert(oc403.error?.includes('403 Forbidden'), oc403.error);
+    // Session last_perm is recorded only after the CLI actually runs a turn; an aborted/incomplete resume keeps the prior value
+    const storeMod = await import('../server/store.js');
+    const planRun = start('claude', 'ok', {}, { perm: 'plan', sessionId: 'claude-1' });
+    await finished(planRun);
+    assert.equal(storeMod.getSessionMeta(`claude:${planRun.sessionId}`)?.last_perm, 'plan');
+    const failedResume = start('claude', 'incomplete', {}, { perm: 'auto', sessionId: planRun.sessionId });
+    await finished(failedResume);
+    assert.equal(storeMod.getSessionMeta(`claude:${planRun.sessionId}`)?.last_perm, 'plan');
+    // Unknown permission modes are rejected before spawn
+    assert.throws(() => start('codex', 'tools', {}, { perm: 'no-such-perm' }), /Unsupported permission mode/);
     // a git repository's folder becomes writable for Codex in auto, found from a subfolder too
     const repo = path.join(os.homedir(), 'repo'), sub = path.join(repo, 'src', 'deep');
     await fs.mkdir(path.join(repo, '.git'), { recursive: true }); await fs.mkdir(sub, { recursive: true });
@@ -205,7 +228,6 @@ if (!process.argv.includes('--child')) {
   assert.equal(runner.oneShotSessionId('opencode', '{"type":"step_start","sessionID":"ses_a","part":{}}\n{"type":"text","sessionID":"ses_a"}'), 'ses_a');
   assert.equal(runner.oneShotSessionId('opencode', 'not json\n{"type":"x","part":{"sessionID":"ses_b"}}'), 'ses_b');
   assert.equal(runner.oneShotSessionId('agy', '{"conversation_id":"c-1","status":"SUCCESS","response":"OK"}'), 'c-1');
-  assert.equal(runner.oneShotSessionId('cursor', '{"type":"result","session_id":"s-9"}'), 's-9');
   assert.equal(runner.oneShotSessionId('claude', '{"session_id":"x"}'), null, 'claude/codex do not keep one-shot sessions');
   assert.equal(runner.oneShotSessionId('opencode', 'garbage'), null);
   // Sessions recorded in Baton's own folders are never listed

@@ -5,11 +5,14 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { selfIsolate } from './lib-test-home.mjs';
+
+selfIsolate(import.meta.url);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 7499;
 const BASE = `http://127.0.0.1:${PORT}`;
-const ENDPOINTS = ['/api/instance', '/api/state', '/api/home', '/api/sessions', '/api/projects', '/api/setup', '/api/ports', '/api/ports?again=1', '/api/servers', '/api/repos', '/api/skills', '/api/mcp', '/api/mcp/effective?cwd=~', '/api/mcp/presets', '/api/mcp/targets?tools=codex,cursor', '/api/mention?tool=claude&cwd=~', '/api/usage', '/api/limits', '/api/settings', '/api/env', '/api/trash', '/api/cleanup', '/api/events/after/0', '/i18n.js', '/'];
+const ENDPOINTS = ['/api/instance', '/api/state', '/api/home', '/api/sessions', '/api/projects', '/api/setup', '/api/ports', '/api/ports?again=1', '/api/servers', '/api/repos', '/api/skills', '/api/routines', '/api/routines/context?cwd=~', '/api/routine-runs', '/api/workspaces/inspect?cwd=~', '/api/workspaces/targets?cwd=~', '/api/mcp', '/api/mcp/effective?cwd=~', '/api/mcp/presets', '/api/mcp/targets?tools=codex,opencode', '/api/mention?tool=claude&cwd=~', '/api/usage', '/api/limits', '/api/settings', '/api/trash', '/api/cleanup', '/api/events/after/0', '/i18n.js', '/'];
 
 const server = spawn(process.execPath, ['--no-warnings', 'server/index.js'], {
   cwd: ROOT, env: { ...process.env, BATON_PORT: String(PORT), BATON_NO_SHELL_ENV: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -46,7 +49,11 @@ try {
   failed++;
   console.log(`✗ ${e.message}`);
 } finally {
-  server.kill();
+  if (server.exitCode === null && !server.killed) {
+    const exited = new Promise((resolve) => server.once('exit', resolve));
+    server.kill();
+    await Promise.race([exited, sleep(5000)]);
+  }
 }
 if (failed) { console.log('\n--- server log ---\n' + log.slice(-4000)); process.exit(1); }
 console.log('\nall endpoints OK');

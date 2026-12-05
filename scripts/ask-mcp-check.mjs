@@ -8,35 +8,15 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { selfIsolate } from './lib-test-home.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// Self-isolation guard when invoked directly (`node scripts/ask-mcp-check.mjs`) outside `scripts/check.mjs`:
-if (process.env.BATON_ASK_TEST_ISOLATED !== '1' && !ROOT.startsWith(os.tmpdir())) {
-  const iso = await fs.mkdtemp(path.join(os.tmpdir(), 'baton-ask-iso-'));
-  try {
-    const app = path.join(iso, 'app');
-    const home = path.join(iso, 'home');
-    await fs.mkdir(app);
-    await fs.mkdir(home);
-    for (const dir of ['server', 'public']) await fs.cp(path.join(ROOT, dir), path.join(app, dir), { recursive: true });
-    await fs.mkdir(path.join(app, 'scripts'));
-    await fs.copyFile(path.join(ROOT, 'scripts', 'ask-mcp-check.mjs'), path.join(app, 'scripts', 'ask-mcp-check.mjs'));
-    await fs.copyFile(path.join(ROOT, 'package.json'), path.join(app, 'package.json'));
-    await fs.symlink(path.join(ROOT, 'node_modules'), path.join(app, 'node_modules'), 'junction');
-    const r = spawnSync(process.execPath, ['--no-warnings', path.join(app, 'scripts', 'ask-mcp-check.mjs')], {
-      cwd: app,
-      env: { ...process.env, HOME: home, USERPROFILE: home, BATON_NO_SHELL_ENV: '1', BATON_ASK_TEST_ISOLATED: '1' },
-      stdio: 'inherit',
-      timeout: 60000,
-    });
-    process.exit(r.status ?? 1);
-  } finally {
-    await fs.rm(iso, { recursive: true, force: true });
-  }
-}
+// Invoked directly (`node scripts/ask-mcp-check.mjs`) this would use the real data/baton.db: re-run inside a
+// throwaway copy with a marked test HOME, and refuse to go on otherwise (lib-test-home.mjs).
+selfIsolate(import.meta.url, { timeout: 60000 });
 
 const MCP_SCRIPT = path.join(ROOT, 'server', 'mcp-ask.js');
 const { ASK_USER_TOOL, normalizeAskQuestions } = await import('../server/mcp-ask.js');

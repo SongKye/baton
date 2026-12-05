@@ -42,11 +42,5 @@
         "verifiedAt": "2026-11-21"
       }
     }
-  },
-  "cursor": {
-    "level": "unverified",
-    "verified": null,
-    "verifiedAt": null,
-    "os": {}
   }
 }

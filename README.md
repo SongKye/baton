@@ -53,7 +53,7 @@ Requires Git and **Node.js 22.13+**. The setup script can help install Node.js. 
 
 In **Get started → Connect AI**, choose a tool and press **Install**. Baton uses its official installation method and guides you through sign-in and connection testing. Depending on the tool, you finish sign-in in a browser or terminal. Installation availability varies by OS.
 
-You can also connect an API key, company account or local model instead of a subscription.
+You can also connect an API key or local model instead of a subscription, and company setups configured in your terminal (Bedrock, Vertex, corporate gateways, etc.) are picked up automatically.
 
 Already using a CLI? Its existing sessions appear automatically.
 
@@ -117,8 +117,6 @@ Skill usage and dev server start/stop controls are also included. [Explore the f
 | **OpenCode** | ✓ | ✓ | — | ✓ |
 
 Capabilities depend on the CLI and backend. OpenCode has no subscription limits to show.
-
-**Cursor — unverified and not officially supported.** Integration code exists, but it has not been directly tested or validated, and there are currently no plans for official support. It is excluded from the supported list above because its behavior is not guaranteed.
 
 Bring a subscription, **API key, Bedrock, Vertex, Azure OpenAI, company gateway or local model**. Each backend connects through a compatible CLI. [Choose your connection →](docs/guide.md#bring-your-own-model)
 
