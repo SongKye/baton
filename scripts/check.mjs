@@ -27,6 +27,7 @@ try {
   const checks = ['test-safety', 'i18n', 'permissions', 'choice-parser', 'ask-mcp', 'attention', 'update-alerts', 'windows-install', 'chat-images', 'opencode-storage', 'opencode-live', 'live-cache', 'opencode-models', 'codex-fallback', 'access', 'codex-index', 'agy-index', 'skill-create', 'mcp-install', 'listener', 'compat-remote', 'compat-contracts', 'compat-weekly', 'session-restore', 'runner', 'routines', 'memory', 'projects', 'worktree', 'watch', 'project-git-servers', 'server-card'];
   if (process.platform !== 'win32') checks.push('mention', 'folder'); // creating symlinks requires Windows privileges
   for (const name of checks) run(['--no-warnings', `scripts/${name}-check.mjs`]);
+  run(['--no-warnings', 'scripts/push-check.mjs']);
   run(['--no-warnings', 'scripts/ci-boot.mjs']);
 } finally { await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 }); }
 process.exitCode = failed ? 1 : 0;
