@@ -2302,5 +2302,20 @@
  "처음에는 읽기 전용으로 만들어 결과를 확인한 뒤, 필요한 단계만 권한을 올려요.": "Start read-only, check the results, then raise the permission only for the steps that need it.",
  "처음이라면 여기부터: 만드는 법, 실행하는 법, 멈췄을 때 할 일": "New here? Start here: making, running, and what to do when it stops",
  "승인 화면이 오래되었어요. 화면을 새로 고친 뒤 다시 확인해 주세요": "This approval screen is out of date. Refresh and check again",
- "실행 창에서 작업 폴더를 꼭 확인해요. AI가 이 폴더 안에서 일해요. 다르면 「변경」을 눌러 바꿔요.": "In the run sheet, always check the work folder. The AI works inside it. If it's wrong, press \"Change\"."
+ "실행 창에서 작업 폴더를 꼭 확인해요. AI가 이 폴더 안에서 일해요. 다르면 「변경」을 눌러 바꿔요.": "In the run sheet, always check the work folder. The AI works inside it. If it's wrong, press \"Change\".",
+ "이 작업 공간 폴더를 VS Code로 열기": "Open this work area's folder in VS Code",
+ "VS Code로 작업 공간 열기": "Open work area in VS Code",
+ "VS Code로 프로젝트 열기": "Open project in VS Code",
+ "WSL 배포판 이름을 알 수 없어 링크를 만들지 못했어요. Baton을 WSL 터미널에서 다시 켜 주세요.": "Baton couldn't tell which WSL distro it runs in, so it couldn't make the link. Restart Baton from a WSL terminal.",
+ "Windows에 VS Code를 설치해 주세요 (WSL 안이 아니라 Windows 쪽이에요).": "Install VS Code on Windows (on the Windows side, not inside WSL).",
+ "VS Code를 설치해 주세요.": "Install VS Code.",
+ "VS Code에서 Microsoft의 「WSL」 확장을 설치해 주세요.": "In VS Code, install Microsoft's \"WSL\" extension.",
+ "VS Code는 있지만 vscode:// 링크를 열 프로그램으로 등록돼 있지 않아요. 압축 파일로 설치했다면 .deb·.rpm·Snap 패키지로 다시 설치해 주세요.": "VS Code is here, but nothing is registered to open vscode:// links. If you installed it from an archive, reinstall it from the .deb, .rpm or Snap package.",
+ "VS Code에서 Microsoft의 「WSL」 확장을 설치해 주세요. WSL 안의 폴더는 이 확장으로 열려요.": "In VS Code, install Microsoft's \"WSL\" extension. Folders inside WSL open through it.",
+ "설치한 뒤 다시 누르면 돼요. 처음 한 번은 브라우저와 VS Code가 열어도 되는지 물어봐요.": "Then click again. The first time, your browser and VS Code ask whether to allow it.",
+ "WSL 폴더를 처음 열 때는 VS Code가 WSL 안에 필요한 구성 요소를 받느라 1분쯤 걸릴 수 있어요.": "The first time you open a WSL folder, VS Code downloads what it needs inside WSL, which can take about a minute.",
+ "VS Code가 설치돼 있지 않은 것 같아요": "VS Code doesn't seem to be installed",
+ "VS Code로 열기 전에 준비가 필요해요": "A little setup before opening in VS Code",
+ "VS Code 받기": "Get VS Code",
+ "그래도 열기": "Open anyway"
 }

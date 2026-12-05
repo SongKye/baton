@@ -2369,7 +2369,7 @@ function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea 
     }
   }
   const selectedBar = activeObj
-    ? `<div class="garea-bar"><div class="garea-meta">${glyph(activeObj.merged ? 'checkCircle' : 'branch', 'inl')}<b>${esc(activeObj.current || activeObj.branch)}</b>${activeObj.prNumber && activeObj.prUrl ? `<a class="small muted" href="${esc(activeObj.prUrl)}" target="_blank" rel="noopener">PR #${activeObj.prNumber} ↗</a>` : ''}<span class="small muted">${esc(activeObj.path)}</span></div><div class="garea-acts"><a class="btn sm primary" href="${esc(workspaceSessionHref(activeObj.repo, activeObj.current || activeObj.branch, activeObj))}" data-ws-new>${ICON.plus}${t('새 세션')}</a><button type="button" class="btn sm ghost garea-rm" data-ws-remove="${esc(activeObj.path)}">${glyph('trash', 'inl')}${t('정리')}</button></div></div>`
+    ? `<div class="garea-bar"><div class="garea-meta">${glyph(activeObj.merged ? 'checkCircle' : 'branch', 'inl')}<b>${esc(activeObj.current || activeObj.branch)}</b>${activeObj.prNumber && activeObj.prUrl ? `<a class="small muted" href="${esc(activeObj.prUrl)}" target="_blank" rel="noopener">PR #${activeObj.prNumber} ↗</a>` : ''}<span class="small muted">${esc(activeObj.path)}</span></div><div class="garea-acts"><a class="btn sm primary" href="${esc(workspaceSessionHref(activeObj.repo, activeObj.current || activeObj.branch, activeObj))}" data-ws-new>${ICON.plus}${t('새 세션')}</a>${ON_THIS_PC ? `<button type="button" class="btn sm ghost" data-ws-vscode="${esc(activeObj.path)}" title="${esc(t('이 작업 공간 폴더를 VS Code로 열기'))}">${glyph('code', 'inl')}VS Code</button>` : ''}<button type="button" class="btn sm ghost garea-rm" data-ws-remove="${esc(activeObj.path)}">${glyph('trash', 'inl')}${t('정리')}</button></div></div>`
     : '';
   return `<div class="section" id="pgit"${attr ? ` ${attr}` : ''}>
     <div class="section-h"><h2>Git</h2><span class="count">${glyph('branch', 'inl')}${esc(git.preview ? t('{branch} 미리보기', git.preview) : git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
@@ -2493,6 +2493,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
         }
       };
     });
+    $$('[data-ws-vscode]', node).forEach((b) => { b.onclick = () => openInVscode(b.dataset.wsVscode); });
     $$('[data-ws-remove]', node).forEach((rmBtn) => {
       rmBtn.onclick = () => {
         const a = (curCtx.workAreas || []).find((x) => x.path === rmBtn.dataset.wsRemove);
@@ -3369,6 +3370,13 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
           ? t('{branch} 작업 공간에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)', { branch: s.workspace.current || s.workspace.branch })
           : t('같은 폴더에서 원하는 CLI로 새 작업을 시작해요 (맥락은 넘기지 않아요)'),
     }] : []),
+    // the folder this chat really works in: its own work area if it has one
+    ...(!readOnly && ON_THIS_PC && (s.cwd || s.project) ? [{
+      value: 'vscode',
+      icon: glyph('code'),
+      label: s.workspace ? t('VS Code로 작업 공간 열기') : t('VS Code로 프로젝트 열기'),
+      desc: s.workspace ? `${s.workspace.current || s.workspace.branch} · ${s.cwd}` : (s.cwd || s.project),
+    }] : []),
     { value: 'mcp', icon: glyph('plug'), label: t('MCP 서버 보기'), desc: t('이 세션이 불러오는 MCP와 실제로 호출한 도구') },
     { value: 'move', icon: glyph('folder'), label: t('작업 폴더 옮기기'), desc: s.moved ? t('지금: {p}', { p: s.cwd }) : t('실제 작업하는 프로젝트 폴더로 이 세션을 옮겨요') },
     ...(!readOnly && !s.workspace && s.cwd && s.inGit !== false ? [{ value: 'wsSplit', icon: glyph('branch'), label: t('새 작업 공간으로 분리'), desc: t('이 대화를 별도 폴더·브랜치로 옮겨서 다른 AI와 섞이지 않게 이어가요') }] : []),
@@ -3399,6 +3407,7 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
   else if (act === 'routine') { await ROUTINES.pickAndRunRoutine({ cwd: s.cwd || s.project, sessionKey: s.key, project: s.project }); return; }
   else if (act === 'schedule') { if (await scheduleSheet(s)) after?.(); return; }
   else if (act === 'mcp') { await mcpSessionSheet(s); return; }
+  else if (act === 'vscode') { await openInVscode(s.cwd || s.project); return; }
   else if (act === 'move') { if (await moveSessionSheet(s)) after?.(); return; }
   else if (act === 'wsSplit') { splitWorkspaceSheet(s, () => after?.()); return; }
   else if (act === 'wsRemove') { removeWorkspaceSheet(s.workspace, () => after?.()); return; }
@@ -6686,6 +6695,42 @@ async function viewRepos() {
 
 // ---------------------------------------------------------------- PORTS
 const ON_THIS_PC = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname);
+/**
+ * Open a folder as a VS Code window (#179) — meant for a work area's folder, so you can edit what the AI changed.
+ * Only offered on this PC: from a phone or another computer the link would open that device's VS Code.
+ * If VS Code (or, on WSL, its WSL extension) looks missing, show a short setup guide instead of a dead click.
+ */
+async function openInVscode(folder) {
+  let d;
+  try { d = await api(`/api/vscode?path=${encodeURIComponent(folder)}`); } catch (e) { toast(e.message, true); return; }
+  const ready = d.url && d.installed !== false && d.installed !== 'nohandler' && d.wslExt !== false;
+  if (ready) { location.href = d.url; return; }
+  vscodeGuideSheet(folder, d);
+}
+function vscodeGuideSheet(folder, d) {
+  const wsl = d.os === 'wsl';
+  const steps = [];
+  if (!d.url) steps.push(t('WSL 배포판 이름을 알 수 없어 링크를 만들지 못했어요. Baton을 WSL 터미널에서 다시 켜 주세요.'));
+  else if (d.installed === false) {
+    steps.push(wsl ? t('Windows에 VS Code를 설치해 주세요 (WSL 안이 아니라 Windows 쪽이에요).') : t('VS Code를 설치해 주세요.'));
+    if (wsl) steps.push(t('VS Code에서 Microsoft의 「WSL」 확장을 설치해 주세요.'));
+  } else if (d.installed === 'nohandler') {
+    steps.push(t('VS Code는 있지만 vscode:// 링크를 열 프로그램으로 등록돼 있지 않아요. 압축 파일로 설치했다면 .deb·.rpm·Snap 패키지로 다시 설치해 주세요.'));
+  } else if (d.wslExt === false) {
+    steps.push(t('VS Code에서 Microsoft의 「WSL」 확장을 설치해 주세요. WSL 안의 폴더는 이 확장으로 열려요.'));
+  }
+  steps.push(t('설치한 뒤 다시 누르면 돼요. 처음 한 번은 브라우저와 VS Code가 열어도 되는지 물어봐요.'));
+  if (wsl && d.url) steps.push(t('WSL 폴더를 처음 열 때는 VS Code가 WSL 안에 필요한 구성 요소를 받느라 1분쯤 걸릴 수 있어요.'));
+  const title = d.installed === false ? t('VS Code가 설치돼 있지 않은 것 같아요') : t('VS Code로 열기 전에 준비가 필요해요');
+  sheet({
+    title,
+    closable: true,
+    body: `<ol class="vsc-steps">${steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol><p class="small muted">${glyph('folder', 'inl')}${esc(folder)}</p>`,
+    footer: `<a class="btn ghost" href="https://code.visualstudio.com/download" target="_blank" rel="noopener">${t('VS Code 받기')} ↗</a>${d.url ? `<a class="btn primary" href="${esc(d.url)}" data-vsc-anyway>${t('그래도 열기')}</a>` : ''}`,
+    onMount: (el, close) => { $('[data-vsc-anyway]', el)?.addEventListener('click', () => close()); },
+  });
+}
+
 async function viewPorts() {
   const v = shell({ title: t('서빙 중인 포트'), fab: false, refresh: false, right: `<button class="icon-btn" id="prefresh" aria-label="${t('새로고침')}">${ICON.refresh}</button>` });
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';

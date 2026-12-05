@@ -31,6 +31,7 @@ import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, TER
 import { isLocal, authorized } from './auth.js';
 import { toolsMeta, binFor, TOOL_IDS } from './tools.js';
 import { IS_WIN, OS_NAME, openBrowser, isInside } from './platform.js';
+import { expandHome, vscodeUrl, vscodeStatus, VSCODE_OS } from './vscode.js';
 import { tr, lang } from './i18n.js';
 import { listBoxes, saveBox, deleteBox, boxMatcher } from './boxes.js';
 import { providersSummary } from './providers.js';
@@ -139,6 +140,14 @@ route('GET', '/api/state', async () => ({
   update: updateCached(),
   os: OS_NAME,
 }));
+
+// "Open in VS Code" (#179): the vscode:// link for a folder plus whether VS Code looks installed (setup guide if not).
+// Only meaningful on this PC: the link opens the VS Code of whichever device clicks it.
+route('GET', '/api/vscode', async (req, url) => {
+  const abs = expandHome(url.searchParams.get('path') || '');
+  if (!fs.existsSync(abs)) return [404, { error: tr('폴더가 없어요: {p}', { p: shortHome(abs) }) }];
+  return { url: vscodeUrl(abs), os: VSCODE_OS, ...(await vscodeStatus({ fresh: url.searchParams.get('fresh') === '1' })) };
+});
 
 // ---------- connect without a subscription (API keys, own servers) ----------
 route('POST', '/api/setup/connect', async (req) => {
