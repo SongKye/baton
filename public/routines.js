@@ -325,6 +325,100 @@ export function createRoutinesUI(ctx) {
     }
   }
 
+  // ---------------- Beginner guide (opened from the hub and the editor) ----------------
+  function openRoutineGuide() {
+    const code = (x) => `<code>${esc(x)}</code>`;
+    const b = (x) => `<b>${esc(x)}</b>`;
+    const li = (items) => items.map((x) => `<li>${x}</li>`).join('');
+    const stops = [
+      [t('실행 전 승인이 필요해요'), t('승인 게이트를 켠 단계예요. 무엇을 실행하는지 읽어 보고 맞으면 승인 버튼을 눌러요.')],
+      [t('새 커밋이 올라와 승인이 보류되었어요'), t('검토가 끝난 뒤 코드가 또 바뀌었어요. 보통은 「새 커밋 리뷰하기」를 눌러 다시 검토해요.')],
+      [t('판정 확인 필요'), t('AI가 통과인지 아닌지 분명히 말하지 않았어요. 결과를 읽고 「통과로 처리」나 「수정 필요로 처리」를 직접 골라요.')],
+      [t('반복 한도 도달'), t('정한 횟수만큼 반복해도 통과하지 못했어요. 「1라운드 더 실행」, 다음 단계로 넘어가기, 중단 중에서 골라요.')],
+      [t('댓글 게시 필요'), t('AI가 PR 댓글 링크를 남기지 않았어요. PR을 열어 댓글이 있으면 「이미 게시됨 · 다음 진행」을, 없으면 「이 단계 다시 실행」을 눌러요.')],
+      [t('작업 충돌 확인 필요'), t('같은 폴더에서 다른 AI가 일하는 중이에요. 그 작업이 끝나면 자동으로 이어서 실행해요.')],
+      [t('작업 폴더 외부 변경 감지'), t('루틴 밖에서 파일이 바뀌었어요. 바뀐 파일 목록을 확인하고 괜찮으면 「작업 확인 후 계속」을 눌러요.')],
+      [t('이전 단계 결과가 길어요'), t('다음 단계에 넘길 글이 너무 길어요. 「앞·뒤 핵심만 전달」이나 「AI 요약해서 전달」을 골라요.')],
+      [t('AI가 답변을 기다리고 있어요'), t('「세션에서 답변하기」를 눌러 질문에 답하면 루틴이 알아서 이어가요.')],
+    ];
+    return sheet({
+      title: t('루틴 사용법'),
+      closable: true,
+      className: 'rt-guide-sheet',
+      body: `<div class="rt-guide">
+        <p class="rt-guide-lead">${t('루틴은 AI에게 시키는 일을 순서대로 적어 둔 레시피예요. 한 번 만들어 두면 버튼 하나로 같은 일을 몇 번이든 똑같이 시킬 수 있어요.')}</p>
+        <p class="small muted">${t('예: 「PR 리뷰하고 댓글 달기」, 「테스트를 돌려서 실패하면 고치기를 통과할 때까지 반복」, 「에러 로그 분석하기」')}</p>
+
+        <h4>${t('1. 먼저 기본 스타터로 써 보기')}</h4>
+        <ol>${li([
+          t('루틴 화면 아래쪽 {where}에서 마음에 드는 것의 실행 버튼을 눌러요.', { where: b(t('기본 스타터')) }),
+          t('실행 창에서 작업 폴더를 꼭 확인해요. AI가 이 폴더 안에서 일해요. 다르면 「변경」을 눌러 바꿔요.'),
+          t('PR 번호 같은 입력값을 채우고 아래 실행 버튼을 눌러요.'),
+          t('마음에 들면 {btn}를 눌러 내 것으로 만든 뒤 고쳐 쓰면 돼요.', { btn: b(t('내 루틴으로 복제')) }),
+        ])}</ol>
+        <p class="small muted">${t('채팅 화면의 ⋯ 메뉴 → 「루틴 실행」으로 열면 그 채팅의 폴더와 세션에서 바로 실행돼요.')}</p>
+
+        <h4>${t('2. 내 루틴 만들기')}</h4>
+        <ol>${li([
+          t('루틴 화면에서 {btn}를 누르고 이름을 적어요.', { btn: b(t('새 루틴 만들기')) }),
+          t('{what}: 실행할 때마다 바뀌는 값이에요(PR 번호, 에러 로그 등). 변수 키는 영어로 적어요. 키가 {key}이면 프롬프트에서는 {tok}로 써요.', { what: b(t('입력 변수')), key: code('pr'), tok: code('{{pr}}') }),
+          t('{what}: 단계마다 어떤 AI(CLI), 모델, 권한으로 무엇을 할지 프롬프트에 적어요. 프롬프트 아래 칩을 누르면 변수가 들어가요.', { what: b(t('실행 단계')) }),
+          t('앞 단계의 답을 다음 단계에 넘기려면 프롬프트에 {tok}를 넣어요.', { tok: code('{{prev.output}}') }),
+          t('다 적었으면 {btn}을 눌러요.', { btn: b(t('루틴 저장')) }),
+        ])}</ol>
+
+        <h4>${t('3. 권한 고르는 법')}</h4>
+        <ul>${li([
+          t('{name}: 파일을 바꾸지 않고 읽고 분석만 해요. 검토·분석 단계에 써요. 처음에는 이걸로 시작하세요.', { name: b(t('읽기 전용')) }),
+          t('{name}: 파일을 고치고 명령을 실행할 수 있어요. 고치기·테스트 단계에 써요.', { name: b(t('자동')) }),
+          t('{name}: 확인 없이 무엇이든 해요. 꼭 필요할 때만 쓰세요.', { name: b(t('전체 허용')) }),
+        ])}</ul>
+
+        <h4>${t('4. 세션 방식')}</h4>
+        <ul>${li([
+          t('{name}: 매번 깨끗한 새 대화에서 시작해요. 잘 모르겠으면 이걸 고르세요.', { name: b(t('새 세션')) }),
+          t('{name}: 루틴을 실행한 채팅의 대화를 이어서 해요. 같은 CLI일 때만 이어져요.', { name: b(t('현재 세션 이어가기')) }),
+          t('{name}: 반복할 때 이 단계가 지난번에 쓴 대화를 이어 가요. 검토 단계가 지난 검토를 기억하게 할 때 좋아요.', { name: b(t('루틴 내 세션 유지')) }),
+        ])}</ul>
+
+        <h4>${t('5. 통과할 때까지 반복하기 (조건부 반복 루프)')}</h4>
+        <p>${t('「검사 → 고치기」를 통과할 때까지 되풀이하고 싶을 때 켜요.')}</p>
+        <ol>${li([
+          t('편집 화면 아래 {opt}을 켜요.', { opt: b(t('조건부 반복 루프 사용')) }),
+          t('반복 시작·끝 단계를 고르고, {what}에는 검사하는 단계를 골라요.', { what: b(t('통과 판정 단계')) }),
+          t('{btn} 버튼을 눌러요. AI가 답의 마지막 줄에 {pass}, {retry}, {user} 중 하나를 적도록 프롬프트에 안내가 들어가요.', { btn: b(t('판정 지침 추가')), pass: code('VERDICT: PASS'), retry: code('VERDICT: RETRY'), user: code('VERDICT: NEEDS_USER') }),
+          t('PASS면 반복을 끝내고 다음으로 가요. RETRY면 고치기 단계를 실행하고 다시 검사해요. NEEDS_USER면 멈추고 사람에게 물어봐요.'),
+        ])}</ol>
+        <p class="small muted">${t('판정 단계는 검사만 하게 해 주세요. 판정 단계가 직접 코드를 고쳐 커밋하면, 뒤에 있는 승인이 매번 「새 커밋」으로 보류돼요.')}</p>
+
+        <h4>${t('6. 위험한 단계 앞에서 멈추기 (승인 게이트)')}</h4>
+        <p>${t('머지, 배포, 삭제처럼 되돌리기 어려운 단계는 {opt}을 켜 두세요. 그 단계 앞에서 멈추고, 사람이 승인 버튼을 눌러야 실행돼요.', { opt: b(t('실행 전 승인 게이트 사용 (머지·배포 등)')) })}</p>
+        <ul>${li([
+          t('Git 폴더에서는 승인한 커밋이 실행 직전에 바뀌면 실행하지 않고 다시 물어봐요. 바로 앞 단계가 검토 단계(읽기 전용이거나 반복의 판정 단계)라면, 검토한 커밋과도 비교해요.'),
+          t('{opt}은 이 루틴을 여러 번 써 보고 믿을 수 있을 때만 켜세요. 단계 내용이나 권한을 바꾸면 안전을 위해 자동으로 꺼져요.', { opt: b(t('자동 승인 (사람 확인 없이 바로 실행)')) }),
+        ])}</ul>
+
+        <h4>${t('7. 실행 화면 보는 법')}</h4>
+        <ul>${li([
+          t('단계 타임라인에서 지금 어느 단계인지 보여요. 반복 루프는 라운드별로 묶여 보여요.'),
+          t('{a}로 AI와 나눈 대화를 보고, {b}로 결과를 읽어요.', { a: b(t('세션 열기')), b: b(t('단계 결과 전체 보기')) }),
+          t('{a}는 지금 단계가 끝난 뒤 멈추고, {b}는 바로 멈춰요.', { a: b(t('일시정지')), b: b(t('중단')) }),
+        ])}</ul>
+
+        <h4>${t('8. 노란 안내가 뜨고 멈췄을 때')}</h4>
+        <p class="small muted">${t('루틴은 위험하거나 애매하면 멋대로 진행하지 않고 멈춰서 물어봐요. 고장 난 게 아니에요.')}</p>
+        <dl class="rt-guide-dl">${stops.map(([k, d]) => `<dt>${esc(k)}</dt><dd>${esc(d)}</dd>`).join('')}</dl>
+
+        <h4>${t('꼭 기억할 3가지')}</h4>
+        <ol>${li([
+          t('실행 전에 작업 폴더가 맞는지 확인해요.'),
+          t('되돌리기 어려운 일 앞에는 승인 게이트를 켜요.'),
+          t('처음에는 읽기 전용으로 만들어 결과를 확인한 뒤, 필요한 단계만 권한을 올려요.'),
+        ])}</ol>
+      </div>`,
+    });
+  }
+
   // ---------------- Routines Hub (#/routines) ----------------
   async function viewRoutines() {
     const v = shell({
@@ -376,6 +470,11 @@ export function createRoutinesUI(ctx) {
         <div class="tb"><b>${t('새 루틴 만들기')}</b><span>${t('CLI · 모델 · 권한 · 프롬프트를 묶어 반복 작업을 원클릭으로 실행해요')}</span></div>
         <span class="muted">›</span>
       </a>
+      <button type="button" class="card tool-card rt-guide-card" data-rt-guide>
+        <div class="ti">${glyph('helpCircle')}</div>
+        <div class="tb"><b>${t('루틴 사용법')}</b><span>${t('처음이라면 여기부터: 만드는 법, 실행하는 법, 멈췄을 때 할 일')}</span></div>
+        <span class="muted">›</span>
+      </button>
       ${runs.length ? `<div class="section"><div class="section-h"><h2>${t('최근 실행')}</h2><span class="count">${runs.length}</span></div><div class="card list">${runs.slice(0, 8).map(runRow).join('')}</div></div>` : ''}
       <div class="section">
         <div class="section-h"><h2>${t('내 루틴')}</h2><span class="count">${routines.length}</span></div>
@@ -388,6 +487,7 @@ export function createRoutinesUI(ctx) {
         <div class="rt-grid">${starters.map(routineCard).join('')}</div>
       </div>`;
 
+    $('[data-rt-guide]', v).onclick = () => openRoutineGuide();
     const allById = new Map([...routines, ...starters].map((r) => [r.id, r]));
     $$('[data-run]', v).forEach((b) => (b.onclick = () => {
       const r = allById.get(b.dataset.run);
@@ -424,8 +524,9 @@ export function createRoutinesUI(ctx) {
       title: isEdit ? t('루틴 편집') : t('새 루틴 만들기'),
       fab: false,
       refresh: false,
-      right: `<a class="icon-btn" href="#/routines" aria-label="${t('목록')}">${ICON.back}</a>`,
+      right: `<button type="button" class="icon-btn" data-rt-guide aria-label="${t('루틴 사용법')}" title="${t('루틴 사용법')}">${glyph('helpCircle')}</button><a class="icon-btn" href="#/routines" aria-label="${t('목록')}">${ICON.back}</a>`,
     });
+    document.querySelector('[data-rt-guide]')?.addEventListener('click', () => openRoutineGuide());
 
     const firstTool = INSTALLED()[0] || 'claude';
     const stepSig = (s) => JSON.stringify([
@@ -1054,6 +1155,12 @@ export function createRoutinesUI(ctx) {
       const curAttempts = attemptsByKey.get(`${curRound}:${run.currentStep}`) || [];
       const stepStarted = curAttempts.length > 0;
 
+      // What was still open when the user left the loop without a PASS (shown on every approval screen after it)
+      const unresolvedBox = (d) => (d.loopBypassed && d.unresolved ? `<div class="rt-summary-box">
+          <div class="small muted">${esc(t('{round}라운드 마지막 판정 · {verdict}', { round: d.unresolved.round, verdict: d.unresolved.verdict === 'NEEDS_USER' ? t('판단 필요') : t('수정 요청') }))}${d.unresolved.sessionKey ? ` · <a href="${sessHref(d.unresolved.sessionKey)}">${t('세션 열기')}</a>` : ''}</div>
+          ${d.unresolved.summary ? `<pre class="rt-code-mini">${esc(d.unresolved.summary)}</pre>` : ''}
+        </div>` : '');
+
       // Context-sensitive recovery / approval / loop action banner
       let bannerHtml = '';
       const det = run.pauseDetail || {};
@@ -1071,10 +1178,7 @@ export function createRoutinesUI(ctx) {
             <b>${glyph('lock', 'inl')}${t('실행 전 승인이 필요해요')}</b>
             <p class="small">${t('「{step}」 단계({tool} · {perm})를 실행할까요?', { step: det.stepName || t('{n}단계', { n: run.currentStep + 1 }), tool: toolOf(det.tool).name, perm: permChipLabel(det.tool, det.perm) })}</p>
             ${det.loopBypassed ? `<p class="small">${t('통과 판정 없이 반복을 종료했어요. 미해결 항목을 확인한 뒤 승인해 주세요.')}</p>` : ''}
-            ${det.loopBypassed && det.unresolved ? `<div class="rt-summary-box">
-                <div class="small muted">${esc(t('{round}라운드 마지막 판정 · {verdict}', { round: det.unresolved.round, verdict: det.unresolved.verdict === 'NEEDS_USER' ? t('판단 필요') : t('수정 요청') }))}${det.unresolved.sessionKey ? ` · <a href="${sessHref(det.unresolved.sessionKey)}">${t('세션 열기')}</a>` : ''}</div>
-                ${det.unresolved.summary ? `<pre class="rt-code-mini">${esc(det.unresolved.summary)}</pre>` : ''}
-              </div>` : ''}
+            ${unresolvedBox(det)}
             ${commitRow}
             ${det.guardCommit !== false && c?.sha ? `<p class="small muted">${t('승인을 누르는 시점에 최신 커밋이 {sha}와 같을 때만 실행해요.', { sha: c.short || c.sha.slice(0, 7) })}</p>` : ''}
             <div class="rt-banner-acts">
@@ -1092,6 +1196,7 @@ export function createRoutinesUI(ctx) {
               ${det.prNumber ? `<div><b>PR #${esc(det.prNumber)}</b>${det.prTitle ? ` ${esc(det.prTitle)}` : ''}${det.prUrl ? ` <a href="${esc(det.prUrl)}" target="_blank" rel="noopener">${t('PR 열기')} ↗</a>` : ''}</div>` : ''}
               <div class="small"><span>${t('검토한 커밋')}</span> <code>${esc(expShort)}</code> <span class="rt-arrow">→</span> <span>${t('최신 커밋')}</span> <code>${esc(curShort)}</code>${det.currentSubject ? ` <span class="muted">${esc(det.currentSubject)}</span>` : ''}</div>
             </div>
+            ${det.loopBypassed ? `<p class="small">${t('통과 판정 없이 반복을 종료했어요. 미해결 항목을 확인한 뒤 승인해 주세요.')}</p>${unresolvedBox(det)}` : ''}
             ${det.hasReview && det.currentSha ? `<p class="small muted">${t('새 커밋은 아직 리뷰를 거치지 않았어요. 「새 커밋 리뷰하기」로 다시 검토하는 것을 권장해요.')}</p>` : ''}
             <div class="rt-banner-acts">
               ${det.hasReview ? `<button type="button" class="btn sm primary" data-act="review_new_commit">${glyph('refresh', 'inl')}${t('새 커밋 리뷰하기')}</button>` : ''}
@@ -1417,10 +1522,12 @@ export function createRoutinesUI(ctx) {
       on('out_full', () => callAct(runUrl('/continue'), { mode: 'continue', outputMode: 'full' }));
       on('skip_as_done', () => callAct(runUrl('/continue'), { mode: 'skip_as_done', forceContinue: true }));
       on('retry', () => callAct(runUrl('/continue'), { mode: 'retry', forceContinue: true }));
-      on('approve', () => callAct(runUrl('/continue'), { mode: 'approve', expectedSha: det.commit?.sha || det.reviewedCommit?.sha || '' }, (res) => {
+      // Approvals carry the step and round this screen showed, so a screen left open can't approve a later gate.
+      const shown = { stepIndex: det.stepIndex ?? run.currentStep, round: det.round ?? curRound };
+      on('approve', () => callAct(runUrl('/continue'), { mode: 'approve', expectedSha: det.commit?.sha || det.reviewedCommit?.sha || '', ...shown }, (res) => {
         if (res?.run?.pauseReason === 'approval_stale') toast(t('새 커밋이 감지되어 승인이 보류되었어요'), true);
       }));
-      on('approve_current', () => callAct(runUrl('/continue'), { mode: 'approve', expectedSha: det.currentSha || '' }, (res) => {
+      on('approve_current', () => callAct(runUrl('/continue'), { mode: 'approve', expectedSha: det.currentSha || '', ...shown }, (res) => {
         if (res?.run?.pauseReason === 'approval_stale') toast(t('새 커밋이 또 올라와 승인이 보류되었어요'), true);
       }));
       on('review_new_commit', () => callAct(runUrl('/continue'), { mode: 'review_new_commit' }));
@@ -1442,5 +1549,5 @@ export function createRoutinesUI(ctx) {
     await paint({ force: true });
   }
 
-  return { viewRoutines, viewRoutineEdit, viewRoutineRun, openRoutineRunSheet, pickAndRunRoutine };
+  return { viewRoutines, viewRoutineEdit, viewRoutineRun, openRoutineRunSheet, pickAndRunRoutine, openRoutineGuide };
 }

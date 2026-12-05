@@ -1114,6 +1114,8 @@ route('POST', '/api/routine-runs/:id/continue', async (req, url, { id }) => {
       outputText: typeof b.outputText === 'string' ? b.outputText : null,
       expectedSha: typeof b.expectedSha === 'string' ? b.expectedSha : null,
       verdict: typeof b.verdict === 'string' ? b.verdict : null,
+      stepIndex: Number.isInteger(b.stepIndex) ? b.stepIndex : null,
+      round: Number.isInteger(b.round) ? b.round : null,
     });
     return { run };
   } catch (e) {

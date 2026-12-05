@@ -806,17 +806,36 @@ async function classifyVerdict(text, tool, { useAiFallback = true } = {}) {
   return { verdict: 'UNCLEAR', source: 'ai_fallback', summary: fallbackSummary };
 }
 
-/** PR number from a `pr` input: accepts `189`, `#189` or a pasted PR URL (`https://github.com/o/r/pull/189`). */
-export function prNumberOf(raw) {
+/**
+ * Parse a `pr` input: `189`, `#189` or a pasted PR URL. A URL keeps its repository so the lookup and the
+ * comment-link check stay on that PR even when the work folder belongs to another repository.
+ */
+export function prRefOf(raw) {
   const s = String(raw ?? '').trim();
-  const m = /^#?0*(\d+)$/.exec(s) || /^https?:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/0*(\d+)(?:[/?#]\S*)?$/i.exec(s);
-  return m ? (m[1] || '0') : '';
+  const num = /^#?0*(\d+)$/.exec(s);
+  if (num) return { number: num[1] || '0', url: '' };
+  const m = /^(https?:\/\/[^/\s]+)\/([^/\s]+)\/([^/\s]+)\/pull\/0*(\d+)(?:[/?#]\S*)?$/i.exec(s);
+  if (m) return { number: m[4] || '0', url: `${m[1].toLowerCase()}/${m[2]}/${m[3]}/pull/${m[4] || '0'}` };
+  return null;
 }
 
-function routinePrNumber(snapshot, inputs) {
-  const prInput = (snapshot?.inputs || []).find((x) => x.kind === 'pr');
-  return prInput ? prNumberOf(inputs?.[prInput.key]) : '';
+export function prNumberOf(raw) {
+  return prRefOf(raw)?.number || '';
 }
+
+function routinePrRef(snapshot, inputs) {
+  const prInput = (snapshot?.inputs || []).find((x) => x.kind === 'pr');
+  return prInput ? prRefOf(inputs?.[prInput.key]) : null;
+}
+
+const samePrUrl = (a, b) => {
+  try {
+    const x = new URL(a);
+    const y = new URL(b);
+    return x.host.toLowerCase() === y.host.toLowerCase()
+      && x.pathname.replace(/\/+$/, '').toLowerCase() === y.pathname.replace(/\/+$/, '').toLowerCase();
+  } catch { return false; }
+};
 
 /** Inspect the live target commit (PR headRefOid when a PR input is present, otherwise local git HEAD). */
 export async function inspectTargetCommit(cwd, inputs = {}, snapshot = {}) {
@@ -824,49 +843,53 @@ export async function inspectTargetCommit(cwd, inputs = {}, snapshot = {}) {
 }
 
 /**
- * Same as inspectTargetCommit, plus why it failed so the pause banner can say what to fix:
- * `pr_invalid` (the PR input holds no PR number), `pr_lookup` (gh could not read the PR) or `git_head` (no local commit).
+ * Same as inspectTargetCommit, plus why it failed:
+ *  - `pr_invalid`: the PR input holds no PR number or URL
+ *  - `pr_lookup`: gh could not read that PR (or answered for a different one)
+ *  - `no_git`: no PR input and the folder has no commit at all (not a repository / empty repository):
+ *    there is nothing to pin, so commit guards don't apply
+ *  - `git_head`: git failed for another reason
  */
 async function resolveTargetCommit(cwd, inputs = {}, snapshot = {}) {
-  if (!cwd) return { commit: null, cause: 'git_head', message: '' };
+  if (!cwd) return { commit: null, cause: 'no_git', message: '' };
   const prInput = (snapshot?.inputs || []).find((x) => x.kind === 'pr');
-  const rawPr = prInput ? String(inputs?.[prInput.key] || '').trim() : '';
-  const prNum = prInput ? prNumberOf(rawPr) : '';
   if (prInput) {
-    if (!prNum) return { commit: null, cause: 'pr_invalid', message: clip(rawPr, 120), prNumber: null };
+    const rawPr = String(inputs?.[prInput.key] || '').trim();
+    const ref = prRefOf(rawPr);
+    if (!ref) return { commit: null, cause: 'pr_invalid', message: clip(rawPr, 120), prNumber: null };
     let message = '';
     try {
       const { stdout } = await execFileP(
         'gh',
-        ['pr', 'view', prNum, '--json', 'number,title,url,headRefOid,headRefName,state'],
+        ['pr', 'view', ref.url || ref.number, '--json', 'number,title,url,headRefOid,headRefName,state'],
         { cwd, timeout: 15_000 },
       );
       const j = JSON.parse(stdout);
       const sha = String(j?.headRefOid || '').trim();
-      if (validCommitSha(sha) && j.url && String(j.number) === prNum) {
+      if (validCommitSha(sha) && j.url && String(j.number) === ref.number && (!ref.url || samePrUrl(j.url, ref.url))) {
         return { commit: {
           sha,
           short: sha.slice(0, 7),
           subject: '',
           branch: String(j.headRefName || ''),
-          prNumber: String(j.number || prNum),
+          prNumber: String(j.number),
           prTitle: String(j.title || ''),
-          prUrl: String(j.url || ''),
+          prUrl: String(j.url),
           prState: String(j.state || ''),
           source: 'pr',
         } };
       }
-      message = tr('GitHub 응답에서 PR #{n}의 최신 커밋을 확인하지 못했어요', { n: prNum });
+      message = tr('GitHub 응답에서 PR #{n}의 최신 커밋을 확인하지 못했어요', { n: ref.number });
     } catch (e) {
       message = e.killed || e.signal
         ? tr('GitHub 응답이 15초 안에 오지 않았어요')
         : clip(String(e.stderr || e.message || '').trim().split('\n').filter(Boolean).at(-1) || '', 200);
     }
-    return { commit: null, cause: 'pr_lookup', message, prNumber: prNum };
+    return { commit: null, cause: 'pr_lookup', message, prNumber: ref.number };
   }
   try {
     const [{ stdout: shaOut }, { stdout: subjOut }, { stdout: brOut }] = await Promise.all([
-      execFileP('git', ['rev-parse', 'HEAD'], { cwd, timeout: 2500 }),
+      execFileP('git', ['rev-parse', '--verify', 'HEAD'], { cwd, timeout: 2500 }),
       execFileP('git', ['log', '-1', '--pretty=%s'], { cwd, timeout: 2500 }).catch(() => ({ stdout: '' })),
       execFileP('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, timeout: 2500 }).catch(() => ({ stdout: '' })),
     ]);
@@ -883,8 +906,13 @@ async function resolveTargetCommit(cwd, inputs = {}, snapshot = {}) {
       prState: '',
       source: 'git',
     } };
-  } catch {
-    return { commit: null, cause: 'git_head', message: '' };
+  } catch (e) {
+    // Not a repository, or a repository without any commit yet: there is no commit to pin.
+    const err = String(e.stderr || e.message || '');
+    if (e.code === 'ENOENT' || /not a git repository|unknown revision|needed a single revision|ambiguous argument/i.test(err)) {
+      return { commit: null, cause: 'no_git', message: '' };
+    }
+    return { commit: null, cause: 'git_head', message: clip(err.trim().split('\n').filter(Boolean).at(-1) || '', 200) };
   }
 }
 
@@ -896,14 +924,23 @@ function sameCommitTarget(a, b) {
   return Boolean(a?.sha && b?.sha && a.sha === b.sha && a.source === b.source && a.prUrl === b.prUrl);
 }
 
+/**
+ * Does this step record "the reviewed commit" that a later guarded approval compares against?
+ *  - In a loop: the check step (the user picked it as the judge).
+ *  - Without a loop: the step right before an approval, but only when it is read-only. A step that may write
+ *    (e.g. "fix and push" → "merge") changes the commit itself, so pinning its start would block every approval.
+ *    Such routines still get the approval-time guard: the approved commit must still be the head when the step starts.
+ */
 function reviewPinsCommit(snapshot, stepIndex) {
   const steps = snapshot.steps || [];
   const loop = snapshot.loop?.enabled ? snapshot.loop : null;
-  const isReview = loop ? stepIndex === loop.checkStep : !steps[stepIndex]?.approval?.required && steps[stepIndex + 1]?.approval?.required;
-  return isReview && steps.slice(stepIndex + 1).some((step) => step.approval?.required && step.approval.guardCommit !== false);
+  const step = steps[stepIndex];
+  const isReview = loop
+    ? stepIndex === loop.checkStep
+    : Boolean(step && !step.approval?.required && steps[stepIndex + 1]?.approval?.required && permTier(step.tool, step.perm) === 'plan');
+  return isReview && steps.slice(stepIndex + 1).some((s) => s.approval?.required && s.approval.guardCommit !== false);
 }
 
-/** A PR comment/review link counts only for this run's PR: same URL when the head was looked up, else same number. */
 /** The commit-pinning review step to re-run for a new commit: the loop's check step, else the last pinning step before `idx`. */
 function reviewStepBefore(snapshot, idx) {
   const loop = snapshot.loop?.enabled ? snapshot.loop : null;
@@ -912,14 +949,12 @@ function reviewStepBefore(snapshot, idx) {
   return 0;
 }
 
-function matchesPrArtifact(artifact, target, prNumber = '') {
+/** A PR comment/review link counts only for this run's PR: same URL when known, else the same PR number. */
+function matchesPrArtifact(artifact, target, ref = null) {
   if (artifact.kind !== 'pr_comment' && artifact.kind !== 'pr_review') return false;
-  const url = new URL(artifact.url);
-  if (target?.prUrl) {
-    const pr = new URL(target.prUrl);
-    return url.origin === pr.origin && url.pathname === pr.pathname;
-  }
-  if (prNumber) return new RegExp(`/pull/0*${prNumber}$`).test(url.pathname);
+  const prUrl = target?.prUrl || ref?.url || '';
+  if (prUrl) return samePrUrl(artifact.url.split('#')[0], prUrl);
+  if (ref?.number) return new RegExp(`/pull/0*${ref.number}$`).test(new URL(artifact.url).pathname);
   return true;
 }
 
@@ -1181,7 +1216,7 @@ function setStepRow(id, patch) {
   db.prepare(`UPDATE routine_run_steps SET ${cols.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...cols.map((k) => patch[k]), id);
 }
 
-function latestStepOutputs(routineRunId, totalSteps, prompt, round, stepIndex) {
+function latestStepOutputs(routineRunId, totalSteps, prompt, round, stepIndex, loop = null) {
   const out = Array(totalSteps).fill('');
   const indices = new Set();
   let usesPrevious = false;
@@ -1200,15 +1235,21 @@ function latestStepOutputs(routineRunId, totalSteps, prompt, round, stepIndex) {
     )`);
     for (const index of indices) out[index] = lookup.get(routineRunId, index, round, round, stepIndex)?.output_text || '';
   }
-  return { stepOutputs: out, prevRaw: usesPrevious ? lastCompletedOutput(routineRunId, round, stepIndex) : '' };
+  return { stepOutputs: out, prevRaw: usesPrevious ? lastCompletedOutput(routineRunId, round, stepIndex, loop) : '' };
 }
 
-/** Most recent completed step's output before (round, stepIndex) — works across sequential, loop-back, and early-PASS exits. */
-function lastCompletedOutput(routineRunId, round, stepIndex) {
+/**
+ * `{{prev.output}}`: the most recent completed output of an earlier step (lower index), so a step that is re-entered
+ * mid-round (review of a new commit) still gets what came before it, and an early PASS hands the review to the
+ * post-loop step. Only the first loop step of round 2+ looks at the previous round's last step (the loop wrap).
+ */
+function lastCompletedOutput(routineRunId, round, stepIndex, loop = null) {
+  const wraps = Boolean(loop && stepIndex === loop.fromStep && round > 1);
   const row = db.prepare(
     `SELECT output_text FROM routine_run_steps WHERE routine_run_id = ? AND status = 'completed'
-      AND (round < ? OR (round = ? AND step_index < ?)) ORDER BY round DESC, step_index DESC, attempt DESC LIMIT 1`,
-  ).get(routineRunId, round, round, stepIndex);
+      AND (round < ? OR (round = ? AND step_index < ?)) ${wraps ? '' : 'AND step_index < ?'}
+      ORDER BY round DESC, step_index DESC, attempt DESC LIMIT 1`,
+  ).get(routineRunId, round, round, stepIndex, ...(wraps ? [] : [stepIndex]));
   return row?.output_text || '';
 }
 
@@ -1305,10 +1346,8 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
   if (!fs.existsSync(cwd)) throw new Error(tr('작업 폴더가 없어요: {p}', { p: shortHome(cwd) }));
   const inputs = parseJson(runRow.inputs_json, {});
 
-  const guardCommit = step.approval?.required && step.approval.guardCommit !== false;
-  const pinsReview = reviewPinsCommit(snapshot, stepIndex);
-  const checkReviewTarget = pinsReview
-    || (step.expectArtifact === 'pr_comment' && snapshot.inputs?.some((input) => input.kind === 'pr'));
+  let guardCommit = step.approval?.required && step.approval.guardCommit !== false;
+  let pinsReview = reviewPinsCommit(snapshot, stepIndex);
   const pauseForCommit = (reason, current = null, expected = null, lookup = null) => {
     if (isCanceled(routineRunId)) return result();
     setRunRow(routineRunId, {
@@ -1333,6 +1372,7 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
         currentCommit: current,
         hasLoop: Boolean(loop),
         hasReview: Boolean(runRow.reviewed_commit_json),
+        ...(runRow.loop_bypassed ? { loopBypassed: true, unresolved: lastLoopVerdict(routineRunId, loop) } : {}),
         ...(lookup ? { cause: lookup.cause, message: lookup.message || '', prInput: lookup.cause === 'pr_invalid' ? lookup.message : '' } : {}),
         ...(lookup?.prNumber ? { prNumber: lookup.prNumber } : {}),
       }),
@@ -1354,19 +1394,25 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
 
   const pending = parseJson(runRow.pending_approval_json, null);
   let effectiveApproval = approvedCommit || (pending?.stepIndex === stepIndex && pending.round === curRound ? pending : null);
+  // Only commit-pinning reviews and guarded approvals look up the head; other steps (a plain "post a PR comment")
+  // start right away and their links are matched against the PR input.
   let liveCommit = null;
-  if (checkReviewTarget || guardCommit) {
+  if (pinsReview || guardCommit) {
     const lookup = await resolveTargetCommit(cwd, inputs, snapshot);
     liveCommit = lookup.commit;
     if (isCanceled(routineRunId)) return result();
-    // Only commit-pinned reviews and guarded approvals need the head. A plain "post a PR comment" step still runs
-    // and its link is then matched by PR number instead of the looked-up PR URL.
-    if (!liveCommit && (pinsReview || guardCommit)) return pauseForCommit('commit_unavailable', null, null, lookup);
+    if (lookup.cause === 'no_git') {
+      // A folder without any commit (logs, docs, a new project): nothing to pin, the approval itself still applies.
+      guardCommit = false;
+      pinsReview = false;
+    } else if (!liveCommit) {
+      return pauseForCommit('commit_unavailable', null, null, lookup);
+    }
     if (guardCommit && effectiveApproval && !sameCommitTarget(effectiveApproval.target, liveCommit)) {
       return pauseForCommit('approval_stale', liveCommit, effectiveApproval.target);
     }
   }
-  const reviewTarget = checkReviewTarget ? liveCommit : null;
+  const reviewTarget = pinsReview ? liveCommit : null;
 
   if (step.approval?.required && !effectiveApproval) {
     const reviewedCommit = parseJson(runRow.reviewed_commit_json, null);
@@ -1499,7 +1545,7 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
   }
 
   // --- Resolve previous outputs & guard large handoffs (Codex review #4) ---
-  const { stepOutputs, prevRaw } = latestStepOutputs(routineRunId, steps.length, step.prompt, curRound, stepIndex);
+  const { stepOutputs, prevRaw } = latestStepOutputs(routineRunId, steps.length, step.prompt, curRound, stepIndex, loop);
   const refs = referencedOutputs(step.prompt, { prevOutput: prevRaw, stepOutputs });
   const totalRefLen = refs.reduce((sum, r) => sum + r.text.length, 0);
   const budget = handoffBudget(step.tool);
@@ -1727,11 +1773,11 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
   // 1. Expected artifact check (e.g. PR comment link missing when gh auth/permission failed)
   if (!skipArtifactCheck && doneDef?.expectArtifact) {
     const hasExpected = doneDef.expectArtifact === 'pr_comment'
-      ? (artifacts || []).some((artifact) => matchesPrArtifact(artifact, reviewTarget, routinePrNumber(snapshot, inputs)))
+      ? (artifacts || []).some((artifact) => matchesPrArtifact(artifact, reviewTarget, routinePrRef(snapshot, inputs)))
       : (artifacts || []).length > 0;
     if (!hasExpected) {
       const quickVerdict = loop && stepIndex === loop.checkStep ? parseVerdict(storedOutput) : null;
-      const prNum = routinePrNumber(snapshot, inputs);
+      const prRef = routinePrRef(snapshot, inputs);
       setRunRow(routineRunId, {
         status: 'paused',
         current_step: stepIndex,
@@ -1746,8 +1792,8 @@ async function advanceAfterStep(routineRunId, stepIndex, round, stepRowId, store
           stepName: doneDef.name,
           expected: doneDef.expectArtifact,
           sessionKey: stepSessionKey,
-          prNumber: prNum || null,
-          prUrl: reviewTarget?.prUrl || '',
+          prNumber: prRef?.number || null,
+          prUrl: reviewTarget?.prUrl || prRef?.url || '',
           detectedVerdict: quickVerdict?.verdict || null,
         }),
       });
@@ -2041,6 +2087,8 @@ async function continueUnlocked(routineRunId, {
   outputText = null,
   expectedSha = null,
   verdict = null,
+  stepIndex = null,
+  round = null,
 } = {}) {
   const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(routineRunId);
   if (!runRow) throw new Error(tr('루틴 실행 기록을 찾을 수 없어요'));
@@ -2062,7 +2110,13 @@ async function continueUnlocked(routineRunId, {
     if (!step?.approval?.required || !['awaiting_approval', 'approval_stale'].includes(runRow.pause_reason)) {
       throw new Error(tr('승인 대기 중인 단계가 아니에요'));
     }
-    const guardCommit = step.approval.guardCommit !== false;
+    // The request must come from the approval screen of this very step and round: an old screen left open must
+    // not approve the next gate that happens to target the same commit.
+    if ((stepIndex !== null && stepIndex !== idx) || (round !== null && round !== curRound)) {
+      throw new Error(tr('승인 화면이 오래되었어요. 화면을 새로 고친 뒤 다시 확인해 주세요'));
+    }
+    // A folder without commits has nothing to pin (`guardCommit: false` in the pause detail).
+    const guardCommit = step.approval.guardCommit !== false && (runRow.pause_reason === 'approval_stale' || det.guardCommit !== false);
     const target = runRow.pause_reason === 'approval_stale' ? det.currentCommit : det.commit;
     if (guardCommit && (!target?.sha || (expectedSha && expectedSha !== target.sha))) {
       throw new Error(tr('승인 대상이 바뀌었어요. 화면에서 커밋을 다시 확인해 주세요'));

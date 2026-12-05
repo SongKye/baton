@@ -1804,6 +1804,16 @@ svg.i.inl { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right:
 .rt-round-h b { display: inline-flex; align-items: center; gap: 5px; }
 .rt-step-card.skipped { opacity: .68; }
 .rt-step-card.unexecuted { border-color: color-mix(in srgb, var(--warn) 38%, var(--border)); opacity: .88; }
+.rt-guide-card { width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; margin-top: 10px; }
+.rt-guide { display: flex; flex-direction: column; gap: 8px; padding-bottom: 16px; font-size: 14px; line-height: 1.6; }
+.rt-guide-lead { margin: 4px 0 0; font-size: 15px; }
+.rt-guide p { margin: 0; }
+.rt-guide h4 { margin: 14px 0 0; font-size: 15px; }
+.rt-guide ol, .rt-guide ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.rt-guide code { font-size: 12.5px; padding: 1px 5px; border-radius: 5px; background: var(--surface-2); overflow-wrap: anywhere; }
+.rt-guide-dl { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.rt-guide-dl dt { font-weight: 700; }
+.rt-guide-dl dd { margin: 0 0 4px; color: var(--text-2); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }

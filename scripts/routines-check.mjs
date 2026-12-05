@@ -712,6 +712,13 @@ if (tool === 'claude' && args.includes('--input-format')) {
   assert.equal(exitedLoop.pauseDetail.loopBypassed, true);
   assert.equal(exitedLoop.pauseDetail.unresolved.verdict, 'RETRY');
   assert(exitedLoop.pauseDetail.unresolved.summary.includes('still broken'));
+  // A new commit on that approval screen keeps the open items visible.
+  await fs.writeFile(path.join(repoDir, 'app.txt'), 'commit while approving\n');
+  execFileSync('git', ['add', 'app.txt'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'while approving'], { cwd: repoDir, stdio: 'ignore' });
+  const bypassStale = await routines.continueRoutineRun(unresolvedRun.id, { mode: 'approve', expectedSha: exitedLoop.pauseDetail.commit.sha });
+  assert.equal(bypassStale.pauseReason, 'approval_stale');
+  assert(bypassStale.pauseDetail.unresolved.summary.includes('still broken'));
   assert(!exitedLoop.steps.some((s) => s.stepIndex === 1));
   routines.stopRoutineRun(unresolvedRun.id);
 
@@ -719,7 +726,7 @@ if (tool === 'claude' && args.includes('--input-format')) {
   const linkRun = await startPr(wrongLink);
   const badLink = await waitPaused(linkRun);
   assert.equal(badLink.pauseReason, 'missing_artifact');
-  assert.equal(badLink.pauseDetail.prUrl, 'https://github.com/test/target/pull/198');
+  assert.equal(badLink.pauseDetail.prNumber, '198');
   routines.stopRoutineRun(linkRun.id);
 
   const autoGuard = routines.createRoutine({ name: 'Auto approval follows effective action', steps: [gateStep(true)] });
@@ -744,6 +751,18 @@ if (tool === 'claude' && args.includes('--input-format')) {
   const plainComment = routines.createRoutine({ name: 'Plain PR comment', inputs: prInputs, steps: [reviewStep('__LOOP_PR_REVIEW__ ROUND=2', 'pr_comment')] });
   const plainRun = await routines.startRoutineRun(plainComment.id, { cwd: repoDir, inputs: { pr: 'https://github.com/SongKye/baton/pull/189' } });
   assert.equal((await settle(plainRun.id)).status, 'completed');
+  // Same number in another repository does not count when the input is a URL.
+  const foreignRun = await routines.startRoutineRun(plainComment.id, { cwd: repoDir, inputs: { pr: 'https://github.com/other/foreign/pull/189' } });
+  const foreignPaused = await waitPaused(foreignRun);
+  assert.equal(foreignPaused.pauseReason, 'missing_artifact');
+  assert.equal(foreignPaused.pauseDetail.prUrl, 'https://github.com/other/foreign/pull/189');
+  routines.stopRoutineRun(foreignRun.id);
+  // A plain comment step never waits for a GitHub lookup.
+  await setPr({ sha: oldHead });
+  await fs.writeFile(prLookups, '');
+  assert.equal((await settle((await routines.startRoutineRun(plainComment.id, { cwd: repoDir, inputs: { pr: '189' } })).id)).status, 'completed');
+  assert.equal(await fs.readFile(prLookups, 'utf8'), '');
+  await setPr({ unavailable: true });
   const otherPrRun = await routines.startRoutineRun(plainComment.id, { cwd: repoDir, inputs: { pr: '198' } });
   assert.equal((await waitPaused(otherPrRun)).pauseReason, 'missing_artifact', 'a comment on another PR does not count');
   routines.stopRoutineRun(otherPrRun.id);
@@ -755,6 +774,67 @@ if (tool === 'claude' && args.includes('--input-format')) {
   routines.stopRoutineRun(emptyPr.id);
   routines.deleteRoutine(optionalPr.id);
   await setPr({ sha: oldHead });
+
+  // A PR URL is looked up as that URL: a work folder answering for another repository's PR does not pass.
+  const foreignGate = await routines.startRoutineRun(prGate.id, { cwd: repoDir, inputs: { pr: 'https://github.com/other/foreign/pull/198' } });
+  assert.equal(foreignGate.pauseReason, 'commit_unavailable');
+  assert.equal(foreignGate.pauseDetail.cause, 'pr_lookup');
+  routines.stopRoutineRun(foreignGate.id);
+  const urlGate = await routines.startRoutineRun(prGate.id, { cwd: repoDir, inputs: { pr: 'https://github.com/test/target/pull/198' } });
+  assert.equal(urlGate.pauseReason, 'awaiting_approval');
+  assert.equal(urlGate.pauseDetail.commit.prUrl, 'https://github.com/test/target/pull/198');
+  routines.stopRoutineRun(urlGate.id);
+
+  // An approval request only approves the step and round its screen showed.
+  const twoGates = routines.createRoutine({
+    name: 'Two gates on one commit',
+    steps: [
+      { name: 'Draft', tool: 'claude', perm: 'plan', prompt: '__ECHO_PROMPT__ draft', approval: { required: true, guardCommit: true } },
+      { name: 'Publish', tool: 'claude', perm: 'plan', prompt: '__ECHO_PROMPT__ publish', approval: { required: true, guardCommit: true } },
+    ],
+  });
+  const gatesRun = await routines.startRoutineRun(twoGates.id, { cwd: repoDir });
+  assert.equal(gatesRun.pauseReason, 'awaiting_approval');
+  const firstScreen = { mode: 'approve', expectedSha: gatesRun.pauseDetail.commit.sha, stepIndex: 0, round: 1 };
+  await routines.continueRoutineRun(gatesRun.id, firstScreen);
+  const secondGate = await waitForRun(gatesRun.id, (r) => r.status === 'paused' && r.currentStep === 1);
+  assert.equal(secondGate.pauseReason, 'awaiting_approval');
+  await assert.rejects(routines.continueRoutineRun(gatesRun.id, firstScreen));
+  assert.equal(routines.getRoutineRun(gatesRun.id).currentStep, 1);
+  await routines.continueRoutineRun(gatesRun.id, { ...firstScreen, stepIndex: 1 });
+  assert.equal((await settle(gatesRun.id)).status, 'completed');
+  routines.deleteRoutine(twoGates.id);
+
+  // "Fix and push" → approval: the writing step changes the commit itself, so it is not a review pin.
+  const fixThenGate = routines.createRoutine({
+    name: 'Fix then approve',
+    steps: [{ name: 'Fix', tool: 'claude', perm: 'auto', prompt: '__WAIT_LONG__' }, gateStep()],
+  });
+  const fixRun = await routines.startRoutineRun(fixThenGate.id, { cwd: repoDir });
+  await sleep(300);
+  await fs.writeFile(path.join(repoDir, 'app.txt'), 'commit made by the fix step\n');
+  execFileSync('git', ['add', 'app.txt'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'fix'], { cwd: repoDir, stdio: 'ignore' });
+  const fixGate = await waitPaused(fixRun);
+  assert.equal(fixGate.pauseReason, 'awaiting_approval');
+  assert.equal(fixGate.pauseDetail.commit.sha, execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir }).toString().trim());
+  routines.stopRoutineRun(fixRun.id);
+  routines.deleteRoutine(fixThenGate.id);
+
+  // A folder without git (logs, documents) can still use approval gates: there is just no commit to pin.
+  const plainDir = path.join(os.homedir(), 'plain-folder');
+  await fs.mkdir(plainDir, { recursive: true });
+  const noGit = routines.createRoutine({
+    name: 'Gate in a non-git folder',
+    steps: [{ name: 'Read', tool: 'claude', perm: 'plan', prompt: '__ECHO_PROMPT__ read' }, gateStep()],
+  });
+  const noGitRun = await routines.startRoutineRun(noGit.id, { cwd: plainDir });
+  const noGitGate = await waitPaused(noGitRun);
+  assert.equal(noGitGate.pauseReason, 'awaiting_approval');
+  assert.equal(noGitGate.pauseDetail.commit, null);
+  await routines.continueRoutineRun(noGitRun.id, { mode: 'approve', stepIndex: 1, round: 1 });
+  assert.equal((await settle(noGitRun.id)).status, 'completed');
+  routines.deleteRoutine(noGit.id);
 
   // `reuse` continues this step's own session in later rounds, never a later step's (fix) session.
   const sameCli = routines.createRoutine({
@@ -779,8 +859,8 @@ if (tool === 'claude' && args.includes('--input-format')) {
   const setupFirst = routines.createRoutine({
     name: 'Setup, review, gated action',
     steps: [
-      { name: 'Setup', tool: 'claude', perm: 'plan', prompt: '__ECHO_PROMPT__ setup' },
-      { name: 'Review', tool: 'codex', perm: 'plan', prompt: '__ECHO_PROMPT__ review' },
+      { name: 'Setup', tool: 'claude', perm: 'plan', prompt: '__ECHO_PROMPT__ SETUP_MARK' },
+      { name: 'Review', tool: 'codex', perm: 'plan', prompt: '__ECHO_PROMPT__ REVIEW_MARK PREV={{prev.output}}' },
       gateStep(),
     ],
   });
@@ -796,6 +876,9 @@ if (tool === 'claude' && args.includes('--input-format')) {
   const reReviewed = await waitForRun(setupRun.id, (r) => r.status === 'paused' && r.currentRound === 2);
   assert.equal(reReviewed.pauseReason, 'awaiting_approval');
   assert.deepEqual(reReviewed.steps.map((st) => `${st.round}:${st.stepIndex}`), ['1:0', '1:1', '2:1']);
+  const reReviewPrompt = reReviewed.steps[2].renderedPrompt;
+  assert(reReviewPrompt.includes('SETUP_MARK'), 're-review still receives the setup output');
+  assert.equal(reReviewPrompt.split('REVIEW_MARK').length - 1, 1, 're-review must not receive its own previous review as prev.output');
   routines.stopRoutineRun(setupRun.id);
   routines.deleteRoutine(setupFirst.id);
 
