@@ -3490,36 +3490,32 @@ function releaseLegacyPermIfNarrower(tool, targetPerm) {
   }
   return false;
 }
-function rawComposerPrefs(tool) {
-  const saved = store.get(`prefs:${tool}`, null);
+// prefs:<tool> = the latest pick, used by new chats. session-prefs:<tool>:<id> = what that session last used,
+// so a change in one chat never changes the buttons (or the next send) of another chat that already ran.
+const sessionPrefsKey = (tool, id) => `session-prefs:${tool}:${id}`;
+function rawComposerPrefs(tool, sessionId) {
+  const saved = (sessionId && store.get(sessionPrefsKey(tool, sessionId), null)) || store.get(`prefs:${tool}`, null);
   return saved && typeof saved === 'object' ? { ...saved } : {};
 }
-const sessionPrefsKey = (tool, id) => `session-prefs:${tool}:${id}`;
-function composerPrefs(tool, overrides = {}) {
-  const raw = { ...rawComposerPrefs(tool), ...overrides };
+function composerPrefs(tool, sessionId) {
+  return prefsFromRaw(tool, rawComposerPrefs(tool, sessionId));
+}
+function prefsFromRaw(tool, raw) {
   const def = defaultPermOf(tool);
   const opts = permCatalog(tool);
   const validSaved = raw.perm && opts.some((o) => o.id === raw.perm);
-  const prefs = { model: raw.model || '', effort: raw.effort || '', perm: validSaved ? raw.perm : def, permPinned: Boolean(validSaved) };
-  if (prefs.effort) {
-    const { model } = effectiveOpts(tool, prefs);
-    if (model?.efforts?.length && !model.efforts.includes(prefs.effort)) prefs.effort = '';
-    if (tool === 'agy' && prefs.model && model?.variants?.[prefs.effort]) prefs.model = model.variants[prefs.effort];
-  }
-  return prefs;
+  return { model: raw.model || '', effort: raw.effort || '', perm: validSaved ? raw.perm : def, permPinned: Boolean(validSaved) };
 }
-function sessionComposerPrefs(tool, id) {
-  return composerPrefs(tool, id ? store.get(sessionPrefsKey(tool, id), {}) : {});
-}
-function pickPermSheet(tool, currentPerm, isPinned, defId = defaultPermOf(tool)) {
+function pickPermSheet(tool, currentPerm, isPinned) {
   const opts = permCatalog(tool);
+  const defId = defaultPermOf(tool);
   const defOpt = permOptionOf(tool, defId);
   const dev = isDevPermUi();
   if (!dev) {
     const list = opts.filter((o) => o.simple || o.id === currentPerm);
     const items = [];
     if (isPinned) {
-      items.push({ value: '', label: t('기본값 따르기 · {label}', { label: defOpt?.simpleLabel || defOpt?.label || t('자동') }), desc: t('이 CLI의 기본 권한을 따라가요') });
+      items.push({ value: '', label: t('기본값 따르기 · {label}', { label: defOpt?.simpleLabel || defOpt?.label || t('자동') }), desc: t('설정의 기본 권한을 자동으로 따라가요') });
     }
     for (const o of list) {
       items.push({ value: o.id, label: o.simple ? o.simpleLabel : o.label, desc: o.desc, danger: Boolean(o.danger) });
@@ -3533,7 +3529,7 @@ function pickPermSheet(tool, currentPerm, isPinned, defId = defaultPermOf(tool))
   const parts = [];
   if (isPinned) {
     rows.push('');
-    parts.push(`<button class="opt-row" data-i="${idx++}"><div class="l"><b>${esc(t('기본값 따르기 · {label}', { label: defOpt?.label || t('자동') }))}</b><span>${esc(t('이 CLI의 기본 권한을 따라가요'))}</span></div></button>`);
+    parts.push(`<button class="opt-row" data-i="${idx++}"><div class="l"><b>${esc(t('기본값 따르기 · {label}', { label: defOpt?.label || t('자동') }))}</b><span>${esc(t('설정의 기본 권한을 자동으로 따라가요'))}</span></div></button>`);
   }
   for (const tier of tiers) {
     const group = opts.filter((o) => o.tier === tier);
@@ -3608,58 +3604,58 @@ function effectiveOpts(tool, p) {
   const defEffort = variantEffort || model?.defaultEffort || cat.defaults?.effort || null;
   return { cat, model, defEffort, effort: p.effort || defEffort };
 }
-function wireComposerOpts(root, tool, readOverrides, updateField) {
+/** state = { raw, sessionId }: what this composer shows and sends. A pick also becomes the default for new chats. */
+function drawOpts(root, tool, state) {
   const optsEl = $('[data-ref="opts"]', root);
-  const defaultTag = ` <i class="def">${t('기본')}</i>`;
-  const followDefault = (label) => t('기본값 따르기 · {label}', { label });
-  let overrides, prefs, html;
-
-  const refresh = () => {
-    overrides = readOverrides();
-    prefs = composerPrefs(tool, overrides);
-    const { model, effort } = effectiveOpts(tool, prefs);
-    const mShort = model?.short || model?.label || t('기본');
-    const mTag = !overrides.model ? defaultTag : ['fable', 'opus', 'sonnet', 'haiku'].includes(prefs.model) ? ` <i class="def">${t('최신')}</i>` : '';
-    const next = `
-      <button class="opt" data-o="model">${esc(mShort)}${mTag}</button>
-      <button class="opt" data-o="effort">${t('노력')} ${esc(effort || '?')}${overrides.effort && prefs.effort ? '' : defaultTag}</button>
-      <button class="opt ${permTierClass(tool, prefs.perm)}" data-o="perm">${esc(permChipLabel(tool, prefs.perm))}${overrides.perm === prefs.perm ? '' : defaultTag}</button>`;
-    if (next !== html) optsEl.innerHTML = html = next;
-  };
-  optsEl.onclick = async (event) => {
-    const k = event.target.closest('[data-o]')?.dataset.o;
-    if (!k) return;
-    const p = prefs;
-    const defaults = composerPrefs(tool);
-    const { cat, model, defEffort } = effectiveOpts(tool, p);
+  if (!optsEl) return;
+  const p = prefsFromRaw(tool, state.raw);
+  const { cat, model, defEffort, effort } = effectiveOpts(tool, p);
+  const mShort = model?.short || model?.label || t('기본');
+  const mTag = !p.model ? ` <i class="def">${t('기본')}</i>` : ['fable', 'opus', 'sonnet', 'haiku'].includes(p.model) ? ` <i class="def">${t('최신')}</i>` : '';
+  optsEl.innerHTML = `
+    <button class="opt" data-o="model">${esc(mShort)}${mTag}</button>
+    <button class="opt" data-o="effort">${t('노력')} ${esc(effort || '?')}${!p.effort ? ` <i class="def">${t('기본')}</i>` : ''}</button>
+    <button class="opt ${permTierClass(tool, p.perm)}" data-o="perm">${esc(permChipLabel(tool, p.perm))}</button>`;
+  $$('[data-o]', optsEl).forEach((b) => (b.onclick = async () => {
+    const k = b.dataset.o;
     let v;
     if (k === 'model') {
-      const opts = cat.models.filter((m) => m.id || defaults.model || overrides.model === '').map((m) => ({ value: m.id, label: m.label, desc: m.desc }));
-      const defaultModel = effectiveOpts(tool, defaults).model;
-      opts.unshift({ value: null, label: followDefault(defaultModel?.short || defaultModel?.label || t('기본')), desc: defaultModel?.desc });
+      const opts = cat.models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }));
       if (p.model && !cat.models.some((m) => m.id === p.model || Object.values(m.variants || {}).includes(p.model))) opts.push({ value: p.model, label: p.model, desc: t('직접 입력한 모델') });
       opts.push({ value: '__custom', icon: glyph('edit'), label: t('모델 ID 직접 입력'), desc: t('사내 게이트웨이·Bedrock 추론 프로필·사내 LLM 모델 이름 등') });
-      v = await pick(t('모델'), opts, overrides.model === undefined ? null : model?.id ?? p.model);
+      v = await pick(t('모델'), opts, model?.id || p.model);
       if (v === '__custom') { v = await promptSheet(t('모델 ID'), p.model || '', { placeholder: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0' }); if (v === undefined || v === null) return; v = v.trim(); }
     }
     else if (k === 'effort') {
       const allowed = model?.efforts;
-      const list = cat.efforts.filter((e) => e ? !allowed || allowed.includes(e) : defaults.effort || overrides.effort === '');
+      const list = cat.efforts.filter((e) => !e || !allowed || allowed.includes(e));
       const src = tool === 'codex' && cat.defaults?.effortSource === 'config' ? t('~/.codex/config.toml 설정값')
         : tool === 'agy' ? t('모델 이름에 들어 있는 값') : t('실제 실행에서 확인된 값');
-      const opts = list.map((e) => (e
+      v = await pick(t('추론 노력 (effort)'), list.map((e) => (e
         ? { value: e, label: e, desc: EFFORT_DESC[e] }
-        : { value: '', label: `${t('기본값 ·')} ${defEffort || t('알 수 없음')}`, desc: src }));
-      const inherited = composerPrefs(tool, { model: overrides.model ?? defaults.model });
-      opts.unshift({ value: null, label: followDefault(effectiveOpts(tool, inherited).effort || t('알 수 없음')), desc: inherited.effort ? '' : src });
-      v = await pick(t('추론 노력 (effort)'), opts, overrides.effort ?? null);
-    } else {
-      v = await pickPermSheet(tool, p.perm, overrides.perm === p.perm, defaults.perm);
-      if (v === '') v = null;
-    }
-    if (v !== undefined) updateField(k, v);
-  };
-  return { refresh, getPrefs: () => prefs };
+        : { value: '', label: `${t('기본값 ·')} ${defEffort || t('알 수 없음')}`, desc: src })), p.effort);
+    } else v = await pickPermSheet(tool, p.perm, p.permPinned);
+    if (v === undefined) return;
+    // Only change the field the user actually picked so editing model/effort never pins perm.
+    const apply = (raw) => {
+      if (k === 'perm') {
+        if (!v) { delete raw.perm; delete raw.permPinned; }
+        else { raw.perm = v; raw.permPinned = true; }
+      } else {
+        raw[k] = v;
+        if (tool === 'agy' && (k === 'model' || k === 'effort')) {
+          const selected = effectiveOpts(tool, { model: raw.model || '', effort: raw.effort || '' }).model;
+          if (selected?.efforts?.length && raw.effort && !selected.efforts.includes(raw.effort)) raw.effort = '';
+          if (raw.model && selected?.variants?.[raw.effort]) raw.model = selected.variants[raw.effort];
+        }
+      }
+      return raw;
+    };
+    state.raw = apply({ ...state.raw });
+    if (state.sessionId) store.set(sessionPrefsKey(tool, state.sessionId), state.raw);
+    store.set(`prefs:${tool}`, apply(rawComposerPrefs(tool)));
+    drawOpts(root, tool, state);
+  }));
 }
 
 function setupViewport() {
@@ -4198,30 +4194,9 @@ function wireMention(root, tool, ta, ctx, onChange) {
   };
 }
 
-function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = false, sessionId, draftPrefs = {} } = {}) {
+function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = false, sessionId = null } = {}) {
+  const prefs = { sessionId, raw: rawComposerPrefs(tool, sessionId) };
   const ta = $('[data-ref="input"]', root), btn = $('[data-ref="send"]', root);
-  let prefsKey = sessionId ? sessionPrefsKey(tool, sessionId) : null;
-  let active = true;
-  const readOverrides = () => prefsKey ? store.get(prefsKey, null) || {} : draftPrefs;
-  const opts = wireComposerOpts(root, tool, readOverrides, (field, value) => {
-    if (!active) return;
-    const raw = readOverrides();
-    if (value === null) delete raw[field];
-    else raw[field] = value;
-    if (prefsKey) {
-      store.set(prefsKey, raw);
-      window.dispatchEvent(new CustomEvent('baton:composer-prefs', { detail: prefsKey }));
-    } else opts.refresh();
-  });
-  const onPrefsChange = (event) => {
-    if (!event.detail || event.detail === prefsKey) opts.refresh();
-  };
-  const onStorage = (event) => {
-    if (event.key === null || event.key === `baton:prefs:${tool}` || event.key === `baton:${prefsKey}`) opts.refresh();
-  };
-  window.addEventListener('baton:composer-prefs', onPrefsChange);
-  window.addEventListener('baton:tools', opts.refresh);
-  window.addEventListener('storage', onStorage);
   let atts = [];
   const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, window.innerHeight * 0.38) + 'px'; btn.disabled = !ta.value.trim() && !atts.length; };
   const drawThumbs = () => {
@@ -4301,26 +4276,19 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = 
     const text = ta.value.trim() || (imgs.length ? t('이 사진을 봐줘.') : '');
     if (!text) return;
     btn.disabled = true;
-    const ok = await onSend(text, opts.getPrefs(), imgs);
+    const ok = await onSend(text, prefsFromRaw(tool, prefs.raw), imgs);
     if (ok) { ta.value = ''; atts = []; drawThumbs(); saveDraft(''); fit(); if (!DESK_KEYS.matches) ta.blur(); } else btn.disabled = false;
   };
-  opts.refresh();
+  drawOpts(root, tool, prefs);
   fit();
   return {
-    getPrefs: opts.getPrefs,
-    adoptSession(id) {
-      const nextKey = sessionPrefsKey(tool, id);
-      if (prefsKey === nextKey) return;
-      const prior = readOverrides();
-      prefsKey = nextKey;
-      if (Object.keys(prior).length) store.set(prefsKey, { ...prior, ...readOverrides() });
-      window.dispatchEvent(new CustomEvent('baton:composer-prefs', { detail: prefsKey }));
-    },
-    destroy() {
-      active = false;
-      window.removeEventListener('baton:composer-prefs', onPrefsChange);
-      window.removeEventListener('baton:tools', opts.refresh);
-      window.removeEventListener('storage', onStorage);
+    /** The model/effort/perm shown under this message box (= what the next message sends). */
+    getPrefs: () => prefsFromRaw(tool, prefs.raw),
+    /** Keep the shown settings for this session after a message was sent, or once a new chat gets its session id. */
+    remember(id = prefs.sessionId) {
+      if (!id) return;
+      prefs.sessionId = id;
+      store.set(sessionPrefsKey(tool, id), prefs.raw);
     },
     setBusy(b) { ta.placeholder = b ? t('응답이 끝나면 이어서 보낼 수 있어요') : t('{name}에게 이어서 물어보기…', { name: toolOf(tool).name }); },
     focus() { ta.focus(); },
@@ -4550,6 +4518,7 @@ function mountChatPane(root, opts = {}) {
       const body = { tool, sessionId: id, prompt: text, model: prefs.model, effort: prefs.effort, perm: prefs.perm, images: imgPayload(imgs) };
       if (askRequestId) body.askRequestId = askRequestId;
       const { run } = await api('/api/run', { body });
+      comp.remember();
       $('.empty', msgsEl)?.remove();
       attachRun(run.id, text, imgs);
       loadState();
@@ -4611,7 +4580,6 @@ function mountChatPane(root, opts = {}) {
     updateWorkspaceMeta(next) { meta = { ...meta, ...next }; renderWsControls(); },
     destroy() {
       destroyed = true;
-      comp.destroy();
       live?.close();
       clearInterval(follow);
       document.removeEventListener('visibilitychange', onVis);
@@ -4954,7 +4922,6 @@ function mountNewChatPane(root, opts = {}) {
   let destroyed = false;
   let live = null;
   let comp = null;
-  const draftPrefs = new Map();
   let tool = opts.tool || store.get('newtool', INSTALLED()[0] || 'claude');
   if (!INSTALLED().includes(tool)) tool = INSTALLED()[0] || 'claude';
   const prefillCwdKey = opts.prefillId ? `baton.prefill.cwd.${opts.prefillId}` : null;
@@ -4996,7 +4963,7 @@ function mountNewChatPane(root, opts = {}) {
   };
   const pickDir = async () => {
     const selected = await folderPicker(cwd);
-    if (!selected || destroyed || area.sending || live) return;
+    if (!selected || destroyed) return;
     cwd = selected;
     if (prefillCwdKey) {
       sessionStorage.setItem(prefillCwdKey, cwd);
@@ -5432,7 +5399,6 @@ function mountNewChatPane(root, opts = {}) {
     // One request at a time: editing the message re-enables the send button while a work area is still being made,
     // and a second request would make a second work area (-2) running the same task.
     if (area.sending) { toast(t('아직 보내는 중이에요'), true); return false; }
-    if (live) { toast(t('아직 응답 중이에요'), true); return false; }
     area.sending = true;
     try { return await sendOnce(text, prefs, imgs); } finally { area.sending = false; }
   };
@@ -5522,17 +5488,14 @@ function mountNewChatPane(root, opts = {}) {
     $('[data-ref="csub"]', root).innerHTML = `<span class="tool-badge ${tool}">${TOOL[tool].name}</span><span>${esc(projLabel)}</span>${wsFlag(workspace)}`;
     const runCwd = run.cwd || cwd; // a new work area runs in its own folder, not the folder picked above
     let sid = null;
-    const setSession = (id) => {
-      if (!id || sid === id) return;
-      sid = id;
-      comp.adoptSession(id);
-      if (opts.onSessionCreated) opts.onSessionCreated(tool, id);
-      else { const h = `#/s/${tool}/${encodeURIComponent(id)}`; G.skipHash = h; history.replaceState(null, '', h); }
-    };
     live = liveRun(msgs, run.id, {
-      onSession: setSession,
+      onSession: (id) => {
+        sid = id;
+        comp?.remember(id);
+        if (opts.onSessionCreated) opts.onSessionCreated(tool, id);
+        else { const h = `#/s/${tool}/${encodeURIComponent(id)}`; G.skipHash = h; history.replaceState(null, '', h); }
+      },
       onDone: () => {
-        live = null;
         if (destroyed) return;
         if (!sid) {
           enhanceServerCards(msgs, { sessionCwd: runCwd, projectRoot: runCwd, insertPrompt: (text) => comp?.insert?.(text), isAlive: () => !destroyed });
@@ -5542,11 +5505,9 @@ function mountNewChatPane(root, opts = {}) {
         else { G.skipHash = null; render(); }
       },
     });
-    setSession(run.sessionId);
     loadState();
   };
   const render2 = () => {
-    comp?.destroy();
     chatLayout(root, { backHref: '#/', title: t('새 세션'), subHtml: `<span>${t('프로젝트 폴더와 도구를 고르고 첫 메시지를 보내세요')}</span>`, tool, isNew: true, showBack: !meta.splitMode });
     renderWsControls();
     $('.chat-head', root).insertAdjacentHTML('afterend', `<div class="newbar">
@@ -5555,10 +5516,9 @@ function mountNewChatPane(root, opts = {}) {
       <div class="wsopt" data-ref="nws" hidden></div>
     </div>`);
     $('[data-ref="msgs"]', root).innerHTML = `<div class="empty" style="padding-top:12vh"><b>${t('무엇을 만들어볼까요? 🏃')}</b>${t('보낸 뒤에는 이 화면에서 바로 대화가 이어져요')}</div>`;
-    $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { if (area.sending) return; tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
-    $('[data-ref="ndir"]', root).onclick = () => { if (!area.sending) pickDir(); };
-    if (!draftPrefs.has(tool)) draftPrefs.set(tool, {});
-    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd: effectiveCwd() }), { sessionOnly: sessionDraft, draftPrefs: draftPrefs.get(tool) });
+    $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { if (area.creating) return; tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
+    $('[data-ref="ndir"]', root).onclick = () => { if (!area.creating) pickDir(); };
+    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd: effectiveCwd() }), { sessionOnly: sessionDraft });
     $('[data-ref="input"]', root)?.addEventListener('input', () => area.drawSlug?.());
     if (!opts.attach) loadArea();
   };
@@ -5570,7 +5530,7 @@ function mountNewChatPane(root, opts = {}) {
     focusInput: () => comp?.focus?.(),
     insertPrompt: (text) => comp?.insert?.(text),
     updateWorkspaceMeta(next) { meta = { ...meta, ...next }; renderWsControls(); },
-    destroy() { destroyed = true; comp.destroy(); live?.close(); G.skipHash = null; },
+    destroy() { destroyed = true; live?.close(); G.skipHash = null; },
   };
 }
 
@@ -5757,7 +5717,7 @@ async function viewSettings() {
           return p.permPinned && p.perm !== def ? `${toolOf(tid).name} (${permChipLabel(tid, p.perm)})` : null;
         }).filter(Boolean);
         if (!pinned.length) return '';
-        return `<div class="setting perm-tool-row"><div class="l"><b>${t('이 브라우저의 CLI별 권한 기본값')}</b><span>${esc(pinned.join(' · '))}</span></div><button class="btn sm" id="clear-local-perms">${t('기본값으로 맞추기')}</button></div>`;
+        return `<div class="setting perm-tool-row"><div class="l"><b>${t('이 기기에서 따로 고정된 권한')}</b><span>${esc(pinned.join(' · '))}</span></div><button class="btn sm" id="clear-local-perms">${t('기본값으로 맞추기')}</button></div>`;
       })()}
       <a class="setting" href="#/usage"><div class="l"><b>${t('사용량 · 한도')}</b><span>${t('CLI별 남은 한도와 토큰 사용량')}</span></div><span class="muted">›</span></a>
       <div class="setting"><div class="l"><b>${t('목록 새로고침')}</b><span>${t('세션 파일을 다시 읽어요')}</span></div><button class="btn sm" id="reindex">${ICON.refresh}</button></div>
@@ -5813,8 +5773,7 @@ async function viewSettings() {
         store.set(`prefs:${tid}`, raw);
       }
     }
-    window.dispatchEvent(new CustomEvent('baton:composer-prefs'));
-    toast(t('이 브라우저의 CLI별 권한을 기본값으로 맞췄어요'));
+    toast(t('이 기기의 권한을 기본값으로 맞췄어요'));
     viewSettings();
   });
   $$('[name="appearance"]', v).forEach(input => {
@@ -8857,9 +8816,9 @@ async function handoffSheet(session, links = { from: [], to: [] }, { reason = ''
     if (!m) return;
     mode = m;
   }
-  const prefs = sessionComposerPrefs(toTool, toSessionId);
+  const prefs = composerPrefs(toTool, toSessionId);
   // Preserve read-only intent using the session's server-recorded lastPerm (falling back to composer only if never run via Baton).
-  const srcPerm = session.lastPerm || sessionComposerPrefs(session.tool, session.id).perm;
+  const srcPerm = session.lastPerm || composerPrefs(session.tool, session.id).perm;
   const srcReadOnly = permOptionOf(session.tool, srcPerm)?.tier === 'plan';
   const handoffPerm = (srcReadOnly && permOptionOf(toTool, prefs.perm)?.tier !== 'plan') ? 'plan' : prefs.perm;
   const handoffPermLabel = permChipLabel(toTool, handoffPerm);
@@ -9068,7 +9027,7 @@ async function scheduleSheet(session, { prompt = '' } = {}) {
   }
   const msg = await promptSheet(t('보낼 메시지'), prompt || t('계속해줘. 한도 때문에 멈춘 작업을 이어서 진행해줘.'), { multiline: true, okLabel: t('예약') });
   if (!msg || !msg.trim()) return false;
-  const prefs = sessionComposerPrefs(session.tool, session.id);
+  const prefs = composerPrefs(session.tool, session.id);
   try {
     const { item } = await api('/api/scheduled', { body: { tool: session.tool, sessionId: session.id, prompt: msg.trim(), model: prefs.model, effort: prefs.effort, perm: prefs.perm, when, at } });
     toast(t('⏰ {when}에 보낼게요', { when: whenFull(item.runAt) }));
