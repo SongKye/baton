@@ -27,7 +27,7 @@ import { promisify } from 'node:util';
 import { db } from './store.js';
 import { HOME, ROOT, oneLine, shortHome } from './util.js';
 import { isInside, IS_WIN } from './platform.js';
-import { projectRoot, isTempCwd } from './projects.js';
+import { projectRoot, isTempCwd, gitRemotePreview } from './projects.js';
 import { tr } from './i18n.js';
 
 const execFileP = promisify(execFile);
@@ -2156,7 +2156,7 @@ async function checkedOutBranches(top) {
  * session or routine there, any change at all (untracked files too), a merge/rebase in progress, or a detached HEAD
  * whose commits no branch or tag holds would make a switch drag work along, mix it up, or strand it.
  */
-async function switchBlocker(top, { liveSessions = [], activeRuns = [] } = {}) {
+async function switchBlocker(top, { liveSessions = [], activeRuns = [] }, checkout) {
   const running = collectRunningInOriginal(top, liveSessions, activeRuns);
   if (running.length) {
     return { code: 'RUNNING', message: tr('원래 폴더에서 실행 중인 AI 세션이 있어요 ({n}개). 끝난 뒤 바꿔주세요', { n: running.length }) };
@@ -2176,14 +2176,20 @@ async function switchBlocker(top, { liveSessions = [], activeRuns = [] } = {}) {
       untracked: sum.untracked,
     };
   }
-  const cur = await currentBranch(top);
-  if (cur.detached) {
+  const cur = await checkout;
+  // A fetched preview can be left even if its remote ref was pruned while it was open.
+  if (cur.detached && !cur.preview) {
     const held = (await git(top, ['for-each-ref', '--count=1', '--contains', 'HEAD', '--format=%(refname)', 'refs/heads/', 'refs/remotes/', 'refs/tags/'], { timeout: 8000 }).catch(() => '')).trim();
     if (!held) {
       return { code: 'DETACHED_COMMITS', message: tr('지금 커밋({sha})은 어느 브랜치에도 없어서, 바꾸면 찾기 어려워져요. 먼저 브랜치를 만들어 주세요', { sha: cur.branch || 'HEAD' }) };
     }
   }
   return null;
+}
+
+async function switchCheckout(top) {
+  const cur = await currentBranch(top);
+  return { ...cur, preview: cur.detached && cur.branch ? await gitRemotePreview(top) : null };
 }
 
 /** The original folder's checkout, or a failure when `repoPath` is not a git repo or is a work area itself. */
@@ -2195,8 +2201,7 @@ async function originalTop(repoPath) {
 }
 
 /**
- * Branches the original folder can switch to: local ones plus `origin/*` ones not yet made locally. Each says where
- * it is already checked out (git allows one folder per branch), and `blocker` says why switching is refused now.
+ * Local and remote-only branches, with an optional origin preview when a local branch is checked out elsewhere.
  */
 export async function listSwitchBranches(repoPath, { liveSessions = [], activeRuns = [], query = '', fetch = false } = {}) {
   const top = await originalTop(repoPath);
@@ -2215,12 +2220,13 @@ export async function listSwitchBranches(repoPath, { liveSessions = [], activeRu
       }
     }
   }
+  const checkout = switchCheckout(top);
   const [cur, d, usedBy, refs, blocker, remoteFlag] = await Promise.all([
-    currentBranch(top),
+    checkout,
     defaultBase(top),
     checkedOutBranches(top),
     git(top, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(committerdate:unix)%00%(contents:subject)', 'refs/heads/', 'refs/remotes/origin/'], { timeout: 8000 }).catch(() => ''),
-    switchBlocker(top, { liveSessions, activeRuns }),
+    switchBlocker(top, { liveSessions, activeRuns }, checkout),
     fetch ? Promise.resolve(hasRemote) : checkOrigin(),
   ]);
   hasRemote = remoteFlag;
@@ -2244,6 +2250,7 @@ export async function listSwitchBranches(repoPath, { liveSessions = [], activeRu
     branches.push({
       name, remote: false, current: !cur.detached && cur.branch === name, when: x.when, subject: x.subject,
       usedBy: elsewhere ? { path: shortHome(elsewhere), workspace: Boolean(ws), name: ws?.name || null } : null,
+      canPreview: Boolean(elsewhere && remote.has(name)),
     });
   }
   for (const [name, x] of remote) {
@@ -2256,6 +2263,10 @@ export async function listSwitchBranches(repoPath, { liveSessions = [], activeRu
   return {
     current: cur.branch,
     detached: cur.detached,
+    preview: cur.preview ? {
+      ...cur.preview,
+      returnBranch: local.has(cur.preview.returnBranch) && !usedBy.has(cur.preview.returnBranch) ? cur.preview.returnBranch : null,
+    } : null,
     defaultBranch: d?.branch || null,
     selfHosted: isInside(realDir(ROOT), here),
     hasRemote,
@@ -2272,21 +2283,29 @@ export async function listSwitchBranches(repoPath, { liveSessions = [], activeRu
  * itself also refuses anything that would touch local files). Every check runs again inside the per-project queue,
  * right before switching, so a session that started after the list was shown still blocks it.
  */
-export async function switchRepoBranch(repoPath, branch, { liveSessions = [], activeRuns = [], getActivity = null } = {}) {
+export async function switchRepoBranch(repoPath, branch, { liveSessions = [], activeRuns = [], getActivity = null, preview = false } = {}) {
   const want = String(branch || '').trim();
   if (!want) throw fail(tr('바꿀 브랜치를 골라주세요'), 'BAD_BRANCH');
   const top = await originalTop(repoPath);
   return serialize(realDir(top), async () => {
     const act = typeof getActivity === 'function' ? await getActivity() : { liveSessions, activeRuns };
-    const blocker = await switchBlocker(top, act);
+    const checkout = switchCheckout(top);
+    const blocker = await switchBlocker(top, act, checkout);
     if (blocker) throw Object.assign(fail(blocker.message, blocker.code), { blocker });
-    const cur = await currentBranch(top);
-    if (!cur.detached && cur.branch === want) return { ok: true, branch: want, from: cur.branch, unchanged: true };
+    const cur = await checkout;
+    if (!preview && !cur.detached && cur.branch === want) return { ok: true, branch: want, from: cur.branch, unchanged: true };
     const validName = want !== 'HEAD' && !want.startsWith('-') && await git(top, ['check-ref-format', `refs/heads/${want}`], { timeout: 3000 }).then(() => true, () => false);
     if (!validName) throw fail(tr('브랜치를 찾을 수 없어요: {branch}', { branch: want }), 'NO_BRANCH');
-    const isLocal = Boolean(await commitOf(top, `refs/heads/${want}`));
-    const isRemote = !isLocal && Boolean(await commitOf(top, `refs/remotes/origin/${want}`));
+    const remote = `origin/${want}`;
+    const remoteRef = `refs/remotes/${remote}`;
+    const isLocal = !preview && Boolean(await commitOf(top, `refs/heads/${want}`));
+    const remoteCommit = isLocal ? '' : await commitOf(top, remoteRef);
+    const isRemote = Boolean(remoteCommit);
+    if (preview && !isRemote) throw fail(tr('원격 브랜치를 찾을 수 없어요 ({branch}). 목록을 새로고침해 주세요', { branch: remote }), 'NO_BRANCH');
     if (!isLocal && !isRemote) throw fail(tr('브랜치를 찾을 수 없어요: {branch}', { branch: want }), 'NO_BRANCH');
+    if (preview && cur.detached && remoteCommit === await commitOf(top, 'HEAD')) {
+      return { ok: true, preview: cur.preview?.branch || remote, unchanged: true };
+    }
     if (isLocal) {
       const at = (await checkedOutBranches(top)).get(want);
       if (at && !sameDir(realDir(at), realDir(top))) {
@@ -2294,12 +2313,22 @@ export async function switchRepoBranch(repoPath, branch, { liveSessions = [], ac
       }
     }
     try {
-      await git(top, isLocal ? ['switch', '--no-guess', want] : ['switch', '--track', `origin/${want}`], { timeout: 30000 });
+      if (preview) {
+        // The full ref is recorded in HEAD's reflog and resolves independently of the busy local branch.
+        await git(top, ['-c', 'core.logAllRefUpdates=true', 'switch', '--no-overwrite-ignore', '--detach', remoteRef], { timeout: 30000 });
+      } else {
+        const args = ['switch'];
+        if (cur.preview) args.push('--no-overwrite-ignore');
+        args.push(...(isLocal ? ['--no-guess', want] : ['--track', remote]));
+        await git(top, args, { timeout: 30000 });
+      }
     } catch (e) {
+      if (preview) throw fail(tr('원격 버전을 열지 못했어요 ({msg})', { msg: gitErr(e) }), 'SWITCH_FAILED');
       throw fail(tr('브랜치를 바꾸지 못했어요: {msg}', { msg: gitErr(e) }), 'SWITCH_FAILED');
     }
     headCache.delete(realDir(top));
     mergedPrCache.delete(realDir(top));
+    if (preview) return { ok: true, preview: remote };
     const now = await currentBranch(top);
     if (now.detached || now.branch !== want) throw fail(tr('브랜치를 바꾸지 못했어요: {msg}', { msg: now.branch || 'HEAD' }), 'SWITCH_FAILED');
     return { ok: true, branch: want, from: cur.branch, created: isRemote };

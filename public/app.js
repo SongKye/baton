@@ -1637,11 +1637,12 @@ function openGitDiffSheet(ctx, initialFile = null) {
  */
 function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
   const base = `/api/projects/${encodeURIComponent(project.id)}/git`;
+  const intro = t('원래 폴더({path})를 다른 브랜치로 바꿔요. 작업 공간은 그대로예요.', { path: project.path });
   return sheet({
     title: t('브랜치 바꾸기'),
     className: 'sheet-brsw',
     closable: true,
-    body: `<p class="small muted brsw-lead">${esc(t('원래 폴더({path})를 다른 브랜치로 바꿔요. 작업 공간은 그대로예요.', { path: project.path }))}</p>
+    body: `<p class="small muted brsw-lead">${esc(intro)}</p>
       <div data-brsw-note></div>
       <div class="brsw-bar" data-brsw-bar hidden>
         <label class="search" data-brsw-qwrap hidden>${ICON.search}<input type="search" data-brsw-q placeholder="${t('브랜치 검색')}" aria-label="${t('브랜치 검색')}" autocomplete="off" enterkeyhint="search"></label>
@@ -1651,12 +1652,14 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
     footer: `<button type="button" class="btn ghost" data-brsw-git>${t('Git 탭 보기')}</button><button type="button" class="btn primary" data-brsw-go disabled>${t('브랜치를 골라주세요')}</button>`,
     onMount: (el, close) => {
       const note = $('[data-brsw-note]', el), list = $('[data-brsw-list]', el), bar = $('[data-brsw-bar]', el);
+      const lead = $('.brsw-lead', el);
       const qwrap = $('[data-brsw-qwrap]', el), q = $('[data-brsw-q]', el), go = $('[data-brsw-go]', el);
       const refreshBtn = $('[data-brsw-refresh]', el), refreshLbl = $('[data-brsw-refresh-lbl]', el);
       let info = null, picked = null, busy = false, refreshing = false;
       let serverTruncated = false, fullTotal = 0, reqSeq = 0, searchTimer = null;
       $('[data-brsw-git]', el).onclick = () => { close(); onShowGit?.(); };
-      const canPick = (b) => !b.current && !b.usedBy && !info?.blocker;
+      const canPick = (b) => !b.current && (!b.usedBy || b.canPreview) && !info?.blocker;
+      const isPicked = (b) => b.name === picked?.name && Boolean(b.canPreview) === picked.preview;
       const sync = () => {
         const blocked = Boolean(info?.blocker);
         const label = busy
@@ -1664,14 +1667,20 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
           : blocked
             ? t('지금은 바꿀 수 없어요')
             : picked
-              ? t('{branch} 브랜치로 바꾸기', { branch: picked })
+              ? (picked.preview ? t('원격 버전 미리보기') : t('{branch} 브랜치로 바꾸기', { branch: picked.name }))
               : t('브랜치를 골라주세요');
+        lead.textContent = picked?.preview
+          ? t('원래 폴더({path})의 파일을 마지막으로 받아온 원격 커밋으로 바꿔요. 작업 공간은 그대로예요.', { path: project.path })
+          : (info?.preview ? t('브랜치에 커밋하려면 먼저 아래에서 브랜치를 선택하세요.') : intro);
         go.disabled = busy || refreshing || !picked || !info || blocked;
         go.textContent = label;
         go.title = picked && !busy && !blocked ? label : '';
+        go.classList.toggle('is-preview', Boolean(picked?.preview));
         refreshBtn.disabled = busy || refreshing;
         refreshBtn.classList.toggle('spin', refreshing);
         q.disabled = busy;
+        const back = $('[data-brsw-return]', note);
+        if (back) back.disabled = busy || refreshing || blocked;
       };
       const noteHtml = () => {
         const parts = [];
@@ -1679,11 +1688,16 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
         if (bl) {
           const extra = bl.code === 'DIRTY' && bl.untracked ? ` ${t('(추적 안 된 새 파일 {n}개 포함)', { n: bl.untracked })}` : '';
           parts.push(`<div class="banner warn"><span class="bt">${esc(bl.message + extra)}</span>${bl.code === 'DIRTY' ? `<button type="button" class="btn sm" data-brsw-changes>${t('변경 보기')}</button>` : ''}</div>`);
-        } else if (info.detached) {
+        } else if (info.detached && !info.preview) {
           parts.push(`<div class="banner"><span class="bt">${esc(t('지금 특정 커밋({sha})에 분리돼 있어요. 아래에서 브랜치를 고르면 그 브랜치로 돌아가요.', { sha: info.current || 'HEAD' }))}</span></div>`);
         }
+        if (info.preview) {
+          const { branch, returnBranch } = info.preview;
+          const back = returnBranch ? t('{branch} 브랜치로 돌아가기', { branch: returnBranch }) : '';
+          parts.push(`<div class="banner brsw-preview"><span class="bt">${esc(t('{branch} 미리보기 중 · {sha}', { branch, sha: info.current }))}</span>${back ? `<button type="button" class="btn sm" data-brsw-return>${esc(back)}</button>` : ''}</div>`);
+        }
         if (info.selfHosted) {
-          parts.push(`<div class="banner"><span class="bt">${esc(t('Baton이 이 폴더에서 실행 중이에요. 화면 파일은 바로 바뀌고, 서버 코드는 Baton을 다시 시작해야 바뀐 브랜치 기준으로 돌아요.'))}</span></div>`);
+          parts.push(`<div class="banner"><span class="bt">${esc(t('Baton이 이 폴더에서 실행 중이에요. 화면 파일은 바로 바뀌고, 서버 코드는 Baton을 다시 시작하면 바뀐 버전으로 돌아요.'))}</span></div>`);
         }
         return parts.join('');
       };
@@ -1692,16 +1706,19 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
         if (b.current) tags.push(`<em class="brsw-tag on">${t('지금')}</em>`);
         if (b.name === info.defaultBranch) tags.push(`<em class="brsw-tag">${t('기본')}</em>`);
         if (b.remote) tags.push(`<em class="brsw-tag">${t('원격에만 있음')}</em>`);
+        if (b.canPreview) tags.push(`<em class="brsw-tag">${t('원격 미리보기')}</em>`);
         const sub = b.usedBy
           ? (b.usedBy.workspace ? t('작업 공간 {name}에서 쓰는 중', { name: b.usedBy.name || b.usedBy.path }) : t('다른 폴더({path})에서 쓰는 중', { path: b.usedBy.path }))
           : [b.subject, b.when ? ago(b.when * 1000) : ''].filter(Boolean).join(' · ');
         const off = !canPick(b);
-        return `<button type="button" class="opt-row brsw-row${b.name === picked ? ' sel' : ''}${b.current ? ' cur' : ''}" data-br="${esc(b.name)}"${off ? ' disabled' : ''} aria-pressed="${b.name === picked}">
+        const selected = isPicked(b);
+        return `<button type="button" class="opt-row brsw-row${selected ? ' sel' : ''}${b.current ? ' cur' : ''}" data-br="${esc(b.name)}"${off ? ' disabled' : ''} aria-pressed="${selected}">
           <span class="oi">${glyph('branch')}</span><div class="l"><b><span class="brsw-name">${esc(b.name)}</span>${tags.join('')}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>${b.current ? `<span class="check">${ICON.check}</span>` : ''}</button>`;
       };
       const draw = () => {
         const term = q.value.trim().toLowerCase();
         const rows = serverTruncated ? info.branches : info.branches.filter((b) => !term || b.name.toLowerCase().includes(term));
+        if (picked && !rows.some((b) => isPicked(b) && canPick(b))) picked = null;
         if (!rows.length) {
           list.innerHTML = `<p class="small muted brsw-empty">${term ? t('검색 결과가 없어요') : t('아직 브랜치가 없어요')}</p>`;
         } else {
@@ -1713,8 +1730,9 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
           }
         }
         $$('[data-br]', list).forEach((btn) => (btn.onclick = () => {
-          if (busy) return;
-          picked = picked === btn.dataset.br ? null : btn.dataset.br;
+          if (busy || refreshing) return;
+          const branch = rows.find((b) => b.name === btn.dataset.br);
+          picked = isPicked(branch) ? null : { name: branch.name, preview: Boolean(branch.canPreview) };
           draw(); sync();
         }));
       };
@@ -1747,11 +1765,9 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
           fullTotal = info.total ?? info.branches.length;
         }
         if (info.fetchError) toast(info.fetchError, true);
-        if (picked && (info.blocker || (!query && !info.branches.some((b) => b.name === picked && canPick(b))) || info.branches.some((b) => b.name === picked && !canPick(b)))) {
-          picked = null;
-        }
         note.innerHTML = noteHtml();
         $('[data-brsw-changes]', note)?.addEventListener('click', () => { close(); onShowGit?.(); });
+        $('[data-brsw-return]', note)?.addEventListener('click', () => submit({ name: info.preview.returnBranch }));
         const showSearch = fullTotal > 8 || Boolean(q.value.trim());
         const showRefresh = Boolean(info.hasRemote || info.blocker);
         qwrap.hidden = !showSearch;
@@ -1769,19 +1785,22 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
         if (!info || busy) return;
         if (serverTruncated) {
           clearTimeout(searchTimer);
+          picked = null;
+          sync();
           searchTimer = setTimeout(() => {
             if (el.isConnected && !busy) load({ query: q.value.trim() });
           }, 220);
         } else {
-          draw();
+          draw(); sync();
         }
       };
-      go.onclick = async () => {
-        if (!picked || busy) return;
+      const submit = async ({ name, preview } = {}) => {
+        if (!name || busy || refreshing || info?.blocker) return;
         busy = true; sync();
         try {
-          const r = await api(`${base}/switch`, { body: { branch: picked } });
-          toast(r.unchanged ? t('이미 {branch} 브랜치예요', { branch: r.branch })
+          const r = await api(`${base}/switch`, { body: preview ? { preview: name } : { branch: name } });
+          toast(r.preview ? (r.unchanged ? t('이미 같은 커밋을 보고 있어요') : t('{branch} 원격 버전을 열었어요', { branch: r.preview }))
+            : r.unchanged ? t('이미 {branch} 브랜치예요', { branch: r.branch })
             : r.created ? t('원격 브랜치를 가져와 {branch} 브랜치로 바꿨어요', { branch: r.branch })
               : t('{branch} 브랜치로 바꿨어요', { branch: r.branch }));
           close(r);
@@ -1794,6 +1813,7 @@ function openBranchSwitchSheet(project, { onSwitched, onShowGit } = {}) {
           sync();
         }
       };
+      go.onclick = () => { if (picked) submit(picked); };
       load();
     },
   });
@@ -2322,8 +2342,9 @@ function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea 
         : `<div class="muted small" style="padding:10px 14px">${t('커밋이 아직 없어요')}</div>`}
     </div>`;
   const rGit = rootGit || (!activeObj ? git : null);
+  const rootBranch = rGit?.preview?.branch || rGit?.branch;
   const areaBar = areas.length
-    ? `<div class="git-areas" role="tablist">${`<button type="button" class="garea-chip${!activeObj ? ' on' : ''}" data-git-area="" role="tab" aria-selected="${!activeObj}">${glyph('folder', 'inl')}<span>${t('원래 폴더')}</span>${rGit?.branch ? `<em class="muted">${esc(rGit.branch)}</em>` : ''}${rGit?.dirty ? `<b class="garea-n">${rGit.dirty}</b>` : ''}</button>`}${areas.map((a) => {
+    ? `<div class="git-areas" role="tablist">${`<button type="button" class="garea-chip${!activeObj ? ' on' : ''}" data-git-area="" role="tab" aria-selected="${!activeObj}">${glyph('folder', 'inl')}<span>${t('원래 폴더')}</span>${rootBranch ? `<em class="muted">${esc(rootBranch)}</em>` : ''}${rGit?.dirty ? `<b class="garea-n">${rGit.dirty}</b>` : ''}</button>`}${areas.map((a) => {
         const on = activeObj?.path === a.path;
         const br = a.current || a.branch;
         const named = a.name && a.name !== a.branch ? `${a.name} · ` : '';
@@ -2351,7 +2372,7 @@ function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea 
     ? `<div class="garea-bar"><div class="garea-meta">${glyph(activeObj.merged ? 'checkCircle' : 'branch', 'inl')}<b>${esc(activeObj.current || activeObj.branch)}</b>${activeObj.prNumber && activeObj.prUrl ? `<a class="small muted" href="${esc(activeObj.prUrl)}" target="_blank" rel="noopener">PR #${activeObj.prNumber} ↗</a>` : ''}<span class="small muted">${esc(activeObj.path)}</span></div><div class="garea-acts"><a class="btn sm primary" href="${esc(workspaceSessionHref(activeObj.repo, activeObj.current || activeObj.branch, activeObj))}" data-ws-new>${ICON.plus}${t('새 세션')}</a><button type="button" class="btn sm ghost garea-rm" data-ws-remove="${esc(activeObj.path)}">${glyph('trash', 'inl')}${t('정리')}</button></div></div>`
     : '';
   return `<div class="section" id="pgit"${attr ? ` ${attr}` : ''}>
-    <div class="section-h"><h2>Git</h2><span class="count">${glyph('branch', 'inl')}${esc(git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
+    <div class="section-h"><h2>Git</h2><span class="count">${glyph('branch', 'inl')}${esc(git.preview ? t('{branch} 미리보기', git.preview) : git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
     ${areaBar}
     ${mergedBanner}
     ${syncBanner}
@@ -2625,8 +2646,9 @@ async function viewProject([id]) {
     } else if (runningSrv > 1) {
       liveChip = `<button type="button" class="pchip is-live" data-jump="srv"><i class="pchip-dot"></i>${t('실행 중')} ${runningSrv}</button>`;
     }
+    const gitChipTitle = git?.preview ? t('{branch} 미리보기', git.preview) : t('브랜치 바꾸기');
     const gitChip = git
-      ? `<button type="button" class="pchip pchip-branch" data-branch-switch title="${t('브랜치 바꾸기')}" aria-haspopup="dialog">${glyph('branch')}${esc(git.branch || 'HEAD')}${git.dirty ? ` <em>· ${t('변경 {n}', { n: git.dirty })}</em>` : ''}${git.ahead ? ` <em>· ↑${git.ahead}</em>` : ''}<svg class="i pchip-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>`
+      ? `<button type="button" class="pchip pchip-branch${git.preview ? ' is-preview' : ''}" data-branch-switch title="${esc(gitChipTitle)}" aria-haspopup="dialog">${glyph('branch')}${git.preview ? `<em>${t('미리보기')}</em>` : ''}<span class="pchip-branch-name">${esc(git.preview?.branch || git.branch || 'HEAD')}</span>${git.dirty ? ` <em>· ${t('변경 {n}', { n: git.dirty })}</em>` : ''}${git.ahead ? ` <em>· ↑${git.ahead}</em>` : ''}<svg class="i pchip-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>`
       : '';
     const siteChip = liveSite
       ? `<a class="pchip" href="${esc(liveSite.site || liveSite.url)}" target="_blank" rel="noopener">${glyph('globe')}${esc(liveSite.custom ? liveSite.name : t('운영 사이트'))} ↗</a>`

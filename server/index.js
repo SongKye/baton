@@ -702,7 +702,8 @@ route('POST', '/api/projects/:pid/git/switch', async (req, url, { pid }) => {
   if (!p || p.missing) return [404, { error: tr('프로젝트를 찾을 수 없어요') }];
   const b = await body(req);
   try {
-    const r = await switchRepoBranch(id, b.branch, { getActivity: originalFolderActivity });
+    const preview = typeof b.preview === 'string';
+    const r = await switchRepoBranch(id, preview ? b.preview : b.branch, { getActivity: originalFolderActivity, preview });
     await gitInfo(id, { fresh: true }).catch(() => null);
     await forceRefresh();
     return r;
