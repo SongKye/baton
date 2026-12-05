@@ -14,10 +14,8 @@ if (!process.argv.includes('--child')) {
   try {
     const env = createTestEnv(tmp, import.meta.url);
     const app = path.join(tmp, 'app'), bin = path.join(tmp, 'bin');
-    await fs.mkdir(path.join(app, 'public'), { recursive: true });
     await fs.mkdir(bin);
-    for (const d of ['server', 'scripts', 'public/locales']) await fs.cp(path.join(root, d), path.join(app, d), { recursive: true });
-    await fs.copyFile(path.join(root, 'public/app.js'), path.join(app, 'public/app.js'));
+    for (const d of ['server', 'scripts', 'public']) await fs.cp(path.join(root, d), path.join(app, d), { recursive: true });
     await fs.copyFile(path.join(root, 'package.json'), path.join(app, 'package.json'));
     await fs.symlink(path.join(root, 'node_modules'), path.join(app, 'node_modules'), 'junction');
     const fixture = path.join(app, 'scripts', 'runner-fixture.mjs');

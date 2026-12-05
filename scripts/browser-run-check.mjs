@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { checkComposer } from './browser-composer-fixture.mjs';
 
 export async function checkBrowser({ root, runner, streamRun, start, finished, home }) {
   const spec = process.env.BATON_PLAYWRIGHT;
@@ -87,9 +88,10 @@ window.live = liveRun(document.querySelector('#chat'), new URL(location.href).se
       await page.waitForFunction(() => window.final);
       await page.locator('.tool-item.err').waitFor({ state: 'attached', timeout: 3000 });
       await context.close();
+      await checkComposer({ browser, root, errors, viewport });
     }
     assert.deepEqual(errors, []);
-    console.log('PASS: Chromium desktop/mobile viewport, offline reconnect without duplicates, pending-question reload/two tabs, single answer, tool completion rendering');
+    console.log('PASS: Chromium desktop/mobile viewport, offline reconnect, pending questions, tool rendering, and per-session composer settings');
   } finally {
     await browser?.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
   }
