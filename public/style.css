@@ -969,11 +969,16 @@ code.copy { display: inline-block; font-size: 12.5px; background: var(--code-bg)
 .pchip.is-live { color: var(--text); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
 .pchip.is-live .pchip-dot { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
 .pchip svg.pchip-caret { width: 12px; height: 12px; margin-right: -3px; opacity: .6; }
+.pchip.is-preview { max-width: min(70vw, 320px); }
+.pchip.is-preview .pchip-branch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* branch switcher sheet (original folder) */
 .sheet.sheet-brsw .sb { display: flex; flex-direction: column; gap: 10px; }
-.sheet-brsw .brsw-lead { flex: none; margin: 0 4px; line-height: 1.45; word-break: break-all; }
+.sheet-brsw .brsw-lead { flex: none; margin: 0 4px; line-height: 1.45; overflow-wrap: anywhere; }
 .sheet-brsw [data-brsw-note] { flex: none; display: flex; flex-direction: column; gap: 8px; }
 .sheet-brsw [data-brsw-note]:empty { display: none; }
+.sheet-brsw .brsw-preview { flex-wrap: wrap; }
+.sheet-brsw .brsw-preview .bt { flex: 1 1 200px; overflow-wrap: anywhere; }
+.sheet-brsw [data-brsw-return] { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-brsw .brsw-bar { flex: none; display: flex; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 1; background: var(--surface); padding: 2px 0; }
 .sheet-brsw .brsw-bar[hidden] { display: none; }
 .sheet-brsw .brsw-bar .search { flex: 1 1 auto; min-width: 0; height: 40px; margin: 0; }
@@ -996,6 +1001,7 @@ code.copy { display: inline-block; font-size: 12.5px; background: var(--code-bg)
 .sheet-brsw .brsw-row:disabled:not(.cur) { opacity: .5; }
 .sheet-brsw .sf [data-brsw-git] { flex: 0 0 auto; }
 .sheet-brsw .sf .btn.primary { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sheet-brsw .sf .btn.primary.is-preview { white-space: normal; line-height: 1.2; }
 .pacts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pacts .btn { flex: 1 1 0; min-width: 0; height: 38px; text-decoration: none; white-space: nowrap; }
 .pacts .btn svg.i { width: 15px; height: 15px; flex: none; }

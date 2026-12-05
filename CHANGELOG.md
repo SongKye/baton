@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Added
+- **Preview a remote branch in the original folder.** When another work area is using the local branch, open its last fetched remote commit from the branch picker. The project shows the preview source and offers a shortcut back to the previous branch when available.
 - **Routines that repeat until a check passes, with approval before risky steps.** A routine can loop a range of steps (for example fix → review) until the review step says PASS, up to a round limit you set. Turn on an approval gate for a step such as merging, and Baton waits for you before running it; if a new commit lands after the review, it holds the approval and offers to review the new commit first. Paused runs explain what happened and what to press. New starters include a cross-AI PR review. Open **Tools → Routines → How to use routines** (or the ? button in the routine editor) for a step-by-step guide.
 - **Refresh from the desktop header.** Use the refresh icon on list pages and in chat to fetch the latest data in Baton.
 - **Search a project's sessions and narrow them to one branch.** The project page's session list has a search box (title, chat text, branch) and a branch picker listing the original folder and every work-area branch with its session count, so a session from a past work area is easy to find again. The search and branch stay set when you come back from a chat.

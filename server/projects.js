@@ -273,6 +273,26 @@ export async function gitDirtyCount(root, { fresh = false } = {}) {
   return value;
 }
 
+/** Recover the displayed source and return branch from Git even after a reload. */
+export async function gitRemotePreview(root) {
+  const { stdout } = await run('git', ['reflog', 'show', '-32', '--format=%gs', 'HEAD'], {
+    cwd: root, timeout: 4000,
+  }).catch(() => ({ stdout: '' }));
+  let preview = null;
+  for (const entry of stdout.trimEnd().split(/\r?\n/)) {
+    const match = /^checkout: moving from (\S+) to refs\/remotes\/(origin\/\S+)$/.exec(entry);
+    if (!match) break;
+    const [, from, branch] = match;
+    preview ??= { branch, returnBranch: null };
+    // After a detached-to-detached switch Git records the previous commit's full hash.
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(from)) {
+      preview.returnBranch = from;
+      break;
+    }
+  }
+  return preview;
+}
+
 export async function gitInfo(root, { fresh = false } = {}) {
   if (!root) return null;
   const c = gitCache.get(root);
@@ -306,8 +326,11 @@ export async function gitInfo(root, { fresh = false } = {}) {
       let behind = 0, ahead = 0;
       const cm = countsRes.stdout.trim().match(/^(\d+)\s+(\d+)$/);
       if (cm) { behind = Number(cm[1]); ahead = Number(cm[2]); }
+      const branchName = branch.stdout.trim();
+      const preview = !branchName && commits.length ? await gitRemotePreview(root) : null;
       value = {
-        branch: branch.stdout.trim(),
+        branch: branchName,
+        ...(preview ? { preview } : {}),
         upstream,
         ahead,
         behind,
