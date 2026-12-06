@@ -1682,7 +1682,7 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
       .then((out) => ({ ok: true, out }))
       .catch(() => ({ ok: false, out: null })),
     countUnmergedCommits(w, headSha, branch),
-    (hs?.detached || moved) ? Promise.resolve(null) : prStatusOf(w.repo, branch),
+    (hs?.detached || (moved && isDefaultBranchName(branch, w.base))) ? Promise.resolve(null) : prStatusOf(w.repo, branch),
     uniqueSettingsOf(w),
   ]);
   const dirty = statusRes.ok ? countPorcelainZ(statusRes.out) : null;
@@ -1706,10 +1706,15 @@ export async function inspectWorkspaceForRemoval(areaPath, { liveSessions = [], 
       }
     }
   }
+  // Moved onto another branch whose PR merged exactly this commit: removing the folder (the branch stays) loses nothing.
+  // A moved area only counts as merged on that exact match, so the dialog never says "safe" next to a red button.
+  const movedMerged = Boolean(moved && !gitCheckFailed && pr?.state === 'MERGED' && pr.headRefOid
+    && headSha.toLowerCase() === pr.headRefOid.toLowerCase());
+  if (moved) prMergedCurrent = movedMerged;
   // Only verify live remote refs when commits are not already merged (avoids unnecessary `ls-remote` network calls).
   const pushed = (!gitCheckFailed && !prMergedCurrent && unmergedCommits !== 0) ? await pushedToRemote(w, headSha) : null;
   const commitsKept = !gitCheckFailed && (prMergedCurrent || unmergedCommits === 0 || pushed === true);
-  const safe = commitsKept && running.length === 0 && !moved && dirty === 0 && envRes.files.length === 0 && !envRes.incomplete;
+  const safe = commitsKept && running.length === 0 && (!moved || movedMerged) && dirty === 0 && envRes.files.length === 0 && !envRes.incomplete;
   const detached = Boolean(hs?.detached);
   const canDeleteBranch = Boolean(!gitCheckFailed && !moved && !detached && !ambiguousOwner && !externalBranch && branch && !isDefaultBranchName(branch, w.base));
   const result = {
@@ -2006,7 +2011,17 @@ export async function mergedStatesOf(repo, areas, { fresh = false } = {}) {
   }
   for (const w of areas) {
     const view = workspaceView(w.path);
-    if (!view || view.gone || view.moved) { out.set(w.path, { merged: false, pr: null }); continue; }
+    if (!view || view.gone) { out.set(w.path, { merged: false, pr: null }); continue; }
+    if (view.moved) {
+      // The AI (or the user) moved this folder onto another branch and merged that one: only an exact match with the
+      // merged PR's head counts, never local ancestry (a plain checkout of an old merged branch is not this area's work).
+      const cur = view.detached || isDefaultBranchName(view.current, w.base) ? null : view.current;
+      const curSha = cur ? readLocalRef(w.repo, cur) : null;
+      const curPr = cur ? prMap.get(cur) : null;
+      const hit = Boolean(curPr && curSha && curPr.headRefOid && curSha.toLowerCase() === curPr.headRefOid.toLowerCase());
+      out.set(w.path, hit ? { merged: true, pr: { number: curPr.number, url: curPr.url } } : { merged: false, pr: null });
+      continue;
+    }
     const headSha = readLocalRef(w.repo, view.branch);
     const pr = prMap.get(view.branch);
     if (pr && headSha && pr.headRefOid && headSha.toLowerCase() === pr.headRefOid.toLowerCase()) {
