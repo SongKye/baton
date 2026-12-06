@@ -5,14 +5,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-06
+
 ### Added
 - **Routines (Beta) — PC visual flow builder & natural-language drafting.** Open **Tools → Routines (Beta)** to create multi-CLI workflows from plain language (AI generates the steps, inputs, repeat loops, and human approval checkpoints) or edit them in a two-column visual flow editor with automatic previous-step output handoff and automatic loop verdict instructions. Launch saved routines or starters (including PR cross-review, work doc & upload, and Jira/issue → MCP report → upload) directly from chat via `@` mention (`Routines` tab) or **⋯ → Run routine**, with one-click CLI/model swapping before running and a two-column live run workspace.
 - **A terminal inside Baton.** Open a real terminal along the bottom of the page from **Tools → Skills → Install skills from a terminal**, **⋯ → Open a terminal in this folder** in a chat or project, or the **Terminal** button above Usage & limits in the sidebar (click again to fold it), and run skill or plugin install commands (`npx skills add …`, `claude plugin install …`) without leaving Baton. Arrow-key menus, prompts and Ctrl+C work as in a normal terminal, phones get Esc, Tab, Ctrl+C and arrow-key buttons, and terminals keep running across pages and reloads. Installed skills and MCP servers show up in Tools right away. Baton asks to confirm the first time. Works on Linux, WSL and macOS.
+- **Optional extensions for company or self-hosted setups.** Baton can load add-ons from `extensions/<id>/` (custom sign-in, API routes, CLI overrides, offline mode, catalog presets and UI slots) without touching core files. With no extensions present, nothing changes. See `docs/extensions.md`.
+- **Edit each CLI's permission files inside Baton.** Settings → **CLI permission files** opens Claude, Codex, Antigravity and OpenCode config files in an editor with syntax checks and a `.bak` backup, or starts a chat where the AI explains your active rules and helps change them.
+
+### Changed
+- **Simpler permission picker.** The Simple/Developer split and per-CLI default dropdowns are gone from Settings. Chats offer Read-only, Auto, Use my CLI settings (Claude, Codex, Antigravity) and Full access; OpenCode keeps three options because Auto already follows `opencode.json`.
 
 ### Security
 - **Other websites can no longer reach Baton through your browser.** Baton now answers only under its own name (`localhost`, `127.0.0.1` or your `*.ts.net` address), refuses requests sent from other sites, and accepts changes only as JSON. Before, only the terminal had these checks. If you open Baton under another name, add it with `BATON_ALLOWED_HOSTS`.
 
 ### Fixed
+- **Claude Code skill requests stay in chat history.** The text you typed after `/skill-name` no longer disappears when you reopen the chat.
+- **OpenCode JSONC configs are supported.** Baton can install or remove MCP servers and connect custom model providers in existing `opencode.jsonc` files while keeping your comments and settings.
 - **Merged work areas that moved to a new branch now offer cleanup.** If the AI started a new branch inside a work area and that branch's PR was merged, the Git tab now marks it **Merged** and suggests cleaning it up, like any other merged work area. Cleanup removes only the folder and keeps that branch. The ⚠ branch-switched badge stays as before.
 
 ## [0.17.0] - 2026-12-06
