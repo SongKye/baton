@@ -53,7 +53,7 @@ function safeResolveInside(baseDir, relPath) {
 function compileRoute(extId, subpath) {
   const norm = String(subpath || '').replace(/^\/+/, '').replace(/\/+$/, '');
   const full = norm ? `/api/ext/${extId}/${norm}` : `/api/ext/${extId}`;
-  const escaped = full.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\:(\w+)/g, '(?<$1>[^/]+)');
+  const escaped = full.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/:(\w+)/g, '(?<$1>[^/]+)');
   return { pattern: full, re: new RegExp(`^${escaped}$`) };
 }
 
