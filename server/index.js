@@ -194,15 +194,21 @@ route('GET', '/api/setup/jobs', async () => ({ jobs: runningJobs() }));
 // ---------- web terminal (#164): a real shell on this PC, shown in the browser ----------
 /**
  * The terminal runs whatever it is sent, so on top of the usual login check it refuses what another website could
- * make the browser send: a JSON body forces a CORS preflight (Baton never answers those), and a page that rebinds its
- * own domain to 127.0.0.1 still sends its own Host. Requests through Tailscale serve already carry a checked login.
+ * make the browser send. Only headers a page cannot set are trusted: a page that rebinds its own domain to 127.0.0.1
+ * still sends its own Host, and a cross-site request carries its own Origin. Through Tailscale serve the page is on
+ * the machine's *.ts.net name (Host may be that name or 127.0.0.1, depending on the proxy). A JSON body (see
+ * sameSiteJson) also forces a CORS preflight from other sites, which Baton never answers.
  */
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const hostnameOf = (h) => String(h || '').replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1').toLowerCase();
+const okHost = (h) => LOCAL_HOSTS.has(h) || h.endsWith('.ts.net');
 function sameSiteHost(req) {
-  if (req.headers['tailscale-user-login']) return true;
-  const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1').toLowerCase();
-  if (!['localhost', '127.0.0.1', '::1'].includes(host)) return false;
-  if (req.headers.origin) { try { if (new URL(req.headers.origin).host !== req.headers.host) return false; } catch { return false; } }
-  return true;
+  if (!okHost(hostnameOf(req.headers.host))) return false;
+  if (!req.headers.origin) return true; // same-origin GETs (the output stream) send none
+  let origin;
+  try { origin = new URL(req.headers.origin); } catch { return false; }
+  if (origin.host === req.headers.host) return true;
+  return Boolean(req.headers['tailscale-user-login']) && origin.protocol === 'https:' && origin.hostname.endsWith('.ts.net');
 }
 const sameSiteJson = (req) => /^application\/json\b/i.test(String(req.headers['content-type'] || '')) && sameSiteHost(req);
 const FORBIDDEN = [403, { error: 'forbidden' }];

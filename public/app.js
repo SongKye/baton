@@ -1,7 +1,7 @@
 // Baton — mobile-first PWA front-end (no build step).
 import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=5';
 import { createRoutinesUI } from './routines.js?v=7';
-import { createTerminalDock } from './terminal.js?v=2';
+import { createTerminalDock } from './terminal.js?v=3';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
 const $ = (s, el = document) => el.querySelector(s);

@@ -17,6 +17,7 @@ import { tr } from './i18n.js';
 const HELPER = path.join(ROOT, 'server', 'pty-helper.py');
 const MAX_TERMINALS = 8;
 const KEEP_CHARS = 400_000; // recent output replayed to a page that (re)connects
+const ENDED_KEEP_MS = 30 * 60_000;
 const terms = new Map();
 
 let backendCache = null;
@@ -98,6 +99,8 @@ export function openTerminal(cwd, { rows, cols } = {}) {
     push(decoder.end());
     t.exited = true; t.code = code;
     for (const l of t.listeners) { try { l({ exit: true, code }); } catch { /* ignore */ } }
+    // an ended terminal nobody closes (typed `exit` on another device) shouldn't keep its output forever
+    setTimeout(() => { if (terms.get(t.id) === t) terms.delete(t.id); }, ENDED_KEEP_MS).unref?.();
   };
   child.on('error', (e) => { push(`\r\n${e.message}\r\n`); end(-1); });
   child.on('close', (code) => end(code));

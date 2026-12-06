@@ -155,6 +155,7 @@ export function createTerminalDock(ctx) {
     const es = new EventSource(`/api/terminals/${tab.id}/stream?from=${tab.n}`);
     tab.es = es;
     es.onmessage = (m) => {
+      tab.fails = 0;
       const ev = JSON.parse(m.data);
       if (ev.reset) tab.term.reset();
       if (ev.o) tab.term.write(ev.o);
@@ -170,6 +171,8 @@ export function createTerminalDock(ctx) {
     es.onerror = () => {
       es.close();
       if (tab.exited || !tabs.includes(tab)) return;
+      // back off while Baton is unreachable (asleep laptop, lost network) instead of retrying every second forever
+      tab.fails = (tab.fails || 0) + 1;
       setTimeout(async () => {
         if (tab.exited || !tabs.includes(tab)) return;
         const d = await api('/api/terminals').catch(() => null);
@@ -181,7 +184,7 @@ export function createTerminalDock(ctx) {
           return;
         }
         connect(tab);
-      }, 1000);
+      }, Math.min(30_000, 1000 * 2 ** (tab.fails - 1)));
     };
   }
 
@@ -195,7 +198,10 @@ export function createTerminalDock(ctx) {
       tab.sending = true;
       const chunk = tab.sendQ; tab.sendQ = '';
       try { await api(`/api/terminals/${tab.id}/input`, { body: { data: chunk } }); }
-      catch (e) { toast(e.message, true); }
+      catch (e) { // one notice per burst, not one per keystroke batch
+        if (Date.now() - (tab.inputErrAt || 0) > 5000) toast(e.message, true);
+        tab.inputErrAt = Date.now();
+      }
       flush();
     };
     flush();
@@ -222,6 +228,8 @@ export function createTerminalDock(ctx) {
   }
 
   function addTab(x) {
+    const had = tabs.find((y) => y.id === x.id);
+    if (had) return had;
     const tab = { ...x, n: 0, exited: Boolean(x.exited) };
     tabs.push(tab);
     return tab;
@@ -261,7 +269,9 @@ export function createTerminalDock(ctx) {
     const live = (d?.terminals || []).filter((x) => !x.exited);
     if (!live.length) return;
     ensureDock();
+    const opened = tabs.length > 0; // the person already opened one while this was loading: keep it in front
     for (const x of live) addTab(x);
+    if (opened) { drawTabs(); return; }
     active = tabs[tabs.length - 1];
     folded = true;
     drawTabs();

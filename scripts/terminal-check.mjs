@@ -107,6 +107,10 @@ try {
   assert.equal(r.status, 403, 'refuses a rebound domain');
   r = await request('POST', '/api/terminals', { body: { cwd, ack: true }, headers: { origin: 'https://evil.example' } });
   assert.equal(r.status, 403, 'refuses another origin');
+  r = await request('POST', '/api/terminals', { body: { cwd, ack: true }, headers: { host: 'me.tail1.ts.net', origin: 'https://evil.ts.net' } });
+  assert.equal(r.status, 403, 'another tailnet name is another site');
+  r = await request('POST', '/api/terminals', { body: { cwd, ack: true }, headers: { host: 'me.tail1.ts.net', 'tailscale-user-login': 'x@y', origin: 'http://other.tail1.ts.net' } });
+  assert.equal(r.status, 403, 'a tailnet origin must be https');
   r = await request('POST', '/api/terminals', { body: { cwd: '/', ack: true } });
   assert.equal(r.status, 400, 'stays inside the home folder');
 
