@@ -11,6 +11,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Security
 - **Other websites can no longer reach Baton through your browser.** Baton now answers only under its own name (`localhost`, `127.0.0.1` or your `*.ts.net` address), refuses requests sent from other sites, and accepts changes only as JSON. Before, only the terminal had these checks. If you open Baton under another name, add it with `BATON_ALLOWED_HOSTS`.
 
+### Fixed
+- **Merged work areas that moved to a new branch now offer cleanup.** If the AI started a new branch inside a work area and that branch's PR was merged, the Git tab now marks it **Merged** and suggests cleaning it up, like any other merged work area. Cleanup removes only the folder and keeps that branch. The ⚠ branch-switched badge stays as before.
+
 ## [0.17.0] - 2026-12-06
 
 ### Added

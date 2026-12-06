@@ -889,6 +889,43 @@ try {
     wt.setPrListFn(null);
   }
 
+  // 1b. a work area the AI moved onto a new branch (named branch -> switch -c) whose PR merged: badge + safe cleanup,
+  // the moved branch itself is never deleted
+  const mMove = await wt.createWorkspace({ cwd: appDir, name: '옮겨간 작업', copySettings: false });
+  git(mMove.rawPath, 'branch', '-m', 'feat/move-orig');
+  assert.equal(wt.workspaceView(mMove.rawPath).branch, 'feat/move-orig', 'first AI rename is adopted');
+  git(mMove.rawPath, 'switch', '-qc', 'feat/move-next');
+  write(path.join(mMove.rawPath, 'next.txt'), 'next work\n');
+  git(mMove.rawPath, 'add', 'next.txt');
+  git(mMove.rawPath, 'commit', '-qm', 'next commit');
+  const mMoveSha = git(mMove.rawPath, 'rev-parse', 'HEAD');
+  assert.equal(wt.workspaceView(mMove.rawPath).moved, true, 'switching a named work area keeps the moved warning');
+  const movePr = { headRefName: 'feat/move-next', headRefOid: mMoveSha, number: 202, url: 'https://example.com/pr/202' };
+  wt.setPrListFn(async () => [movePr]);
+  wt.setPrStatusFn(async (_repo, br) => (br === 'feat/move-next' ? { state: 'MERGED', number: 202, url: movePr.url, title: 'next', headRefOid: mMoveSha } : null));
+  try {
+    const mvMap = await wt.mergedStatesOf(appDir, [wt.workspaceFor(mMove.rawPath)], { fresh: true });
+    assert.equal(mvMap.get(mMove.rawPath)?.merged, true, 'moved work area whose current branch PR merged is marked merged');
+    assert.equal(mvMap.get(mMove.rawPath)?.pr?.number, 202);
+    const mvCheck = await wt.inspectWorkspaceForRemoval(mMove.rawPath);
+    assert.equal(mvCheck.moved, true);
+    assert.equal(mvCheck.prMergedCurrent, true);
+    assert.equal(mvCheck.safe, true, 'merged moved work area can be cleaned up without force');
+    assert.equal(mvCheck.canDeleteBranch, false, 'the moved-to branch is never offered for deletion');
+    git(mMove.rawPath, 'commit', '--allow-empty', '-qm', 'after merge');
+    const mvMap2 = await wt.mergedStatesOf(appDir, [wt.workspaceFor(mMove.rawPath)], { fresh: true });
+    assert.equal(mvMap2.get(mMove.rawPath)?.merged, false, 'a commit after the merge clears the moved badge');
+    const mvCheck2 = await wt.inspectWorkspaceForRemoval(mMove.rawPath);
+    assert.equal(mvCheck2.prMergedCurrent, false);
+    assert.equal(mvCheck2.safe, false, 'moved work area with commits after the merge still needs confirmation');
+    const mvRemoved = await wt.removeWorkspace(mMove.rawPath, { force: true, deleteBranch: true, confirmToken: mvCheck2.confirmToken });
+    assert.equal(mvRemoved.branchDeleted, false);
+    assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/feat/move-next'], { cwd: appDir }).status, 0, 'moved-to branch is kept');
+  } finally {
+    wt.setPrListFn(null);
+    wt.setPrStatusFn(null);
+  }
+
   // 2. inspectRepoSync & syncRepoFastForward: safe --ff-only sync allows non-conflicting untracked files,
   // blocks on RUNNING / tracked DIRTY / colliding untracked MERGE_FAILED / DIVERGED
   const syncClone = path.join(ws, 'sync-clone');
