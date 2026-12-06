@@ -1,11 +1,15 @@
 // Web Push (VAPID) — works on iOS 16.4+ when Baton is added to the home screen.
-import webpush from 'web-push';
+import * as webPushModule from 'web-push';
 import { getKV, setKV, listPushSubs, removePushSub, addEvent } from './store.js';
 import { tr } from './i18n.js';
 
+// web-push 4 is ESM with named exports; 3.x is CommonJS (exports live on `default`).
+// Supporting both keeps the server booting if code is updated before `npm ci` runs.
+const { generateVAPIDKeys, sendNotification, setVapidDetails } = webPushModule.default ?? webPushModule;
+
 let keys = getKV('vapid');
 if (!keys) {
-  keys = webpush.generateVAPIDKeys();
+  keys = generateVAPIDKeys();
   setKV('vapid', keys);
 }
 // Apple's push service rejects `mailto:…@localhost` subjects (403 BadJwtToken); use Baton's own https origin.
@@ -25,14 +29,14 @@ export async function notify({ kind, title, body, url, tag }) {
   addEvent(kind, title, body, url);
   const payload = JSON.stringify({ title, body, url, tag: tag || kind });
   const subs = listPushSubs();
-  webpush.setVapidDetails(vapidSubject(), keys.publicKey, keys.privateKey);
+  setVapidDetails(vapidSubject(), keys.publicKey, keys.privateKey);
   const proxy = process.env.HTTPS_PROXY || process.env.https_proxy || undefined;
   const opts = { TTL: 6 * 3600, urgency: kind === 'nudge' ? 'low' : 'normal', ...(proxy ? { proxy } : {}) };
   await Promise.all(subs.map(async (s) => {
     // Network errors (no HTTP status) are usually transient — retry a few times before giving up.
     for (let attempt = 0; ; attempt++) {
       try {
-        const r = await webpush.sendNotification(s, payload, opts);
+        const r = await sendNotification(s, payload, opts);
         console.log('[push] sent', kind, r.statusCode, new URL(s.endpoint).host);
         return;
       } catch (e) {
