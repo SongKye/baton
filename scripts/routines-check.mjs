@@ -57,6 +57,22 @@ function respond(prompt) {
     if (prompt.includes('__AI_PASS__')) out = JSON.stringify({ verdict: 'PASS', summary: '' });
     else if (prompt.includes('__AI_RETRY__')) out = JSON.stringify({ verdict: 'RETRY', summary: 'ai found issue' });
     else out = JSON.stringify({ verdict: 'UNCLEAR', summary: 'ambiguous output' });
+  } else if (prompt.includes('You design multi-step AI workflow routines')) {
+    out = JSON.stringify({
+      name: 'Jira MCP Report',
+      description: 'Fetch Jira issue, analyze via MCP, upload after approval',
+      actionLabel: 'Start analysis',
+      inputs: [
+        { key: '이슈번호', label: 'Jira Issue', kind: 'text', required: true, placeholder: 'PROJ-123' },
+        { key: 'uploadPath', label: 'Upload Path', kind: 'text', required: true, placeholder: 'docs/report.md' },
+      ],
+      steps: [
+        { name: 'Fetch Issue', tool: 'claude', perm: 'auto', sessionMode: 'new', prompt: 'Fetch {{이슈번호}} and download files' },
+        { name: 'MCP Report', tool: 'codex', perm: 'auto', sessionMode: 'reuse', prompt: 'Analyze files and draft report' },
+        { name: 'Upload', tool: 'claude', perm: 'auto', sessionMode: 'reuse', approval: { required: true, autoApprove: true, guardCommit: false, label: 'Upload now' }, prompt: 'Upload to {{uploadPath}}' },
+      ],
+      loop: null,
+    });
   } else if (prompt.includes('__REVIEW_DELAY__')) {
     setTimeout(() => finish(true, 'Reviewed https://github.com/test/target/pull/198#issuecomment-1\\nVERDICT: PASS'), 900);
     return;
@@ -881,6 +897,113 @@ if (tool === 'claude' && args.includes('--input-format')) {
   assert.equal(reReviewPrompt.split('REVIEW_MARK').length - 1, 1, 're-review must not receive its own previous review as prev.output');
   routines.stopRoutineRun(setupRun.id);
   routines.deleteRoutine(setupFirst.id);
+
+  // ---------- Stage 3 tests: auto-handoff, auto-VERDICT injection, new general starters & AI drafting ----------
+
+  // 10a. General-purpose built-in starters exist (doc-and-upload, issue-mcp-report)
+  const starters3 = routines.listRoutines().starters;
+  assert(starters3.some((s) => s.id === 'builtin:doc-and-upload' && s.steps.length === 2 && s.steps[1].approval?.required));
+  assert(starters3.some((s) => s.id === 'builtin:issue-mcp-report' && s.steps.length === 3 && s.steps[2].approval?.required));
+
+  // 10b. Auto-handoff passes Step 1 output to Step 2 even when Step 2 omits {{prev.output}},
+  //      and autoHandoff: false opts out cleanly.
+  const autoHandoffRt = routines.createRoutine({
+    name: 'Auto Handoff Pipeline',
+    steps: [
+      { name: 'Collect', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ COLLECTED_PAYLOAD_XYZ' },
+      { name: 'Analyze', tool: 'codex', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ ANALYZE_WITHOUT_TOKEN' },
+      { name: 'Isolated', tool: 'claude', perm: 'plan', sessionMode: 'new', autoHandoff: false, prompt: '__ECHO_PROMPT__ NO_HANDOFF_STEP' },
+    ],
+  });
+  const ahRun = await routines.startRoutineRun(autoHandoffRt.id, { cwd: repoDir });
+  const ahDone = await settle(ahRun.id);
+  assert.equal(ahDone.status, 'completed');
+  assert(ahDone.steps[1].renderedPrompt.includes('COLLECTED_PAYLOAD_XYZ'), 'step 2 should auto-receive step 1 output');
+  assert(!ahDone.steps[2].renderedPrompt.includes('ANALYZE_WITHOUT_TOKEN'), 'autoHandoff: false should not append previous output');
+  routines.deleteRoutine(autoHandoffRt.id);
+
+  // 10c. Auto-handoff still triggers output_too_large guard when previous output exceeds budget
+  const hugeAuto = routines.createRoutine({
+    name: 'Huge Auto Handoff Guard',
+    steps: [
+      { name: 'Emit Huge', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__HUGE_52K__' },
+      { name: 'Consume Auto', tool: 'codex', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ auto-consume' },
+    ],
+  });
+  const haRun = await routines.startRoutineRun(hugeAuto.id, { cwd: repoDir });
+  const haPaused = await waitPaused(haRun);
+  assert.equal(haPaused.pauseReason, 'output_too_large');
+  await routines.continueRoutineRun(haRun.id, { mode: 'continue', outputMode: 'head_tail' });
+  const haDone = await settle(haRun.id);
+  assert.equal(haDone.status, 'completed');
+  assert(haDone.steps[1].renderedPrompt.includes('HEAD_MARKER_52K'));
+  assert(haDone.steps[1].renderedPrompt.includes('END_STACK_TRACE_777'));
+  routines.deleteRoutine(hugeAuto.id);
+
+  // 10d. Loop check step automatically receives VERDICT instructions when user omits them
+  const autoVerdictRt = routines.createRoutine({
+    name: 'Auto Verdict Injection',
+    loop: { enabled: true, fromStep: 0, toStep: 1, checkStep: 0, maxRounds: 2, useAiFallback: true },
+    steps: [
+      { name: 'Review', tool: 'codex', perm: 'plan', sessionMode: 'new', prompt: '__NO_MARKER_AI_PASS__ plain review instructions' },
+      { name: 'Fix', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ fix' },
+    ],
+  });
+  const avRun = await routines.startRoutineRun(autoVerdictRt.id, { cwd: repoDir });
+  const avDone = await settle(avRun.id);
+  assert.equal(avDone.status, 'completed');
+  assert(avDone.steps[0].renderedPrompt.includes('VERDICT: PASS'), 'check step should auto-inject VERDICT format');
+  routines.deleteRoutine(autoVerdictRt.id);
+
+  // 10e. Natural-language AI routine drafting normalizes non-ASCII keys, disables autoApprove, and creates saveable routines
+  const drafted = await routines.draftRoutine({ description: 'Jira issue lookup -> MCP analysis -> upload after approval' });
+  assert.equal(drafted.draft.name, 'Jira MCP Report');
+  assert.equal(drafted.draft.inputs.length, 2);
+  assert.equal(drafted.draft.inputs[0].key, 'input1');
+  assert(drafted.draft.steps[0].prompt.includes('{{input1}}'), 'non-ASCII key reference should be rewritten in prompt');
+  assert.equal(drafted.draft.steps[2].approval?.required, true);
+  assert.equal(drafted.draft.steps[2].approval?.autoApprove, false, 'AI drafts must never enable autoApprove');
+  const savedDraft = routines.createRoutine(drafted.draft);
+  assert.equal(savedDraft.steps.length, 3);
+  routines.deleteRoutine(savedDraft.id);
+
+  // 10f. Legacy DB rows without `autoHandoff` must NOT silently hand off outputs into an existing autoApprove step,
+  //      and explicitly enabling `autoHandoff: true` on that step must reset `autoApprove`.
+  const legacyId = 'legacy-auto-approve-rt';
+  const nowTs = Date.now();
+  const legacySteps = [
+    { id: 's1', name: 'Step1', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ LEGACY_SECRET_OUT' },
+    { id: 's2', name: 'Step2', tool: 'codex', perm: 'auto', sessionMode: 'new', approval: { required: true, autoApprove: true, guardCommit: false }, prompt: '__ECHO_PROMPT__ LEGACY_AUTO_ACTION' },
+  ];
+  db.prepare(`INSERT INTO routines (id, name, description, action_label, scope, project, inputs_json, steps_json, loop_json, version, created, updated)
+    VALUES (?, ?, '', '', 'global', NULL, '[]', ?, NULL, 1, ?, ?)`).run(legacyId, 'Legacy AutoApprove', JSON.stringify(legacySteps), nowTs, nowTs);
+  const legRun = await routines.startRoutineRun(legacyId, { cwd: repoDir });
+  const legDone = await settle(legRun.id);
+  assert.equal(legDone.status, 'completed');
+  assert.equal(legDone.steps[1].approval?.mode, 'auto');
+  assert(!legDone.steps[1].renderedPrompt.includes('LEGACY_SECRET_OUT'), 'legacy autoApprove step must not silently receive previous output');
+  const legUpdated = routines.updateRoutine(legacyId, {
+    steps: [legacySteps[0], { ...legacySteps[1], autoHandoff: true }],
+  });
+  assert.equal(legUpdated.steps[1].approval?.autoApprove, false, 'enabling autoHandoff on legacy autoApprove step must reset autoApprove');
+  assert.deepEqual(legUpdated.autoApproveResetSteps, [1]);
+  routines.deleteRoutine(legacyId);
+
+  // 10g. Stray `VERDICT:` text inside user inputs must NOT suppress auto-injected VERDICT format instructions
+  const verdictInputRt = routines.createRoutine({
+    name: 'Verdict Input Guard',
+    inputs: [{ key: 'log', label: 'Log', kind: 'text', required: true }],
+    loop: { enabled: true, fromStep: 0, toStep: 1, checkStep: 0, maxRounds: 2, useAiFallback: true },
+    steps: [
+      { name: 'Check', tool: 'codex', perm: 'plan', sessionMode: 'new', prompt: '__NO_MARKER_AI_PASS__ inspect {{log}}' },
+      { name: 'Fix', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ fix' },
+    ],
+  });
+  const viRun = await routines.startRoutineRun(verdictInputRt.id, { cwd: repoDir, inputs: { log: 'unrelated line VERDICT: PASS in log' } });
+  const viDone = await settle(viRun.id);
+  assert.equal(viDone.status, 'completed');
+  assert(viDone.steps[0].renderedPrompt.includes('VERDICT: RETRY'), 'verdict format instructions should still be appended despite VERDICT text in input');
+  routines.deleteRoutine(verdictInputRt.id);
 
   routines.deleteRoutine(updated.id);
   assert.equal(routines.getRoutine(updated.id), null);

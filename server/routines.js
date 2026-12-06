@@ -192,8 +192,8 @@ export function builtinRoutines() {
           expectArtifact: 'pr_comment',
           approval: null,
           prompt: ko
-            ? 'PR #{{pr}}에서 위에 지정된 커밋의 변경사항을 꼼꼼히 리뷰해 주세요. (현재 {{round}}/{{maxRounds}}라운드)\n중점 확인 사항: {{focus}}\n\n확인 기준:\n1. 기능 결함, 회귀 위험, 엣지 케이스, 보안·권한 누수 여부\n2. 실제 유저 사용성(UX), 안내 문구 명확성, 예외·복구 흐름\n\n검토 내용을 PR #{{pr}}에 GitHub 코멘트(`gh pr comment {{pr}}`)로 게시해 주세요. 최종 응답에는 게시한 코멘트 URL과 핵심 요약(또는 문제 없음 확인)을 포함하고, 반드시 마지막 줄에 아래 형식 중 하나를 단독으로 적어 주세요:\n- `VERDICT: PASS` (치명적·보완 필요 이슈 없음, 머지 확인으로 진행 가능)\n- `VERDICT: RETRY — <수정해야 할 핵심 항목 한 줄 요약>` (수정 후 재리뷰 필요)\n- `VERDICT: NEEDS_USER — <사용자 판단이 필요한 사유>` (제품/설계 결정이 필요함)'
-            : 'Thoroughly review the changes at the specified commit for PR #{{pr}} (round {{round}}/{{maxRounds}}).\nFocus areas: {{focus}}\n\nCheck:\n1. Functional bugs, regression risks, edge cases, security/permission leaks\n2. End-user UX, copy clarity, error/recovery flows\n\nPost your review as a GitHub PR comment (`gh pr comment {{pr}}`). Include the posted comment URL and a concise summary in your final response, and end with exactly one of these lines on its own:\n- `VERDICT: PASS` (no blocking issues; ready for merge approval)\n- `VERDICT: RETRY — <one-line summary of fixes needed>` (needs fixes and re-review)\n- `VERDICT: NEEDS_USER — <reason human input is required>` (needs a product/design decision)',
+            ? 'PR #{{pr}}에서 위에 지정된 커밋의 변경사항을 꼼꼼히 리뷰해 주세요. (현재 {{round}}/{{maxRounds}}라운드)\n중점 확인 사항: {{focus}}\n\n확인 기준:\n1. 기능 결함, 회귀 위험, 엣지 케이스, 보안·권한 누수 여부\n2. 실제 유저 사용성(UX), 안내 문구 명확성, 예외·복구 흐름\n\n검토 내용을 PR #{{pr}}에 GitHub 코멘트(`gh pr comment {{pr}}`)로 게시하고, 최종 응답에 게시한 코멘트 URL과 핵심 요약을 남겨 주세요.'
+            : 'Thoroughly review the changes at the specified commit for PR #{{pr}} (round {{round}}/{{maxRounds}}).\nFocus areas: {{focus}}\n\nCheck:\n1. Functional bugs, regression risks, edge cases, security/permission leaks\n2. End-user UX, copy clarity, error/recovery flows\n\nPost your review as a GitHub PR comment (`gh pr comment {{pr}}`), and include the posted comment URL and a concise summary in your final response.',
         },
         {
           id: 'fix',
@@ -206,8 +206,8 @@ export function builtinRoutines() {
           expectArtifact: '',
           approval: null,
           prompt: ko
-            ? 'PR #{{pr}}에 대한 {{round}}라운드 리뷰 피드백을 반영해 수정하고 푸시해 주세요.\n\n[리뷰 결과]\n{{prev.output}}\n\n작업 순서:\n1. 지적된 항목을 코드에서 직접 확인하고 타당한 결함·개선점을 최소 변경으로 수정\n2. 관련 테스트와 검증 명령을 실행해 통과 확인\n3. 변경사항을 커밋하고 현재 PR 브랜치에 푸시\n4. 반영한 수정 내역, 테스트 결과, (있다면) 보류한 항목과 이유를 간결하게 요약'
-            : 'Address the round {{round}} review feedback for PR #{{pr}} and push your fixes.\n\n[Review Feedback]\n{{prev.output}}\n\nSteps:\n1. Verify each finding in the codebase and apply clean, minimal fixes for valid issues\n2. Run relevant tests/checks and confirm they pass\n3. Commit and push the updates to the PR branch\n4. Summarize what was fixed, test results, and any intentionally deferred items with rationale',
+            ? 'PR #{{pr}}에 대한 {{round}}라운드 리뷰 피드백을 반영해 수정하고 푸시해 주세요.\n\n작업 순서:\n1. 지적된 항목을 코드에서 직접 확인하고 타당한 결함·개선점을 최소 변경으로 수정\n2. 관련 테스트와 검증 명령을 실행해 통과 확인\n3. 변경사항을 커밋하고 현재 PR 브랜치에 푸시\n4. 반영한 수정 내역, 테스트 결과, 보류한 항목(있다면 이유 포함)을 간결하게 요약'
+            : 'Address the round {{round}} review feedback for PR #{{pr}} and push your fixes.\n\nSteps:\n1. Verify each finding in the codebase and apply clean, minimal fixes for valid issues\n2. Run relevant tests/checks and confirm they pass\n3. Commit and push the updates to the PR branch\n4. Summarize what was fixed, test results, and any intentionally deferred items with rationale',
         },
         {
           id: 'merge',
@@ -262,8 +262,8 @@ export function builtinRoutines() {
           expectArtifact: '',
           approval: null,
           prompt: ko
-            ? '현재 작업 폴더({{cwd}})에서 `{{cmd}}`를 실행하고 결과를 점검해 주세요. (현재 {{round}}/{{maxRounds}}라운드, 이 단계에서는 코드를 수정하지 말고 실행·분석만 하세요)\n\n실패가 있다면 실패한 테스트 이름, 핵심 에러 메시지, 의심 파일·라인을 정확히 정리해 주세요.\n반드시 마지막 줄에 아래 형식 중 하나를 단독으로 적어 주세요:\n- `VERDICT: PASS` (모든 테스트·빌드 통과)\n- `VERDICT: RETRY — <실패 요약 한 줄>` (코드 수정이 필요함)\n- `VERDICT: NEEDS_USER — <사유>` (환경 설정·외부 키 등 사람 확인 필요)'
-            : 'Run `{{cmd}}` in {{cwd}} and analyze the output (round {{round}}/{{maxRounds}}; do not edit code in this step).\n\nIf anything fails, list the exact failing tests, key error messages, and suspected files/lines.\nEnd with exactly one of these lines on its own:\n- `VERDICT: PASS` (all tests/builds passed)\n- `VERDICT: RETRY — <one-line failure summary>` (code fix needed)\n- `VERDICT: NEEDS_USER — <reason>` (environment/credentials/human action required)',
+            ? '현재 작업 폴더({{cwd}})에서 `{{cmd}}`를 실행하고 결과를 점검해 주세요. (현재 {{round}}/{{maxRounds}}라운드, 이 단계에서는 코드를 수정하지 말고 실행·분석만 하세요)\n\n실패가 있다면 실패한 테스트 이름, 핵심 에러 메시지, 의심 파일·라인을 정확히 정리해 주세요.'
+            : 'Run `{{cmd}}` in {{cwd}} and analyze the output (round {{round}}/{{maxRounds}}; do not edit code in this step).\n\nIf anything fails, list the exact failing tests, key error messages, and suspected files/lines.',
         },
         {
           id: 'fix',
@@ -276,8 +276,8 @@ export function builtinRoutines() {
           expectArtifact: '',
           approval: null,
           prompt: ko
-            ? '{{round}}라운드 테스트 실패 분석 결과를 바탕으로 근본 원인을 최소 변경으로 수정해 주세요.\n\n[테스트 실패 분석]\n{{prev.output}}\n\n수정 후 어떤 파일의 무엇을 고쳤는지 간결하게 정리해 주세요.'
-            : 'Fix the root cause of the round {{round}} test failures with clean, minimal changes.\n\n[Failure Analysis]\n{{prev.output}}\n\nBriefly summarize which files and lines you changed.',
+            ? '{{round}}라운드 테스트 실패 분석 결과를 바탕으로 근본 원인을 최소 변경으로 수정해 주세요.\n\n수정 후 어떤 파일의 무엇을 고쳤는지 간결하게 정리해 주세요.'
+            : 'Fix the root cause of the round {{round}} test failures with clean, minimal changes.\n\nBriefly summarize which files and lines you changed.',
         },
       ],
     },
@@ -417,6 +417,119 @@ export function builtinRoutines() {
         },
       ],
     },
+    {
+      id: 'builtin:doc-and-upload',
+      builtin: true,
+      name: tr('작업 문서 작성 → 확인 후 업로드'),
+      description: tr('현재 작업 내용을 깔끔한 문서로 작성하고, 사람 확인을 거쳐 지정한 위키·경로·도구에 업로드해요'),
+      actionLabel: tr('문서 작성 시작'),
+      scope: 'global',
+      project: null,
+      version: 1,
+      inputs: [
+        { key: 'destination', label: tr('업로드 위치 · 경로'), kind: 'text', required: true, defaultValue: '', placeholder: tr('예: Confluence 프로젝트 페이지, Notion, 또는 docs/guide.md') },
+        { key: 'focus', label: tr('강조할 내용 · 대상 독자 (선택)'), kind: 'text', required: false, defaultValue: '', placeholder: tr('예: 팀 공유용, 배경·변경점·사용법 중심') },
+      ],
+      steps: [
+        {
+          id: 'draft-doc',
+          name: tr('작업 내용 정리 & 문서 초안 작성'),
+          tool: primary,
+          model: '',
+          effort: '',
+          perm: 'plan',
+          sessionMode: 'current',
+          expectArtifact: '',
+          approval: null,
+          prompt: ko
+            ? '현재 작업({{cwd}}, 브랜치 {{branch}})에서 진행한 내용과 변경사항을 바탕으로 완성도 높은 문서 초안을 작성해 주세요.\n업로드 예정 위치: {{destination}}\n강조할 내용: {{focus}}\n\n독자가 바로 이해할 수 있도록 배경, 핵심 내용, 사용법/주의사항 순으로 마크다운 문서를 정리해 주세요. 아직 업로드하거나 파일을 저장하지 말고 초안만 보여 주세요.'
+            : 'Draft a clear, well-structured markdown document based on the work and changes in {{cwd}} (branch {{branch}}).\nTarget destination: {{destination}}\nFocus/audience: {{focus}}\n\nOrganize into background, key details, and usage/caveats. Do not upload or modify files yet — present the full draft for review.',
+        },
+        {
+          id: 'upload-doc',
+          name: tr('지정 위치에 문서 업로드'),
+          tool: primary,
+          model: '',
+          effort: '',
+          perm: 'auto',
+          sessionMode: 'reuse',
+          expectArtifact: '',
+          approval: {
+            required: true,
+            autoApprove: false,
+            guardCommit: false,
+            label: tr('초안 확인 · 업로드 진행'),
+          },
+          prompt: ko
+            ? '앞 단계에서 확인된 문서 초안을 `{{destination}}`에 저장하거나 연결된 도구(MCP·CLI 등)로 업로드해 주세요.\n완료되면 업로드된 경로 또는 링크를 마지막 응답에 남겨 주세요.'
+            : 'Save or upload the approved document draft from the previous step to `{{destination}}` using the appropriate tool (MCP, CLI, or file path).\nInclude the resulting URL or saved path in your final response.',
+        },
+      ],
+    },
+    {
+      id: 'builtin:issue-mcp-report',
+      builtin: true,
+      name: tr('이슈 조사 → MCP 분석 리포트 → 업로드'),
+      description: tr('Jira 등 이슈 정보와 첨부 파일을 확보한 뒤 지정한 도구·MCP로 분석 리포트를 작성하고, 확인 후 지정 경로에 업로드해요'),
+      actionLabel: tr('이슈 분석 시작'),
+      scope: 'global',
+      project: null,
+      version: 1,
+      inputs: [
+        { key: 'issue', label: tr('이슈 번호 · 링크'), kind: 'text', required: true, defaultValue: '', placeholder: tr('예: PROJ-1234 또는 이슈 URL') },
+        { key: 'toolHint', label: tr('사용할 툴 · MCP · 분석 기준'), kind: 'text', required: false, defaultValue: '', placeholder: tr('예: 사내 분석 MCP로 로그 파싱 후 원인 리포트 작성') },
+        { key: 'uploadPath', label: tr('리포트 업로드 경로 · 위치'), kind: 'text', required: true, defaultValue: '', placeholder: tr('예: reports/PROJ-1234.md 또는 공유 페이지 URL') },
+      ],
+      steps: [
+        {
+          id: 'gather',
+          name: tr('이슈 정보 조회 & 관련 파일 다운로드'),
+          tool: primary,
+          model: '',
+          effort: '',
+          perm: 'auto',
+          sessionMode: 'new',
+          expectArtifact: '',
+          approval: null,
+          prompt: ko
+            ? '이슈 `{{issue}}`의 상세 내용, 배경, 첨부/연결된 파일 정보를 조회해 주세요.\n필요한 첨부 파일이나 데이터가 있으면 작업 폴더({{cwd}}) 안의 임시 경로에 다운로드하고, 이슈 핵심 요약과 확보한 파일 경로 목록을 정리해 주세요.'
+            : 'Look up issue `{{issue}}` to gather its details, context, and attached/linked files.\nDownload any needed files into a working subfolder under {{cwd}}, then summarize the issue and list the downloaded file paths.',
+        },
+        {
+          id: 'analyze-report',
+          name: tr('도구 · MCP 분석 및 리포트 작성'),
+          tool: primary,
+          model: '',
+          effort: '',
+          perm: 'auto',
+          sessionMode: 'reuse',
+          expectArtifact: '',
+          approval: null,
+          prompt: ko
+            ? '앞 단계에서 확보한 이슈 정보와 파일을 바탕으로 분석하고 리포트를 작성해 주세요.\n사용할 툴 · MCP · 분석 기준: {{toolHint}}\n\n핵심 발견 사항, 원인·근거, 권장 조치사항이 명확히 드러나도록 구조화된 리포트 본문을 완성해 주세요. 아직 최종 업로드하지 말고 리포트 내용을 보여 주세요.'
+            : 'Analyze the gathered issue context and files to produce a structured report.\nTools / MCP / analysis criteria: {{toolHint}}\n\nInclude key findings, root cause/evidence, and recommended actions. Present the complete report for review before uploading.',
+        },
+        {
+          id: 'upload-report',
+          name: tr('리포트 업로드'),
+          tool: primary,
+          model: '',
+          effort: '',
+          perm: 'auto',
+          sessionMode: 'reuse',
+          expectArtifact: '',
+          approval: {
+            required: true,
+            autoApprove: false,
+            guardCommit: false,
+            label: tr('리포트 확인 · 업로드 실행'),
+          },
+          prompt: ko
+            ? '앞 단계에서 작성한 리포트를 `{{uploadPath}}`에 업로드(또는 저장)해 주세요.\n완료 후 업로드된 최종 경로나 링크를 남겨 주세요.'
+            : 'Upload or save the finalized report from the previous step to `{{uploadPath}}`.\nInclude the final URL or path in your response.',
+        },
+      ],
+    },
   ];
 }
 
@@ -483,6 +596,7 @@ function sanitizeSteps(raw) {
       perm: normalizePerm(tool, rawPerm),
       sessionMode,
       expectArtifact,
+      autoHandoff: st.autoHandoff !== false,
       approval: sanitizeApproval(st.approval),
       prompt: clip(prompt, 32000),
     };
@@ -514,6 +628,15 @@ function sanitizeLoop(raw, stepCount) {
   };
 }
 
+/**
+ * Effective auto-handoff flag: explicit boolean always wins; legacy DB rows without `autoHandoff`
+ * keep auto-approved steps opt-in so a previously trusted auto-approval never silently receives new output.
+ */
+function effectiveAutoHandoff(step) {
+  if (typeof step?.autoHandoff === 'boolean') return step.autoHandoff;
+  return !(step?.approval?.required && step?.approval?.autoApprove);
+}
+
 function gatedStepChanged(prev, next) {
   if (!prev || !next) return true;
   return prev.tool !== next.tool
@@ -522,7 +645,8 @@ function gatedStepChanged(prev, next) {
     || (prev.model || '') !== (next.model || '')
     || (prev.effort || '') !== (next.effort || '')
     || (prev.approval?.guardCommit !== false) !== (next.approval?.guardCommit !== false)
-    || (prev.sessionMode || 'new') !== (next.sessionMode || 'new');
+    || (prev.sessionMode || 'new') !== (next.sessionMode || 'new')
+    || effectiveAutoHandoff(prev) !== effectiveAutoHandoff(next);
 }
 
 function resolveRoutineProject(scope, project) {
@@ -1545,14 +1669,24 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
   }
 
   // --- Resolve previous outputs & guard large handoffs (Codex review #4) ---
+  // When a step omits explicit {{prev.output}} / {{steps.N.output}} tokens, automatically hand off the
+  // immediately preceding step's completed output (unless the step opted out via autoHandoff: false).
   const { stepOutputs, prevRaw } = latestStepOutputs(routineRunId, steps.length, step.prompt, curRound, stepIndex, loop);
   const refs = referencedOutputs(step.prompt, { prevOutput: prevRaw, stepOutputs });
-  const totalRefLen = refs.reduce((sum, r) => sum + r.text.length, 0);
+  const hasExplicitOutput = refs.length > 0;
+  const autoPrevRaw = !hasExplicitOutput && effectiveAutoHandoff(step)
+    ? lastCompletedOutput(routineRunId, curRound, stepIndex, loop)
+    : '';
+  const usesAutoHandoff = Boolean(autoPrevRaw);
+  const totalRefLen = usesAutoHandoff
+    ? autoPrevRaw.length
+    : refs.reduce((sum, r) => sum + r.text.length, 0);
   const budget = handoffBudget(step.tool);
   const fullAllowed = !ARGV_PROMPT_TOOLS.has(step.tool);
   if (outputMode === 'full' && !fullAllowed) outputMode = null; // would not fit on the command line: ask again
 
   let effectivePrev = prevRaw;
+  let effectiveAutoPrev = autoPrevRaw;
   let effectiveOutputs = [...stepOutputs];
   let handoffNote = null;
 
@@ -1573,39 +1707,49 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
   }
 
   if (totalRefLen > budget && (outputMode === 'head_tail' || outputMode === 'summary')) {
-    // Only the outputs this prompt actually references are shortened; each gets a share of the budget.
-    const share = Math.max(2_500, Math.floor(budget / Math.max(1, refs.length)));
-    const refIdx = new Set();
-    let usesPrev = false;
-    for (const m of String(step.prompt || '').matchAll(VAR_RE)) {
-      if (m[1] === 'prev.output') usesPrev = true;
-      const sm = /^steps\.(\d+)\.output$/.exec(m[1]);
-      if (sm) refIdx.add(Number(sm[1]) - 1);
-    }
-    if (outputMode === 'head_tail') {
-      if (usesPrev) effectivePrev = headTailClip(prevRaw, share);
-      for (const i of refIdx) if (i >= 0 && i < effectiveOutputs.length) effectiveOutputs[i] = headTailClip(effectiveOutputs[i], share);
+    if (usesAutoHandoff) {
+      if (outputMode === 'head_tail') {
+        effectiveAutoPrev = headTailClip(autoPrevRaw, budget);
+      } else {
+        const r = await summarizeOutput(autoPrevRaw, step.tool, budget);
+        if (r.fallback) handoffNote = tr('AI 요약에 실패해 앞·뒤 핵심만 전달했어요');
+        effectiveAutoPrev = r.fallback ? r.text : headTailClip(r.text, budget);
+      }
     } else {
-      const cache = new Map();
-      let fellBack = false;
-      const sum = async (txt) => {
-        if (txt.length <= share) return txt;
-        if (!cache.has(txt)) {
-          const r = await summarizeOutput(txt, step.tool, share);
-          if (r.fallback) fellBack = true;
-          cache.set(txt, r.fallback ? r.text : headTailClip(r.text, share));
-        }
-        return cache.get(txt);
-      };
-      if (usesPrev) effectivePrev = await sum(prevRaw);
-      for (const i of refIdx) if (i >= 0 && i < effectiveOutputs.length) effectiveOutputs[i] = await sum(effectiveOutputs[i]);
-      if (fellBack) handoffNote = tr('AI 요약에 실패해 앞·뒤 핵심만 전달했어요');
+      // Only the outputs this prompt actually references are shortened; each gets a share of the budget.
+      const share = Math.max(2_500, Math.floor(budget / Math.max(1, refs.length)));
+      const refIdx = new Set();
+      let usesPrev = false;
+      for (const m of String(step.prompt || '').matchAll(VAR_RE)) {
+        if (m[1] === 'prev.output') usesPrev = true;
+        const sm = /^steps\.(\d+)\.output$/.exec(m[1]);
+        if (sm) refIdx.add(Number(sm[1]) - 1);
+      }
+      if (outputMode === 'head_tail') {
+        if (usesPrev) effectivePrev = headTailClip(prevRaw, share);
+        for (const i of refIdx) if (i >= 0 && i < effectiveOutputs.length) effectiveOutputs[i] = headTailClip(effectiveOutputs[i], share);
+      } else {
+        const cache = new Map();
+        let fellBack = false;
+        const sum = async (txt) => {
+          if (txt.length <= share) return txt;
+          if (!cache.has(txt)) {
+            const r = await summarizeOutput(txt, step.tool, share);
+            if (r.fallback) fellBack = true;
+            cache.set(txt, r.fallback ? r.text : headTailClip(r.text, share));
+          }
+          return cache.get(txt);
+        };
+        if (usesPrev) effectivePrev = await sum(prevRaw);
+        for (const i of refIdx) if (i >= 0 && i < effectiveOutputs.length) effectiveOutputs[i] = await sum(effectiveOutputs[i]);
+        if (fellBack) handoffNote = tr('AI 요약에 실패해 앞·뒤 핵심만 전달했어요');
+      }
     }
   }
 
   const git = await gitInfo(cwd).catch(() => null);
   const approvedSha = effectiveApproval?.sha || '';
-  const prompt = renderTemplate(step.prompt, {
+  let prompt = renderTemplate(step.prompt, {
     inputs,
     prevOutput: effectivePrev,
     stepOutputs: effectiveOutputs,
@@ -1621,13 +1765,26 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
     },
   });
 
+  if (usesAutoHandoff && effectiveAutoPrev) {
+    prompt += `\n\n${tr('[이전 단계 결과]')}\n${effectiveAutoPrev}`;
+  }
+
+  // Auto-inject VERDICT format on loop check steps based on the step's own instruction template
+  // (never interpolated inputs or auto-handed-off logs that might coincidentally contain `VERDICT:`).
+  const needsAutoVerdict = Boolean(loop?.enabled && loop.checkStep === stepIndex && !/VERDICT\s*[:：]/i.test(step.prompt || ''));
+  const verdictInstruction = needsAutoVerdict
+    ? (lang() === 'ko'
+      ? '\n\n[자동 판정 형식]\n응답의 마지막 줄에 아래 형식 중 하나를 단독으로 적어 주세요:\n- `VERDICT: PASS` (문제 없음, 반복 종료)\n- `VERDICT: RETRY — <수정이 필요한 핵심 요약>` (수정 후 재검토 필요)\n- `VERDICT: NEEDS_USER — <사람 판단이 필요한 사유>` (직접 확인·결정 필요)'
+      : '\n\n[Loop Verdict Format]\nEnd your response with exactly one of these lines on its own:\n- `VERDICT: PASS` (no blocking issues; exit loop)\n- `VERDICT: RETRY — <one-line summary of fixes needed>` (needs fixes and re-check)\n- `VERDICT: NEEDS_USER — <reason human input is required>` (needs a human decision)')
+    : '';
+
   const reviewInstruction = reviewTarget && (pinsReview || loop?.checkStep === stepIndex)
     ? tr('이 단계의 검토 대상은 {target} 커밋 {sha}입니다. 해당 커밋의 변경사항을 검토하고, 확인할 수 없으면 VERDICT: NEEDS_USER를 반환하세요.', {
       target: reviewTarget.prUrl || cwd,
       sha: reviewTarget.sha,
     })
     : '';
-  const renderedPrompt = reviewInstruction ? reviewInstruction + '\n\n' + prompt : prompt;
+  const renderedPrompt = (reviewInstruction ? reviewInstruction + '\n\n' : '') + prompt + verdictInstruction;
   if (isCanceled(routineRunId)) return result();
 
   // Create attempt row
@@ -2432,6 +2589,207 @@ export function pruneRoutineRuns(now = Date.now()) {
     db.prepare('DELETE FROM routine_runs WHERE id = ?').run(id);
   }
   return old.length;
+}
+
+// ---------- Natural-language AI Routine Draft Generator ----------
+
+/**
+ * Forgivingly normalize a raw LLM-generated routine JSON object into a valid routine draft
+ * ready for the visual flow editor (and directly saveable via createRoutine/updateRoutine).
+ */
+export function normalizeDraftRoutine(raw) {
+  if (!raw || typeof raw !== 'object') throw new Error(tr('AI가 만든 루틴 형식을 읽지 못했어요. 설명을 조금 더 구체적으로 적어 다시 시도해 주세요'));
+  const installed = TOOL_IDS.filter((id) => binFor(id));
+  const fallbackTool = installed[0] || defaultTool('claude');
+  const keyMap = new Map(); // raw key -> normalized ASCII key
+
+  const rawInputs = Array.isArray(raw.inputs) ? raw.inputs.slice(0, 12) : [];
+  const usedKeys = new Set();
+  const normalizedInputs = [];
+  rawInputs.forEach((item, idx) => {
+    if (!item || typeof item !== 'object') return;
+    const origKey = String(item.key || '').trim();
+    let key = origKey.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!/^[a-zA-Z]/.test(key)) key = `input${idx + 1}`;
+    key = key.slice(0, 28);
+    let unique = key;
+    let suffix = 2;
+    while (usedKeys.has(unique)) { unique = `${key.slice(0, 25)}${suffix++}`; }
+    usedKeys.add(unique);
+    if (origKey && origKey !== unique) keyMap.set(origKey, unique);
+    const kind = INPUT_KINDS.includes(item.kind) ? item.kind : 'text';
+    normalizedInputs.push({
+      key: unique,
+      label: clip(String(item.label || origKey || unique).trim(), 80),
+      kind,
+      required: Boolean(item.required),
+      defaultValue: clip(String(item.defaultValue ?? ''), 2000),
+      placeholder: clip(String(item.placeholder ?? ''), 160),
+      ...(kind === 'select' && Array.isArray(item.options) ? { options: item.options.map((o) => String(o || '').trim()).filter(Boolean).slice(0, 30) } : {}),
+    });
+  });
+
+  const rewritePromptKeys = (txt) => {
+    let out = String(txt || '').trim();
+    for (const [oldK, newK] of keyMap.entries()) {
+      const escOld = oldK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(`\\{\\{\\s*${escOld}\\s*\\}\\}`, 'g'), `{{${newK}}}`);
+    }
+    return out;
+  };
+
+  const rawSteps = Array.isArray(raw.steps) ? raw.steps.slice(0, 10) : [];
+  if (!rawSteps.length) throw new Error(tr('생성된 루틴에 실행 단계가 없어요. 어떤 순서로 일할지 한 줄 더 적어 주세요'));
+  const normalizedSteps = rawSteps.map((st, idx) => {
+    const reqTool = String(st?.tool || '').trim().toLowerCase();
+    const tool = TOOL_IDS.includes(reqTool) && (!installed.length || installed.includes(reqTool))
+      ? reqTool
+      : (TOOL_IDS.includes(reqTool) ? reqTool : fallbackTool);
+    const rawPerm = String(st?.perm || '').trim().toLowerCase();
+    const perm = isValidPerm(tool, rawPerm) ? normalizePerm(tool, rawPerm) : (rawPerm === 'plan' ? 'plan' : defaultPermForTool(tool));
+    const sessionMode = SESSION_MODES.includes(st?.sessionMode) ? st.sessionMode : (idx === 0 ? 'new' : 'reuse');
+    const expectArtifact = EXPECT_ARTIFACTS.includes(st?.expectArtifact) ? st.expectArtifact : '';
+    const prompt = rewritePromptKeys(st?.prompt || st?.instruction || st?.name || '');
+    if (!prompt) throw new Error(tr('{n}단계의 프롬프트를 입력해 주세요', { n: idx + 1 }));
+    const appr = st?.approval && typeof st.approval === 'object' && st.approval.required
+      ? {
+          required: true,
+          autoApprove: false, // AI drafts never turn on auto-approve by themselves
+          guardCommit: st.approval.guardCommit === true,
+          label: clip(String(st.approval.label || '').trim(), 50),
+        }
+      : null;
+    return {
+      id: String(st?.id || `step-${idx + 1}`).trim() || `step-${idx + 1}`,
+      name: clip(String(st?.name || tr('{n}단계', { n: idx + 1 })).trim(), 80),
+      tool,
+      model: clip(String(st?.model || '').trim(), 120),
+      effort: clip(String(st?.effort || '').trim(), 40),
+      perm,
+      sessionMode,
+      expectArtifact,
+      autoHandoff: st?.autoHandoff !== false,
+      approval: appr,
+      prompt: clip(prompt, 32000),
+    };
+  });
+
+  let normalizedLoop = null;
+  if (raw.loop && typeof raw.loop === 'object' && raw.loop.enabled) {
+    const maxIdx = normalizedSteps.length - 1;
+    const fromStep = Math.max(0, Math.min(Number.isInteger(raw.loop.fromStep) ? raw.loop.fromStep : 0, maxIdx));
+    const toStep = Math.max(fromStep, Math.min(Number.isInteger(raw.loop.toStep) ? raw.loop.toStep : maxIdx, maxIdx));
+    const checkStep = Math.max(fromStep, Math.min(Number.isInteger(raw.loop.checkStep) ? raw.loop.checkStep : fromStep, toStep));
+    const maxRounds = Math.max(2, Math.min(10, Number.isInteger(raw.loop.maxRounds) ? raw.loop.maxRounds : 3));
+    normalizedLoop = {
+      enabled: true,
+      fromStep,
+      toStep,
+      checkStep,
+      maxRounds,
+      useAiFallback: raw.loop.useAiFallback !== false,
+    };
+  }
+
+  return {
+    name: clip(String(raw.name || tr('새 자동화 루틴')).trim(), 80),
+    description: clip(String(raw.description || '').trim(), 240),
+    actionLabel: clip(String(raw.actionLabel || '').trim(), 60),
+    scope: 'global',
+    project: null,
+    inputs: sanitizeInputs(normalizedInputs),
+    steps: sanitizeSteps(normalizedSteps),
+    loop: sanitizeLoop(normalizedLoop, normalizedSteps.length),
+  };
+}
+
+/** Generate or revise a routine draft from plain natural language using an installed CLI via oneShot(). */
+export async function draftRoutine({ description, current = null, tool = null } = {}) {
+  const goal = clip(String(description || '').trim(), 4000);
+  if (!goal) throw new Error(tr('어떤 반복 작업을 만들지 설명을 입력해 주세요'));
+  const s = getSettings();
+  const installed = TOOL_IDS.filter((id) => binFor(id));
+  const draftTool = (tool && TOOL_IDS.includes(tool) && binFor(tool))
+    ? tool
+    : (binFor(s.memoryTool) ? s.memoryTool : (installed[0] || defaultTool()));
+  const draftModel = draftTool === s.memoryTool ? (s.memoryModel || undefined) : undefined;
+  const toolDesc = (installed.length ? installed : TOOL_IDS)
+    .map((id) => `${id} (${TOOLS[id]?.name || id})`)
+    .join(', ');
+  const outLang = lang() === 'ko' ? 'Korean' : 'English';
+  const currentCtx = current && typeof current === 'object'
+    ? `\n\n[Current routine to modify]\n${JSON.stringify({
+      name: current.name,
+      description: current.description,
+      inputs: current.inputs,
+      steps: (current.steps || []).map((st) => ({
+        name: st.name, tool: st.tool, perm: st.perm, sessionMode: st.sessionMode,
+        expectArtifact: st.expectArtifact || '', approval: st.approval?.required ? st.approval : null, prompt: st.prompt,
+      })),
+      loop: current.loop?.enabled ? current.loop : null,
+    }, null, 2)}`
+    : '';
+
+  const prompt = `You design multi-step AI workflow routines for Baton (a multi-CLI orchestrator).
+Convert the user's request into ONE valid JSON object (no markdown fences, no commentary outside JSON).
+Write all user-facing strings (name, description, actionLabel, input labels/placeholders, step names, prompts, approval labels) in ${outLang}.
+
+Available installed CLIs: ${toolDesc}
+(Pick from these tool IDs. If the user asks for cross-review / another AI, pick two different installed CLIs when 2+ are available.)
+
+Schema:
+{
+  "name": "concise routine title (<= 40 chars)",
+  "description": "one clear sentence describing what this routine automates",
+  "actionLabel": "short action button text (e.g. '리뷰 시작' or '분석 시작')",
+  "inputs": [
+    { "key": "asciiKey", "label": "display label", "kind": "text|textarea|pr|path|select", "required": true, "placeholder": "example" }
+  ],
+  "steps": [
+    {
+      "name": "short step title",
+      "tool": "claude|codex|agy|opencode",
+      "perm": "plan|auto",
+      "sessionMode": "new|current|reuse",
+      "expectArtifact": "|pr_comment|url",
+      "approval": null | { "required": true, "guardCommit": false, "label": "short approve button text" },
+      "prompt": "clear natural-language instructions using {{inputKey}} when needed"
+    }
+  ],
+  "loop": null | { "enabled": true, "fromStep": 0, "toStep": 1, "checkStep": 0, "maxRounds": 3 }
+}
+
+Guidelines:
+- Keep steps practical and crisp (typically 1 to 5 steps).
+- Use "plan" for read-only analysis/drafting steps, "auto" for steps that edit files, run commands, call write MCP/CLI tools, download files, or upload/publish.
+- Add an approval gate ("approval": { "required": true, "guardCommit": true for git/PR merge else false, "label": "..." }) right before irreversible or external publishing steps (merge, deploy, wiki/file upload, external posting) unless the user explicitly says no approval.
+- Only enable "loop" when the user wants iterative review/test-fix cycles until passing. Do NOT write VERDICT markers in prompts — Baton injects them automatically for checkStep.
+- Do NOT add boilerplate {{prev.output}} unless helpful — Baton automatically passes the previous step's output to the next step.
+- Use "sessionMode": "current" when a step should continue the user's active coding chat; "reuse" to continue earlier routine context (e.g., review rounds or multi-step investigation); "new" for an independent fresh run.
+- Use kind "pr" for GitHub PR numbers, "textarea" for pasted logs/long content, "path" for local paths, "text" for Jira keys, URLs, upload destinations, or short hints.${currentCtx}
+
+[User request]
+${goal}`;
+
+  const raw = await oneShot({
+    tool: draftTool,
+    model: draftModel,
+    prompt,
+    timeoutMs: 90_000,
+    failLabel: tr('루틴 초안 생성 실패'),
+  });
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) {
+    throw new Error(tr('AI가 루틴 초안을 JSON 형식으로 돌려주지 못했어요. 다시 시도해 주세요'));
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.slice(start, end + 1));
+  } catch {
+    throw new Error(tr('AI가 만든 루틴 초안을 읽지 못했어요. 다시 시도해 주세요'));
+  }
+  return { draft: normalizeDraftRoutine(parsed), tool: draftTool };
 }
 
 /** Recover any runs that were in-flight when Baton last stopped (Codex review #3). */

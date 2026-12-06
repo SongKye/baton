@@ -202,6 +202,22 @@ try {
   assert.equal(onlySkills.tabs.length, 0, 'hides redundant tab bar when only one category exists');
   assert.equal(onlySkills.rows.filter((r) => r.kind === 'skill').length, 10, 'shows all skills directly in single-category mode');
 
+  // Routines category inside @ mention (when provided)
+  const withRoutines = {
+    ...richData,
+    routines: [
+      { id: 'r1', name: 'Jira MCP 리포트', description: '이슈 조사 후 리포트 업로드', steps: [] },
+      { id: 'r2', name: 'PR 교차 리뷰', description: '다른 AI가 리뷰 댓글 작성', steps: [] },
+    ],
+  };
+  const rtAll = buildMentionView(withRoutines, '', 'all');
+  assert.equal(rtAll.tabs[1]?.id, 'routine');
+  assert.equal(rtAll.tabs[1]?.count, 2);
+  const rtOnly = buildMentionView(withRoutines, '', 'routine');
+  assert.equal(rtOnly.rows.filter((r) => r.kind === 'routine').length, 2);
+  const rtSearch = buildMentionView(withRoutines, '리포트', 'all');
+  assert(rtSearch.rows.some((r) => r.kind === 'routine' && r.x.id === 'r1'), 'query matches routine name/description');
+
   await fsp.rm(outside, { recursive: true, force: true });
   console.log('PASS: bounded walk, hidden/heavy dir skipping, symlink boundary, Unicode/spaces, .gitignore, untracked files, sub-folder paths, /api/mention home boundary, missing folders, home itself, session folders, nested project skills, other CLIs\' skills, MCP, Codex plugin/builtin scope ordering, inline cursor insertion, category tabs, full skill/MCP listing, description search');
 } finally { await fsp.rm(tmp, { recursive: true, force: true }); }

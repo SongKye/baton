@@ -1,6 +1,6 @@
 // Baton — mobile-first PWA front-end (no build step).
 import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=5';
-import { createRoutinesUI } from './routines.js?v=7';
+import { createRoutinesUI } from './routines.js?v=9';
 import { createTerminalDock } from './terminal.js?v=4';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
@@ -234,8 +234,13 @@ function toast(msg, err = false) {
 const sheetStack = [];
 function sheet({ title, body, footer, className = '', closable = false, onMount }) {
   return new Promise((resolve) => {
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const layer = 60 + sheetStack.length * 2;
     const scrim = document.createElement('div'); scrim.className = 'scrim';
+    scrim.style.zIndex = String(layer);
     const el = document.createElement('div'); el.className = className ? `sheet ${className}` : 'sheet';
+    el.tabIndex = -1;
+    el.style.zIndex = String(layer + 1);
     const headHtml = title || closable
       ? `<div class="sh${closable ? ' has-close' : ''}">${title ? `<span class="sh-t">${esc(title)}</span>` : '<span></span>'}${closable ? `<button type="button" class="sheet-close" data-sheet-close aria-label="${t('닫기')}" title="${t('닫기')}">${ICON.x}</button>` : ''}</div>`
       : '';
@@ -249,6 +254,9 @@ function sheet({ title, body, footer, className = '', closable = false, onMount 
       document.removeEventListener('keydown', onKey, true);
       scrim.classList.remove('show'); el.classList.remove('show');
       setTimeout(() => { scrim.remove(); el.remove(); }, 250);
+      if (sheetStack.length === 0 && prevFocus && prevFocus.isConnected && matchMedia('(hover: hover)').matches) {
+        prevFocus.focus({ preventScroll: true });
+      }
       resolve(v);
     };
     // Capture phase so an Escape inside a sheet's text field closes the sheet, not some handler behind it.
@@ -314,16 +322,22 @@ function sheet({ title, body, footer, className = '', closable = false, onMount 
     el.addEventListener('touchend', endDrag);
     el.addEventListener('touchcancel', endDrag);
     onMount?.(el, close);
+    // Keep keyboard events inside the sheet so Enter cannot submit a chat composer behind it.
+    if (!el.contains(document.activeElement)) {
+      prevFocus?.blur?.();
+      el.focus({ preventScroll: true });
+    }
   });
 }
 function pick(title, options, current) {
   const body = options.map((o, i) => `<button class="opt-row ${o.danger ? 'danger' : ''}" data-i="${i}">${o.icon ? `<span class="oi">${o.icon}</span>` : ''}<div class="l"><b>${esc(o.label)}</b>${o.desc ? `<span>${esc(o.desc)}</span>` : ''}</div>${current !== undefined && o.value === current ? `<span class="check">${ICON.check}</span>` : ''}</button>`).join('');
-  return sheet({ title, body, onMount: (el, close) => $$('.opt-row', el).forEach((b) => (b.onclick = () => close(options[+b.dataset.i].value))) });
+  return sheet({ title, closable: true, body, onMount: (el, close) => $$('.opt-row', el).forEach((b) => (b.onclick = () => close(options[+b.dataset.i].value))) });
 }
 /** Like pick(), with a search box on top. load(q) returns the options for that query (async ok). */
 function searchPick(title, { placeholder = '', load, current } = {}) {
   return sheet({
     title,
+    closable: true,
     body: `<input type="text" data-search placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" autocomplete="off" style="margin-bottom:8px"><div data-opts aria-live="polite"></div>`,
     onMount: (el, close) => {
       const search = $('[data-search]', el), list = $('[data-opts]', el);
@@ -3982,7 +3996,7 @@ const imgPayload = (imgs) => (imgs?.length ? imgs.map((a) => ({ mime: a.mime, da
 // ---------------------------------------------------------------- @ picker
 // Type @ to search this chat's files, folders, skills and MCP servers; picking one writes text at the cursor.
 const MENTION_CACHE = new Map();
-const MENTION_ALL_CAPS = { skill: 5, mcp: 4, file: 8 };
+const MENTION_ALL_CAPS = { routine: 4, skill: 5, mcp: 4, file: 8 };
 const MENTION_FILE_CAP = 80;
 const MENTION_SEARCH_ALL_CAP = 30;
 const MENTION_SEARCH_FILE_CAP = 60;
@@ -4024,6 +4038,8 @@ function buildMentionView(d, qRaw, tab) {
     .filter((r) => r.s >= 0)
     .sort((a, b) => a.s - b.s);
 
+  const routinesList = Array.isArray(d.routines) ? d.routines : [];
+  const routines = q ? rank(routinesList, 'routine', (x) => x.name, (x) => x.description) : routinesList.map((x) => ({ x, kind: 'routine', s: 0 }));
   const skills = q ? rank(d.skills, 'skill', (x) => x.name, (x) => x.description) : d.skills.map((x) => ({ x, kind: 'skill', s: 0 }));
   const others = q ? rank(d.others, 'other', (x) => x.name, (x) => x.description) : d.others.map((x) => ({ x, kind: 'other', s: 0 }));
   const mcp = q ? rank(d.mcp, 'mcp', (x) => x.name) : d.mcp.map((x) => ({ x, kind: 'mcp', s: 0 }));
@@ -4036,6 +4052,7 @@ function buildMentionView(d, qRaw, tab) {
   const allSkillTotal = d.skills.length + d.others.length;
   const allFileTotal = d.dirs.length + d.files.length;
   const tabs = [{ id: 'all', label: t('전체'), count: null }];
+  if (routinesList.length > 0) tabs.push({ id: 'routine', label: t('루틴'), count: routines.length });
   if (allSkillTotal > 0) tabs.push({ id: 'skill', label: t('스킬'), count: skills.length + others.length });
   if (d.mcp.length > 0) tabs.push({ id: 'mcp', label: 'MCP', count: mcp.length });
   if (allFileTotal > 0 || d.truncated) tabs.push({ id: 'file', label: t('파일'), count: d.truncated && !allFileTotal ? null : files.length });
@@ -4044,7 +4061,9 @@ function buildMentionView(d, qRaw, tab) {
   const activeTab = singleCat || (tabs.some((x) => x.id === tab) ? tab : 'all');
   const rows = [];
 
-  if (activeTab === 'skill') {
+  if (activeTab === 'routine') {
+    for (const r of routines) rows.push(r);
+  } else if (activeTab === 'skill') {
     if (skills.length && others.length) rows.push({ sec: t('이 도구 스킬') });
     for (const r of skills) rows.push(r);
     if (others.length) {
@@ -4057,6 +4076,11 @@ function buildMentionView(d, qRaw, tab) {
     const cap = q ? MENTION_SEARCH_FILE_CAP : MENTION_FILE_CAP;
     for (const r of files.slice(0, cap)) rows.push(r);
   } else if (!q) {
+    if (routines.length) {
+      rows.push({ sec: t('루틴 (Beta)') });
+      for (const r of routines.slice(0, MENTION_ALL_CAPS.routine)) rows.push(r);
+      if (routines.length > MENTION_ALL_CAPS.routine) rows.push({ kind: 'more', label: t('루틴 {n}개 모두 보기', { n: routines.length }), action: { tab: 'routine' } });
+    }
     const allSk = [...skills, ...others];
     if (allSk.length) {
       rows.push({ sec: t('스킬') });
@@ -4074,8 +4098,8 @@ function buildMentionView(d, qRaw, tab) {
       if (files.length > MENTION_ALL_CAPS.file) rows.push({ kind: 'more', label: t('폴더·파일 {n}개 모두 보기', { n: files.length }), action: { tab: 'file' } });
     }
   } else {
-    const order = { skill: 0, other: 1, mcp: 2, dir: 3, file: 4 };
-    const merged = [...skills, ...others, ...mcp, ...files]
+    const order = { routine: 0, skill: 1, other: 2, mcp: 3, dir: 4, file: 5 };
+    const merged = [...routines, ...skills, ...others, ...mcp, ...files]
       .sort((a, b) => a.s - b.s || order[a.kind] - order[b.kind] || (typeof a.x !== 'string' ? 0 : a.x.length - b.x.length));
     for (const r of merged.slice(0, MENTION_SEARCH_ALL_CAP)) rows.push(r);
   }
@@ -4083,21 +4107,38 @@ function buildMentionView(d, qRaw, tab) {
   return { tabs: tabs.length > 2 ? tabs : [], activeTab, rows };
 }
 
-function wireMention(root, tool, ta, ctx, onChange) {
+function wireMention(root, tool, ta, ctx, onChange, { onRoutine = null, routineProject = null } = {}) {
   const box = $('[data-ref="mention"]', root);
   if (!box || !ctx) return { key: () => false };
   let items = [], sel = 0, tok = null, seq = 0, tab = 'all', lastData = null;
+  let rtCache = { at: 0, key: '', list: [] };
   const cacheKey = () => `${tool}|${JSON.stringify(ctx())}`;
+  const loadRoutines = async () => {
+    if (!routinesOn() || !onRoutine) return [];
+    const proj = routineProject?.() || '';
+    if (rtCache.key === proj && Date.now() - rtCache.at < 4000) return rtCache.list;
+    try {
+      const qs = proj ? `?project=${encodeURIComponent(proj)}` : '';
+      const d = await api(`/api/routines${qs}`);
+      const list = [...(d.routines || []), ...(d.starters || [])];
+      rtCache = { at: Date.now(), key: proj, list };
+      return list;
+    } catch { return []; }
+  };
   const load = async () => {
     const k = cacheKey();
     const hit = MENTION_CACHE.get(k);
-    if (hit?.pending) return hit.pending;
-    if (hit && Date.now() - hit.at < 30000) return hit.data;
-    const pending = api(`/api/mention?${new URLSearchParams({ tool, ...ctx() })}`).then((d) => ({ others: [], mcp: [], ...d })).catch(() => ({ files: [], dirs: [], skills: [], others: [], mcp: [] }));
-    MENTION_CACHE.set(k, { pending });
-    const data = await pending;
-    MENTION_CACHE.set(k, { at: Date.now(), data });
-    return data;
+    let base;
+    if (hit?.pending) base = await hit.pending;
+    else if (hit && Date.now() - hit.at < 30000) base = hit.data;
+    else {
+      const pending = api(`/api/mention?${new URLSearchParams({ tool, ...ctx() })}`).then((d) => ({ others: [], mcp: [], ...d })).catch(() => ({ files: [], dirs: [], skills: [], others: [], mcp: [] }));
+      MENTION_CACHE.set(k, { pending });
+      base = await pending;
+      MENTION_CACHE.set(k, { at: Date.now(), data: base });
+    }
+    const routines = await loadRoutines();
+    return { ...base, routines };
   };
   const close = () => { box.hidden = true; items = []; tok = null; tab = 'all'; lastData = null; seq++; };
   const token = () => {
@@ -4114,10 +4155,11 @@ function wireMention(root, tool, ta, ctx, onChange) {
     sel = Math.min(sel, Math.max(0, items.length - 1));
     const empty = (view.activeTab === 'file' || view.activeTab === 'all') && d.truncated && !d.files.length
       ? t('이 폴더는 너무 커서 파일 목록을 보여주지 않아요')
-      : view.activeTab === 'skill' ? t('찾는 스킬이 없어요')
-        : view.activeTab === 'mcp' ? t('찾는 MCP가 없어요')
-          : view.activeTab === 'file' ? t('찾는 파일·폴더가 없어요')
-            : t('찾는 파일·폴더·스킬·MCP가 없어요');
+      : view.activeTab === 'routine' ? t('찾는 루틴이 없어요')
+        : view.activeTab === 'skill' ? t('찾는 스킬이 없어요')
+          : view.activeTab === 'mcp' ? t('찾는 MCP가 없어요')
+            : view.activeTab === 'file' ? t('찾는 파일·폴더가 없어요')
+              : t('찾는 파일·폴더·스킬·MCP가 없어요');
     const tabsHtml = view.tabs.length
       ? `<div class="mention-tabs" role="tablist">${view.tabs.map((tb) => `<button type="button" class="mention-tab${tb.id === view.activeTab ? ' on' : ''}" role="tab" aria-selected="${tb.id === view.activeTab}" data-tab="${tb.id}">${esc(tb.label)}${tb.count != null ? `<span>${tb.count}</span>` : ''}</button>`).join('')}</div>`
       : '';
@@ -4127,6 +4169,13 @@ function wireMention(root, tool, ta, ctx, onChange) {
       const i = idx++;
       if (r.kind === 'more') {
         return `<div class="mention-item mention-more${i === sel ? ' on' : ''}" role="option" data-i="${i}"><span class="mi">${ICON.chev}</span><b>${esc(r.label)}</b></div>`;
+      }
+      if (r.kind === 'routine') {
+        const icon = glyph(r.x.builtin ? 'spark' : 'steps');
+        const flow = (r.x.steps || []).map((s) => toolOf(s.tool).name).join(' → ');
+        const tag = r.x.builtin ? t('스타터') : t('내 루틴');
+        const sub = `${tag}${flow ? ` · ${flow}` : ''}${r.x.description ? ` · ${r.x.description}` : ''}`;
+        return `<div class="mention-item${i === sel ? ' on' : ''}" role="option" data-i="${i}"><span class="mi">${icon}</span><b>${esc(r.x.name)}</b><span class="ms">${esc(sub)}</span></div>`;
       }
       const sk = r.kind === 'skill' || r.kind === 'other' || r.kind === 'mcp';
       const icon = glyph(r.kind === 'mcp' ? 'plug' : sk ? 'spark' : r.kind === 'dir' ? 'folder' : 'file');
@@ -4163,6 +4212,15 @@ function wireMention(root, tool, ta, ctx, onChange) {
       const listEl = box.querySelector('.mention-list');
       if (listEl) listEl.scrollTop = 0;
       ta.focus();
+      return;
+    }
+    if (r.kind === 'routine') {
+      const head = ta.value.slice(0, tok.start);
+      const tail = ta.value.slice(tok.end).replace(/^ /, '');
+      ta.value = head + tail;
+      close();
+      onChange();
+      onRoutine?.(r.x);
       return;
     }
     const { value, caret } = applyMentionInsert(ta.value, tok, tool, r);
@@ -4207,7 +4265,7 @@ function wireMention(root, tool, ta, ctx, onChange) {
   };
 }
 
-function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = false, sessionId = null } = {}) {
+function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = false, sessionId = null, onRoutine = null, routineProject = null } = {}) {
   const prefs = { sessionId, raw: rawComposerPrefs(tool, sessionId) };
   const ta = $('[data-ref="input"]', root), btn = $('[data-ref="send"]', root);
   let atts = [];
@@ -4275,7 +4333,7 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = 
     : (sessionStorage.getItem(draftKey) || store.get(draftKey, ''));
   if (draft) { ta.value = draft; if (!sessionOnly) sessionStorage.removeItem(draftKey); }
   ta.oninput = () => { fit(); saveDraft(ta.value); };
-  const mention = wireMention(root, tool, ta, mentionCtx, ta.oninput);
+  const mention = wireMention(root, tool, ta, mentionCtx, ta.oninput, { onRoutine, routineProject });
   ta.onkeydown = (e) => {
     if (mention.key(e)) return;
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; // IME (Korean/Japanese) is still composing
@@ -4543,7 +4601,11 @@ function mountChatPane(root, opts = {}) {
       return false;
     } finally { sending = false; }
   };
-  const comp = wireComposer(root, tool, send, `draft:${key}`, () => ({ session: id }), { sessionId: id });
+  const comp = wireComposer(root, tool, send, `draft:${key}`, () => ({ session: id }), {
+    sessionId: id,
+    onRoutine: (routine) => session && ROUTINES.openRoutineRunSheet(routine, { cwd: session.cwd, originSessionKey: key }),
+    routineProject: () => session?.project || session?.cwd || null,
+  });
   $('[data-ref="cmore"]', root).onclick = () => session && sessionMenu(session, () => load({ keepScroll: true }), {
     onTrashed: () => {
       if (opts.onClosePane) opts.onClosePane();
@@ -5531,7 +5593,11 @@ function mountNewChatPane(root, opts = {}) {
     $('[data-ref="msgs"]', root).innerHTML = `<div class="empty" style="padding-top:12vh"><b>${t('무엇을 만들어볼까요? 🏃')}</b>${t('보낸 뒤에는 이 화면에서 바로 대화가 이어져요')}</div>`;
     $$('[data-ref="ntool"] [data-t]', root).forEach((b) => (b.onclick = () => { if (area.creating) return; tool = b.dataset.t; store.set('newtool', tool); keepDraft(); render2(); }));
     $('[data-ref="ndir"]', root).onclick = () => { if (!area.creating) pickDir(); };
-    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd: effectiveCwd() }), { sessionOnly: sessionDraft });
+    comp = wireComposer(root, tool, send, draftKey, () => ({ cwd: effectiveCwd() }), {
+      sessionOnly: sessionDraft,
+      onRoutine: (routine) => ROUTINES.openRoutineRunSheet(routine, { cwd: effectiveCwd() }),
+      routineProject: () => effectiveCwd(),
+    });
     $('[data-ref="input"]', root)?.addEventListener('input', () => area.drawSlug?.());
     if (!opts.attach) loadArea();
   };
@@ -5963,7 +6029,7 @@ async function viewTools() {
   v.innerHTML = `<div class="section tool-grid">
     ${card('#/ports', TOOL_ICON.ports, t('서빙 중인 포트'), t('불러오는 중…'), 'tc-ports')}
     ${card('#/repos', TOOL_ICON.repos, t('Git 저장소'), t('프로젝트에 연결된 저장소와 그 저장소를 쓰는 프로젝트'), 'tc-repos')}
-    ${routinesOn() ? card('#/routines', TOOL_ICON.routines, t('루틴'), t('CLI·모델·프롬프트를 묶어 반복 작업을 자동 실행'), 'tc-routines') : ''}
+    ${routinesOn() ? card('#/routines', TOOL_ICON.routines, t('루틴 (Beta)'), t('CLI·모델·프롬프트를 묶어 반복 작업을 자동 실행'), 'tc-routines') : ''}
     ${card('#/skills', TOOL_ICON.skills, t('스킬'), t('어떤 스킬이 어디 있고 언제 쓰였는지'), 'tc-skills')}
     ${card('#/mcp', TOOL_ICON.mcp, t('MCP 서버'), t('에이전트가 물고 있는 MCP와 실제 호출 기록'), 'tc-mcp')}
     ${card('#/usage', TOOL_ICON.usage, t('사용량 · 한도'), t('CLI별 남은 한도와 토큰'), 'tc-usage')}

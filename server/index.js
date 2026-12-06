@@ -13,7 +13,7 @@ import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, runTitle, ac
 import { permissionCatalogs, isValidPerm, normalizePerm, permTier, readCliPermConfig, writeCliPermConfig } from './permissions.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
-import { listRoutines, getRoutine, createRoutine, updateRoutine, deleteRoutine, cloneRoutine, inspectRoutineContext, listRoutineRuns, getRoutineRun, getRoutineRunStep, startRoutineRun, continueRoutineRun, pauseRoutineRun, stopRoutineRun, initRoutines } from './routines.js';
+import { listRoutines, getRoutine, createRoutine, updateRoutine, deleteRoutine, cloneRoutine, draftRoutine, inspectRoutineContext, listRoutineRuns, getRoutineRun, getRoutineRunStep, startRoutineRun, continueRoutineRun, pauseRoutineRun, stopRoutineRun, initRoutines } from './routines.js';
 import { vapidPublicKey, notify, setPublicOrigin } from './push.js';
 import { allLimits } from './limits.js';
 import { trashSession, restoreSession, listTrash, emptyTrash, startTrashPurge, cleanupReason } from './trash.js';
@@ -58,8 +58,8 @@ const HOST = process.env.BATON_HOST || '127.0.0.1';
 const ALLOWED = (process.env.BATON_ALLOWED_LOGINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
 // Besides localhost and *.ts.net, the names Baton may be opened under (#213): BATON_HOST, plus BATON_ALLOWED_HOSTS.
 const EXTRA_HOSTS = [HOST, ...(process.env.BATON_ALLOWED_HOSTS || '').split(',')].map(hostnameOf).filter(Boolean);
-// Routines (#184) are a beta still being developed: their API and UI stay off unless BATON_BETA_ROUTINES=1.
-const ROUTINES_ENABLED = process.env.BATON_BETA_ROUTINES === '1';
+// Routines (#184) are open as a Beta feature: enabled by default unless BATON_BETA_ROUTINES=0.
+const ROUTINES_ENABLED = process.env.BATON_BETA_ROUTINES !== '0';
 const PUBLIC = path.join(ROOT, 'public');
 const VENDOR = {
   '/vendor/marked.js': path.join(ROOT, 'node_modules/marked/lib/marked.umd.js'),
@@ -1109,6 +1109,18 @@ routineRoute('GET', '/api/routines/context', async (req, url) => {
   let cwd;
   try { cwd = resolveCwd(rawCwd || defaultCwd()); } catch (e) { return [400, { error: e.message }]; }
   return inspectRoutineContext({ cwd, sessionKey });
+});
+routineRoute('POST', '/api/routines/draft', async (req) => {
+  const b = await body(req);
+  try {
+    return await draftRoutine({
+      description: b.description,
+      current: b.current && typeof b.current === 'object' ? b.current : null,
+      tool: b.tool || null,
+    });
+  } catch (e) {
+    return [400, { error: e.message }];
+  }
 });
 routineRoute('GET', '/api/routines/:id', async (req, url, { id }) => {
   const r = getRoutine(decodeURIComponent(id));
