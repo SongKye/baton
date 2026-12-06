@@ -171,7 +171,7 @@ Baton은 `127.0.0.1`에서만 열려요. **시작하기 → 폰 연결**이 순�
 3. **내 기기에 공유**를 누르고, 화면의 QR 코드를 폰 카메라로 찍어요. 내 테일넷 안에서만 열리고 인터넷에는 공개되지 않아요.
 4. **홈 화면에 추가**하고 설정에서 알림을 켜요 (iOS는 홈 화면에 추가한 앱만 알림을 받을 수 있어요).
 
-비밀번호는 없어요. Baton은 요청의 Tailscale 계정을 확인해요. 특정 계정만 허용하려면 `BATON_ALLOWED_LOGINS=me@example.com`으로 실행하세요. 자세한 내용은 [SECURITY.md](../SECURITY.md)에 있어요.
+비밀번호는 없어요. Baton은 요청의 Tailscale 계정을 확인해요. 특정 계정만 허용하려면 `BATON_ALLOWED_LOGINS=me@example.com`으로 실행하세요. `localhost`나 `*.ts.net`이 아닌 다른 이름으로 Baton을 열면 보안을 위해 막혀요. 그 이름을 `BATON_ALLOWED_HOSTS=devbox.lan`처럼 추가하면 열려요. 자세한 내용은 [SECURITY.md](../SECURITY.md)에 있어요.
 
 ## 프로젝트 공유 메모리
 
