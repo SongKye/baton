@@ -278,5 +278,11 @@ export function createTerminalDock(ctx) {
     setFolded(true);
   }
 
-  return { open, restore };
+  /** Sidebar button: fold/unfold the terminals already open, or open one in the default folder. */
+  function toggle() {
+    if (!tabs.length) return open(ctx.defaultCwd());
+    setFolded(!folded);
+  }
+
+  return { open, restore, toggle };
 }
