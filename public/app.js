@@ -473,6 +473,8 @@ function promptSheet(title, value = '', { multiline = false, placeholder = '', o
 
 // ---------------------------------------------------------------- global state
 const G = { state: null, runs: [], cleanup: null, skipHash: null };
+// Routines (#184) are a beta: hidden unless the server runs with BATON_BETA_ROUTINES=1.
+const routinesOn = () => G.state?.features?.routines === true;
 
 async function loadState() {
   try {
@@ -830,11 +832,11 @@ const routes = [
   [/^#\/cleanup$/, viewCleanup, 'tools'],
   [/^#\/trash$/, viewTrash, 'tools'],
   [/^#\/scheduled$/, viewScheduled, 'tools'],
-  [/^#\/routines$/, () => ROUTINES.viewRoutines(), 'tools'],
-  [/^#\/routines\/new$/, () => ROUTINES.viewRoutineEdit(null), 'tools'],
+  [/^#\/routines$/, () => (routinesOn() ? ROUTINES.viewRoutines() : viewTools()), 'tools'],
+  [/^#\/routines\/new$/, () => (routinesOn() ? ROUTINES.viewRoutineEdit(null) : viewTools()), 'tools'],
   // handlers get the capture groups, already decoded
-  [/^#\/routines\/edit\/(.+)$/, ([id]) => ROUTINES.viewRoutineEdit(id), 'tools'],
-  [/^#\/routines\/run\/(.+)$/, ([id]) => ROUTINES.viewRoutineRun(id), 'tools'],
+  [/^#\/routines\/edit\/(.+)$/, ([id]) => (routinesOn() ? ROUTINES.viewRoutineEdit(id) : viewTools()), 'tools'],
+  [/^#\/routines\/run\/(.+)$/, ([id]) => (routinesOn() ? ROUTINES.viewRoutineRun(id) : viewTools()), 'tools'],
 ];
 
 let readyNav = 0, refreshingNav = 0;
@@ -3358,7 +3360,7 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
   const act = await pick(s.title, [
     ...(canSaveMem ? [{ value: 'saveMemory', icon: glyph('brain'), label: t('공유 메모리에 저장'), desc: t('지금까지의 대화를 AI가 정리해 프로젝트 공유 메모리에 반영해요') }] : []),
     { value: 'notify', icon: glyph(s.notify < 0 ? 'bell' : 'bellOff'), label: s.notify < 0 ? t('이 세션 알림 다시 켜기') : t('이 세션 알림 끄기'), desc: s.notify < 0 ? t('응답이 끝날 때마다 다시 알려줘요') : t('응답이 끝나도 폰·PC로 알리지 않아요 (알림함에는 남아요)') },
-    ...(!readOnly ? [{ value: 'routine', icon: glyph('steps'), label: t('루틴 실행'), desc: t('저장한 CLI·모델·프롬프트 루틴을 이 작업 폴더·세션으로 실행해요') }] : []),
+    ...(!readOnly && routinesOn() ? [{ value: 'routine', icon: glyph('steps'), label: t('루틴 실행'), desc: t('저장한 CLI·모델·프롬프트 루틴을 이 작업 폴더·세션으로 실행해요') }] : []),
     ...(!readOnly ? [{ value: 'schedule', icon: glyph('clock'), label: t('메시지 예약'), desc: t('한도가 풀리면 바로, 또는 정한 시각에 이 세션으로 보내요') }] : []),
     ...(!folderMissing ? [{
       value: 'newhere',
@@ -5989,7 +5991,7 @@ async function viewTools() {
   v.innerHTML = `<div class="section tool-grid">
     ${card('#/ports', TOOL_ICON.ports, t('서빙 중인 포트'), t('불러오는 중…'), 'tc-ports')}
     ${card('#/repos', TOOL_ICON.repos, t('Git 저장소'), t('프로젝트에 연결된 저장소와 그 저장소를 쓰는 프로젝트'), 'tc-repos')}
-    ${card('#/routines', TOOL_ICON.routines, t('루틴'), t('CLI·모델·프롬프트를 묶어 반복 작업을 자동 실행'), 'tc-routines')}
+    ${routinesOn() ? card('#/routines', TOOL_ICON.routines, t('루틴'), t('CLI·모델·프롬프트를 묶어 반복 작업을 자동 실행'), 'tc-routines') : ''}
     ${card('#/skills', TOOL_ICON.skills, t('스킬'), t('어떤 스킬이 어디 있고 언제 쓰였는지'), 'tc-skills')}
     ${card('#/mcp', TOOL_ICON.mcp, t('MCP 서버'), t('에이전트가 물고 있는 MCP와 실제 호출 기록'), 'tc-mcp')}
     ${card('#/usage', TOOL_ICON.usage, t('사용량 · 한도'), t('CLI별 남은 한도와 토큰'), 'tc-usage')}
@@ -5998,7 +6000,7 @@ async function viewTools() {
     ${card('#/trash', TOOL_ICON.trash, t('휴지통'), t('지운 세션 되살리기 (30일 보관)'), 'tc-trash')}
   </div>`;
   api('/api/ports').then((d) => { const sv = d.servers || [], on = sv.filter((s) => s.running).length, off = sv.length - on; setCardSub('tc-ports', t('개발 서버 {n}개 실행 중', { n: on }) + (off ? ` · ${t('꺼진 서버 {n}개', { n: off })}` : '')); }).catch(() => {});
-  api('/api/routines').then((d) => {
+  if (routinesOn()) api('/api/routines').then((d) => {
     const active = (d.runs || []).filter((x) => x.status === 'running' || x.status === 'paused' || x.status === 'interrupted').length;
     const mine = (d.routines || []).length;
     const starters = (d.starters || []).length;

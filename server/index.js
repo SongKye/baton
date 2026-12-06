@@ -54,6 +54,8 @@ import { listenerConfig, listen } from './listener.js';
 const listener = listenerConfig(ROOT);
 const HOST = process.env.BATON_HOST || '127.0.0.1';
 const ALLOWED = (process.env.BATON_ALLOWED_LOGINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+// Routines (#184) are a beta still being developed: their API and UI stay off unless BATON_BETA_ROUTINES=1.
+const ROUTINES_ENABLED = process.env.BATON_BETA_ROUTINES === '1';
 const PUBLIC = path.join(ROOT, 'public');
 const VENDOR = {
   '/vendor/marked.js': path.join(ROOT, 'node_modules/marked/lib/marked.umd.js'),
@@ -139,6 +141,7 @@ route('GET', '/api/state', async () => ({
   boot: BOOT, // changes on every start: lets the page tell a restarted server from the old one
   update: updateCached(),
   os: OS_NAME,
+  features: { routines: ROUTINES_ENABLED },
 }));
 
 // "Open in VS Code" (#179): the vscode:// link for a folder plus whether VS Code looks installed (setup guide if not).
@@ -1041,43 +1044,45 @@ route('POST', '/api/scheduled', async (req) => {
 route('POST', '/api/scheduled/:id/cancel', async (req, url, { id }) => { cancelScheduled(id); return { ok: true }; });
 
 // ---------- user-customizable routines (#184) ----------
-route('GET', '/api/routines', async (req, url) => {
+// Beta: registered only when enabled, so a release build answers 404 like any unknown API.
+const routineRoute = (...args) => { if (ROUTINES_ENABLED) route(...args); };
+routineRoute('GET', '/api/routines', async (req, url) => {
   const projRaw = url.searchParams.get('project');
   let project = null;
   if (projRaw) { try { project = resolveCwd(projRaw); } catch { /* ignore */ } }
   return { ...listRoutines({ project }), runs: listRoutineRuns({ limit: 20 }) };
 });
-route('GET', '/api/routines/context', async (req, url) => {
+routineRoute('GET', '/api/routines/context', async (req, url) => {
   const rawCwd = url.searchParams.get('cwd');
   const sessionKey = url.searchParams.get('sessionKey') || null;
   let cwd;
   try { cwd = resolveCwd(rawCwd || defaultCwd()); } catch (e) { return [400, { error: e.message }]; }
   return inspectRoutineContext({ cwd, sessionKey });
 });
-route('GET', '/api/routines/:id', async (req, url, { id }) => {
+routineRoute('GET', '/api/routines/:id', async (req, url, { id }) => {
   const r = getRoutine(decodeURIComponent(id));
   return r ? { routine: r } : [404, { error: tr('루틴을 찾을 수 없어요') }];
 });
-route('POST', '/api/routines', async (req) => {
+routineRoute('POST', '/api/routines', async (req) => {
   const b = await body(req);
   try { return { routine: createRoutine(b) }; }
   catch (e) { return [400, { error: e.message }]; }
 });
-route('PUT', '/api/routines/:id', async (req, url, { id }) => {
+routineRoute('PUT', '/api/routines/:id', async (req, url, { id }) => {
   const b = await body(req);
   try { return { routine: updateRoutine(decodeURIComponent(id), b) }; }
   catch (e) { return [400, { error: e.message }]; }
 });
-route('DELETE', '/api/routines/:id', async (req, url, { id }) => {
+routineRoute('DELETE', '/api/routines/:id', async (req, url, { id }) => {
   try { return deleteRoutine(decodeURIComponent(id)); }
   catch (e) { return [400, { error: e.message }]; }
 });
-route('POST', '/api/routines/:id/clone', async (req, url, { id }) => {
+routineRoute('POST', '/api/routines/:id/clone', async (req, url, { id }) => {
   const b = await body(req);
   try { return { routine: cloneRoutine(decodeURIComponent(id), b) }; }
   catch (e) { return [400, { error: e.message }]; }
 });
-route('POST', '/api/routines/:id/run', async (req, url, { id }) => {
+routineRoute('POST', '/api/routines/:id/run', async (req, url, { id }) => {
   const b = await body(req);
   let cwd;
   try { cwd = resolveCwd(b.cwd || defaultCwd()); } catch (e) { return [400, { error: e.message }]; }
@@ -1094,18 +1099,18 @@ route('POST', '/api/routines/:id/run', async (req, url, { id }) => {
     return [status, { error: e.message, ...(e.code ? { code: e.code } : {}) }];
   }
 });
-route('GET', '/api/routine-runs', async (req, url) => ({
+routineRoute('GET', '/api/routine-runs', async (req, url) => ({
   runs: listRoutineRuns({
     routineId: url.searchParams.get('routineId') || null,
     status: url.searchParams.get('status') || null,
     limit: url.searchParams.get('limit') || 30,
   }),
 }));
-route('GET', '/api/routine-runs/:id', async (req, url, { id }) => {
+routineRoute('GET', '/api/routine-runs/:id', async (req, url, { id }) => {
   const run = getRoutineRun(decodeURIComponent(id), { lite: url.searchParams.get('lite') === '1' });
   return run ? { run } : [404, { error: tr('루틴 실행 기록을 찾을 수 없어요') }];
 });
-route('GET', '/api/routine-runs/:id/steps/:stepId', async (req, url, { id, stepId }) => {
+routineRoute('GET', '/api/routine-runs/:id/steps/:stepId', async (req, url, { id, stepId }) => {
   const step = getRoutineRunStep(decodeURIComponent(id), decodeURIComponent(stepId));
   return step ? { step } : [404, { error: tr('루틴 실행 기록을 찾을 수 없어요') }];
 });
@@ -1113,7 +1118,7 @@ const ROUTINE_CONTINUE_MODES = new Set([
   'continue', 'retry', 'skip_as_done', 'approve', 'review_new_commit',
   'verdict', 'artifact_posted', 'extra_round', 'finish_loop',
 ]);
-route('POST', '/api/routine-runs/:id/continue', async (req, url, { id }) => {
+routineRoute('POST', '/api/routine-runs/:id/continue', async (req, url, { id }) => {
   const b = await body(req);
   try {
     const mode = ROUTINE_CONTINUE_MODES.has(b.mode) ? b.mode : 'continue';
@@ -1133,11 +1138,11 @@ route('POST', '/api/routine-runs/:id/continue', async (req, url, { id }) => {
     return [status, { error: e.message, ...(e.code ? { code: e.code } : {}) }];
   }
 });
-route('POST', '/api/routine-runs/:id/pause', async (req, url, { id }) => {
+routineRoute('POST', '/api/routine-runs/:id/pause', async (req, url, { id }) => {
   try { return { run: pauseRoutineRun(decodeURIComponent(id)) }; }
   catch (e) { return [400, { error: e.message }]; }
 });
-route('POST', '/api/routine-runs/:id/stop', async (req, url, { id }) => {
+routineRoute('POST', '/api/routine-runs/:id/stop', async (req, url, { id }) => {
   try { return { run: stopRoutineRun(decodeURIComponent(id)) }; }
   catch (e) { return [400, { error: e.message }]; }
 });
