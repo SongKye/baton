@@ -102,7 +102,7 @@ Not everyone uses a subscription. In **Get started → Connect AI**, choose *API
 | A self-hosted model / gateway with the **Anthropic Messages API** (e.g. LiteLLM) | Models on your computer → Claude Code | `ANTHROPIC_BASE_URL`, token, model |
 | An OpenAI API key | API key → Codex | `codex login --with-api-key` |
 | A self-hosted / compatible server with the **OpenAI Responses API** | Models on your computer → Codex | `~/.codex/config.toml` provider |
-| Ollama, vLLM, LM Studio… (**chat completions** only) | Models on your computer → OpenCode | `opencode.json` provider |
+| Ollama, vLLM, LM Studio… (**chat completions** only) | Models on your computer → OpenCode | `opencode.json` or `opencode.jsonc` provider |
 
 Every write backs up the existing file first, and the CLI behaves the same in your terminal.
 Forms that take a server address load its model list (`/v1/models`) so you can pick a model instead of typing it. After connecting, Baton sends a one-line prompt through it to test.
@@ -131,7 +131,7 @@ Start from **＋** on **Tools → MCP servers**, **Get started → Add tools**, 
 | Claude Code | `claude mcp add-json -s user` | `-s local` (just you, not in git) · or, if you choose to share with the team, `.mcp.json` (approved the first time you open it) |
 | Codex | `~/.codex/config.toml` | `<project>/.codex/config.toml` — Codex reads it only in **trusted folders** (Baton can mark the folder trusted if you tick it) |
 | Antigravity | `~/.gemini/config/mcp_config.json` | the `<project>/.agents/plugins/baton-mcp/` workspace plugin |
-| OpenCode | `~/.config/opencode/opencode.json` | `<project>/opencode.json` (in the newer `mcp.servers` layout when the file already uses it) |
+| OpenCode | `~/.config/opencode/opencode.json` or `opencode.jsonc` | `opencode.json` or `opencode.jsonc` in the project root or `.opencode/` (using `mcp.servers` when the file already uses it) |
 
 The previous file is kept as `.baton-backup`. You're warned when a token would land in a project file git doesn't ignore.
 On a server's page, **Test connection** checks an existing server the same way, **Add to other CLIs** copies it as is — into the same project or globally (keys included — they stay on your computer) — and **Delete** removes it.
@@ -145,7 +145,7 @@ On a server's page, **Test connection** checks an existing server the same way, 
 | Claude Code | `~/.claude.json` (user), plugins, `managed-mcp.json`, claude.ai connectors | `.mcp.json` (shared, needs approval) · `~/.claude.json` → `projects` (local, just you) |
 | Codex | `~/.codex/config.toml` `[mcp_servers.*]` | `.codex/config.toml` |
 | Antigravity | `~/.gemini/config/mcp_config.json`, plugins | `.agents/plugins/*/mcp_config.json` |
-| OpenCode | `~/.config/opencode/opencode.json` `mcp` | `opencode.json` |
+| OpenCode | `mcp` in `opencode.json` or `opencode.jsonc` under `~/.config/opencode/` | `opencode.json` or `opencode.jsonc` |
 
 - **What does the agent load here?** A project page and the 🔌 chip in a chat show the servers that apply in that folder. The closest scope wins (local > project > global), and servers that are off, not yet approved, or overridden are marked.
 - **What did it actually use?** Calls are read from Claude Code and Codex transcripts: count, tools, last used, and which sessions used them. Servers nobody calls just cost context.
@@ -172,7 +172,7 @@ Baton listens on `127.0.0.1` only. **Get started → Phone** walks you through i
 3. Press **Share to my devices**, then scan the QR code with your phone camera. It's reachable only inside your own tailnet, never the public internet.
 4. **Add to Home Screen** and turn on notifications in Settings (iOS allows web push only for home-screen apps).
 
-There is no password: Baton trusts the Tailscale identity of the request. To allow only specific accounts, start Baton with `BATON_ALLOWED_LOGINS=me@example.com`. See [SECURITY.md](../SECURITY.md).
+There is no password: Baton trusts the Tailscale identity of the request. To allow only specific accounts, start Baton with `BATON_ALLOWED_LOGINS=me@example.com`. If you open Baton under a name other than `localhost` or `*.ts.net`, it refuses for safety; add the name with `BATON_ALLOWED_HOSTS=devbox.lan`. See [SECURITY.md](../SECURITY.md).
 
 ## Project shared memory
 

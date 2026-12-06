@@ -77,7 +77,7 @@ window.live = liveRun(document.querySelector('#chat'), new URL(location.href).se
       assert.equal(answers.length, before + 1);
       assert.equal(await second.locator('.ask-card.done').count(), 1);
       assert((await second.locator('.ask-card.done').textContent()).includes('Yes'));
-      const duplicate = await fetch(`${base}api/runs/${ask.id}/answer`, { method: 'POST', body: JSON.stringify(answers.at(-1)) });
+      const duplicate = await fetch(`${base}api/runs/${ask.id}/answer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(answers.at(-1)) });
       assert.equal(duplicate.status, 400);
       await second.close();
 

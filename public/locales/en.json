@@ -728,7 +728,6 @@
  "키가 필요하거나 맞지 않아요 (HTTP {s})": "A key is required or it's wrong (HTTP {s})",
  "모델 목록을 받지 못했어요 (HTTP {s}). 모델 이름을 직접 입력해주세요": "Couldn't get the model list (HTTP {s}). Type the model name instead",
  "{file}을(를) 읽지 못했어요 (JSON 형식 오류). 직접 고쳐주세요": "Couldn't read {file} (invalid JSON). Please fix it by hand",
- "opencode.jsonc를 쓰고 있어서 자동으로 바꾸지 않았어요. 직접 추가해주세요": "You use opencode.jsonc, so Baton didn't change it automatically. Please add it by hand",
  "추가할 CLI를 하나 이상 골라주세요": "Pick at least one CLI",
  "이 서버는 복사할 수 없어요 (플러그인·회사 관리·커넥터는 원래 위치에서 관리돼요)": "This server can't be copied (plugins, managed servers and connectors are managed where they come from)",
  "이 위치의 서버는 여기서 지울 수 없어요. 설정 파일에서 직접 지워주세요": "Servers in this location can't be removed here. Remove it from the config file",

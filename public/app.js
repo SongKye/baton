@@ -217,7 +217,9 @@ const store = {
 
 async function api(path, opts = {}) {
   const init = { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: {} };
-  if (opts.body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
+  // The server accepts changes only as JSON (#213), so even a POST/DELETE without a body says so.
+  if (init.method !== 'GET') init.headers['content-type'] = 'application/json';
+  if (opts.body !== undefined) init.body = JSON.stringify(opts.body);
   const r = await fetch(path, init);
   let j = null;
   try { j = await r.json(); } catch { /* empty */ }

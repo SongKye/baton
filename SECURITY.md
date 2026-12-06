@@ -8,6 +8,8 @@ Baton can run coding agents on your computer, so access to it matters.
 - Requests made **directly on the same computer** are allowed.
 - Remote access uses **Tailscale Serve identity**, without a Baton password or device cookie. Set `BATON_ALLOWED_LOGINS=me@example.com` to restrict access to specific Tailscale logins; when unset, any identity forwarded by the local Tailscale proxy is accepted.
 - Identity headers are accepted only from loopback connections. Direct network connections and forwarded requests without a Tailscale identity are rejected. Keep Baton bound to loopback and use a trusted local Tailscale Serve proxy.
+- Baton only answers under its own name: `localhost`, `127.0.0.1`, `::1` or your machine's `*.ts.net` name. This blocks websites that point their own domain at your computer (DNS rebinding). If you open Baton under another name, list it in `BATON_ALLOWED_HOSTS` (comma-separated, e.g. `BATON_ALLOWED_HOSTS=devbox.lan`).
+- Requests from other websites are refused, and anything that changes something must be sent as JSON, which other sites can't do without permission Baton never gives (CSRF).
 - Other development servers opened from Baton have their own access controls.
 
 ## Secrets

@@ -223,8 +223,8 @@ try {
   assert.ok(home1.recent.some((s) => s.id === 's-stale'), 'expired stale session moves back to recent');
 
   // Dismiss ask + permission outcome -> immediately reflected in /api/home and /api/state
-  assert.equal((await fetch(`${base}/api/sessions/codex/s-ask/ask?requestId=req-1`, { method: 'DELETE' })).status, 200);
-  assert.equal((await fetch(`${base}/api/sessions/codex/s-perm/outcome`, { method: 'DELETE' })).status, 200);
+  assert.equal((await fetch(`${base}/api/sessions/codex/s-ask/ask?requestId=req-1`, { method: 'DELETE', headers: { 'content-type': 'application/json' } })).status, 200);
+  assert.equal((await fetch(`${base}/api/sessions/codex/s-perm/outcome`, { method: 'DELETE', headers: { 'content-type': 'application/json' } })).status, 200);
 
   const st2 = await (await fetch(`${base}/api/state`)).json();
   assert.equal(st2.attention.count, 3, 'attention count drops immediately after dismiss');

@@ -29,7 +29,7 @@ import { mcpReport, mcpDetail, mcpEffective, checkMcp, invalidateMcp, mcpForPick
 import { setupStatus, startJob, getJob, jobInput, stopJob, publicJob, runningJobs } from './setup.js';
 import { handoff, linksOf, buildHandoffNote } from './handoff.js';
 import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, TERMINAL_MOVE } from './move.js';
-import { isLocal, isLoopback, authorized } from './auth.js';
+import { isLocal, isLoopback, authorized, sameSiteHost, jsonOrReadOnly, hostnameOf } from './auth.js';
 import { toolsMeta, binFor, TOOL_IDS, overrideTool, registerTool } from './tools.js';
 import { loadExtensions, hasAuthHooks, checkExtensionAuth, matchExtensionRoute, runPrepareHooks, emitExtensionEvent, extensionConnectPresets, extensionSkillCatalog, resolveExtensionAsset, clientExtensionManifest, isAllowedExtensionHost } from './extensions.js';
 import { IS_WIN, OS_NAME, openBrowser, isInside } from './platform.js';
@@ -56,6 +56,8 @@ import { listenerConfig, listen } from './listener.js';
 const listener = listenerConfig(ROOT);
 const HOST = process.env.BATON_HOST || '127.0.0.1';
 const ALLOWED = (process.env.BATON_ALLOWED_LOGINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+// Besides localhost and *.ts.net, the names Baton may be opened under (#213): BATON_HOST, plus BATON_ALLOWED_HOSTS.
+const EXTRA_HOSTS = [HOST, ...(process.env.BATON_ALLOWED_HOSTS || '').split(',')].map(hostnameOf).filter(Boolean);
 // Routines (#184) are a beta still being developed: their API and UI stay off unless BATON_BETA_ROUTINES=1.
 const ROUTINES_ENABLED = process.env.BATON_BETA_ROUTINES === '1';
 const PUBLIC = path.join(ROOT, 'public');
@@ -194,33 +196,13 @@ route('POST', '/api/setup/jobs', async (req) => {
 route('GET', '/api/setup/jobs', async () => ({ jobs: runningJobs() }));
 
 // ---------- web terminal (#164): a real shell on this PC, shown in the browser ----------
-/**
- * The terminal runs whatever it is sent, so on top of the usual login check it refuses what another website could
- * make the browser send. Only headers a page cannot set are trusted: a page that rebinds its own domain to 127.0.0.1
- * still sends its own Host, and a cross-site request carries its own Origin. Through Tailscale serve the page is on
- * the machine's *.ts.net name (Host may be that name or 127.0.0.1, depending on the proxy). A JSON body (see
- * sameSiteJson) also forces a CORS preflight from other sites, which Baton never answers.
- */
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
-const hostnameOf = (h) => String(h || '').replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1').toLowerCase();
-const okHost = (h) => LOCAL_HOSTS.has(h) || h.endsWith('.ts.net') || isAllowedExtensionHost(h);
-function sameSiteHost(req) {
-  if (!okHost(hostnameOf(req.headers.host))) return false;
-  if (!req.headers.origin) return true; // same-origin GETs (the output stream) send none
-  let origin;
-  try { origin = new URL(req.headers.origin); } catch { return false; }
-  if (origin.host === req.headers.host) return true;
-  return Boolean(req.headers['tailscale-user-login']) && origin.protocol === 'https:' && origin.hostname.endsWith('.ts.net');
-}
-const sameSiteJson = (req) => /^application\/json\b/i.test(String(req.headers['content-type'] || '')) && sameSiteHost(req);
-const FORBIDDEN = [403, { error: 'forbidden' }];
+// Like every other API call, the terminal is reached only by same-site JSON requests (see sameSiteHost in auth.js).
 
 route('GET', '/api/terminals', async () => {
   const be = terminalBackend();
   return { supported: Boolean(be.kind), reason: be.reason || null, ack: store.getSettings().terminalAck === true, defaultCwd: defaultCwd(), terminals: listTerminals() };
 });
 route('POST', '/api/terminals', async (req) => {
-  if (!sameSiteJson(req)) return FORBIDDEN;
   const b = await body(req);
   // the first terminal ever asks once (what it can do, that it also works from the phone); later ones just open
   if (store.getSettings().terminalAck !== true) {
@@ -233,18 +215,15 @@ route('POST', '/api/terminals', async (req) => {
   catch (e) { return [400, { error: e.message }]; }
 });
 route('POST', '/api/terminals/:id/input', async (req, url, { id }) => {
-  if (!sameSiteJson(req)) return FORBIDDEN;
   const data = (await body(req)).data;
   if (typeof data !== 'string' || data.length > 1_000_000) return [400, { error: 'bad input' }];
   return { ok: writeTerminal(id, data) };
 });
 route('POST', '/api/terminals/:id/resize', async (req, url, { id }) => {
-  if (!sameSiteJson(req)) return FORBIDDEN;
   const b = await body(req);
   return { ok: resizeTerminal(id, b.rows, b.cols) };
 });
 route('POST', '/api/terminals/:id/close', async (req, url, { id }) => {
-  if (!sameSiteJson(req)) return FORBIDDEN;
   return { ok: closeTerminal(id) };
 });
 route('POST', '/api/setup/jobs/:id/input', async (req, url, { id }) => ({ ok: jobInput(id, (await body(req)).text || '') }));
@@ -1428,7 +1407,6 @@ function streamJob(req, res, id, from) {
 }
 
 function streamTerminal(req, res, id, from) {
-  if (!sameSiteHost(req)) { send(res, ...FORBIDDEN); return; }
   const term = getTerminal(id);
   if (!term) { send(res, 404, { error: 'terminal not found' }); return; }
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
@@ -1581,6 +1559,13 @@ const server = http.createServer(async (req, res) => {
       return send(res, 400, { ok: false, error: e.message });
     }
   }
+  // Everything else only for pages served under Baton's own name, and changes only as JSON (#213: DNS rebinding, CSRF).
+  if (!sameSiteHost(req, EXTRA_HOSTS, isAllowedExtensionHost)) {
+    res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff' });
+    res.end(`forbidden: Baton does not answer to "${hostnameOf(req.headers.host)}" or to requests from other sites.\nOpen it at http://localhost:${PORT}, or add this name to BATON_ALLOWED_HOSTS.`);
+    return;
+  }
+  if (url.pathname.startsWith('/api/') && !jsonOrReadOnly(req)) return send(res, 403, { error: 'forbidden' });
   const extMatch = url.pathname.startsWith('/api/ext/') ? matchExtensionRoute(req.method, url.pathname) : null;
   if (hasAuthHooks() && !(extMatch?.route.public && (extMatch.route.allowRemote || isLoopback(req)))) {
     const decision = await checkExtensionAuth(req, {

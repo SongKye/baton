@@ -102,7 +102,7 @@ Baton 코드를 직접 고치려면 `main`을 `git clone`해서 쓰세요. [CONT
 | **Anthropic Messages API**를 지원하는 자체 서빙·게이트웨이 (예: LiteLLM) | 내 컴퓨터·서버의 모델 → Claude Code | `ANTHROPIC_BASE_URL`, 토큰, 모델 |
 | OpenAI API 키 | API 키 → Codex | `codex login --with-api-key` |
 | **OpenAI Responses API**를 지원하는 자체 서빙·호환 서버 | 내 컴퓨터·서버의 모델 → Codex | `~/.codex/config.toml` 공급자 |
-| Ollama·vLLM·LM Studio 등 (**chat completions**만 지원) | 내 컴퓨터·서버의 모델 → OpenCode | `opencode.json` 공급자 |
+| Ollama·vLLM·LM Studio 등 (**chat completions**만 지원) | 내 컴퓨터·서버의 모델 → OpenCode | `opencode.json` 또는 `opencode.jsonc` 공급자 |
 
 저장할 때는 기존 파일을 먼저 백업하고, 터미널에서도 똑같이 동작해요. 서버 주소를 넣는 칸은 그 서버의 모델 목록(`/v1/models`)을 불러와서 이름을 직접 칠 필요가 없어요. 연결하면 한 줄짜리 요청을 보내 바로 테스트해요.
 
@@ -130,7 +130,7 @@ Baton 코드를 직접 고치려면 `main`을 `git clone`해서 쓰세요. [CONT
 | Claude Code | `claude mcp add-json -s user` | `-s local` (나만, git에 안 올라감) · 팀 공유를 고르면 `.mcp.json` (처음 열 때 승인) |
 | Codex | `~/.codex/config.toml` | `<프로젝트>/.codex/config.toml` — Codex가 **신뢰한 폴더**에서만 읽어요 (Baton에서 신뢰 표시를 고를 수 있어요) |
 | Antigravity | `~/.gemini/config/mcp_config.json` | `<프로젝트>/.agents/plugins/baton-mcp/` 작업 공간 플러그인 |
-| OpenCode | `~/.config/opencode/opencode.json` | `<프로젝트>/opencode.json` (파일이 새 형식 `mcp.servers`를 쓰면 그 형식대로) |
+| OpenCode | `~/.config/opencode/opencode.json` 또는 `opencode.jsonc` | 프로젝트 루트나 `.opencode/`의 `opencode.json` 또는 `opencode.jsonc` (파일이 `mcp.servers`를 쓰면 그 형식대로) |
 
 바꾸기 전 파일은 `.baton-backup`으로 남겨요. 프로젝트 파일에 토큰이 들어가는데 git이 무시하지 않는 파일이면 경고해요.
 서버 화면의 **연결 테스트**는 이미 있는 서버를 같은 방식으로 확인하고, **다른 CLI에도 추가**는 설정을 그대로(같은 프로젝트 또는 전역으로) 복사하며(키 포함 — 내 컴퓨터 밖으로 나가지 않아요), **삭제**는 지워요.
@@ -144,7 +144,7 @@ Baton 코드를 직접 고치려면 `main`을 `git clone`해서 쓰세요. [CONT
 | Claude Code | `~/.claude.json` (user), 플러그인, `managed-mcp.json`, claude.ai 커넥터 | `.mcp.json` (공유, 승인 필요) · `~/.claude.json` → `projects` (local, 나만) |
 | Codex | `~/.codex/config.toml` `[mcp_servers.*]` | `.codex/config.toml` |
 | Antigravity | `~/.gemini/config/mcp_config.json`, 플러그인 | `.agents/plugins/*/mcp_config.json` |
-| OpenCode | `~/.config/opencode/opencode.json` `mcp` | `opencode.json` |
+| OpenCode | `~/.config/opencode/`의 `opencode.json` 또는 `opencode.jsonc`의 `mcp` | `opencode.json` 또는 `opencode.jsonc` |
 
 - **이 폴더에선 뭘 물고 있나?** 프로젝트 화면과 채팅의 🔌 칩에서 그 폴더에 적용되는 서버를 보여줘요. 가까운 설정이 우선이고(local > project > 전역), 꺼졌거나 승인 전이거나 다른 설정에 가려진 서버도 표시해요.
 - **실제로 썼나?** Claude Code·Codex 세션 기록에서 호출 횟수, 쓴 도구, 마지막 사용, 쓴 세션을 읽어요. 아무도 안 쓰는 서버는 컨텍스트만 차지해요.
@@ -171,7 +171,7 @@ Baton은 `127.0.0.1`에서만 열려요. **시작하기 → 폰 연결**이 순�
 3. **내 기기에 공유**를 누르고, 화면의 QR 코드를 폰 카메라로 찍어요. 내 테일넷 안에서만 열리고 인터넷에는 공개되지 않아요.
 4. **홈 화면에 추가**하고 설정에서 알림을 켜요 (iOS는 홈 화면에 추가한 앱만 알림을 받을 수 있어요).
 
-비밀번호는 없어요. Baton은 요청의 Tailscale 계정을 확인해요. 특정 계정만 허용하려면 `BATON_ALLOWED_LOGINS=me@example.com`으로 실행하세요. 자세한 내용은 [SECURITY.md](../SECURITY.md)에 있어요.
+비밀번호는 없어요. Baton은 요청의 Tailscale 계정을 확인해요. 특정 계정만 허용하려면 `BATON_ALLOWED_LOGINS=me@example.com`으로 실행하세요. `localhost`나 `*.ts.net`이 아닌 다른 이름으로 Baton을 열면 보안을 위해 막혀요. 그 이름을 `BATON_ALLOWED_HOSTS=devbox.lan`처럼 추가하면 열려요. 자세한 내용은 [SECURITY.md](../SECURITY.md)에 있어요.
 
 ## 프로젝트 공유 메모리
 

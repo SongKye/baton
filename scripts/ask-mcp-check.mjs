@@ -478,7 +478,7 @@ try {
     assert.equal((await getSess()).pendingAsk?.requestId, 'req-q2');
 
     // Stale DELETE must 409 and preserve Q2
-    const staleDel = await fetch(`${base}/api/sessions/codex/${sid}/ask?requestId=req-q1`, { method: 'DELETE' });
+    const staleDel = await fetch(`${base}/api/sessions/codex/${sid}/ask?requestId=req-q1`, { method: 'DELETE', headers: { 'content-type': 'application/json' } });
     assert.equal(staleDel.status, 409);
     assert.equal((await getSess()).pendingAsk?.requestId, 'req-q2');
 
@@ -500,7 +500,7 @@ try {
     assert.equal((await getSess()).pendingAsk?.requestId, 'req-q2');
 
     // Matching DELETE clears Q2 cleanly
-    const okDel = await fetch(`${base}/api/sessions/codex/${sid}/ask?requestId=req-q2`, { method: 'DELETE' });
+    const okDel = await fetch(`${base}/api/sessions/codex/${sid}/ask?requestId=req-q2`, { method: 'DELETE', headers: { 'content-type': 'application/json' } });
     assert.equal(okDel.status, 200);
     assert.equal((await getSess()).pendingAsk, null);
 
