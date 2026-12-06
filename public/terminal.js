@@ -117,7 +117,7 @@ export function createTerminalDock(ctx) {
       body.append(tab.pane);
       try { await loadLibs(); }
       catch {
-        tab.pane.innerHTML = `<p class="term-msg">${t('터미널 화면을 불러오지 못했어요. Baton 폴더에서 npm ci --omit=dev를 실행한 뒤 Baton을 다시 시작해주세요.')}</p>`;
+        tab.pane.innerHTML = `<p class="term-msg">${t('터미널 화면을 불러오지 못했어요. Baton 폴더에서 npm ci --omit=dev를 실행한 뒤 이 화면을 새로고침해주세요.')}</p>`;
         return;
       }
       tab.term = new window.Terminal({
