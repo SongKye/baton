@@ -33,6 +33,14 @@ const runsDock = document.createElement('div');
 runsDock.className = 'side-runs';
 runsDock.setAttribute('aria-label', copy('진행 중인 세션', 'Running sessions'));
 
+const ICON_TERM = '<svg class="i" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5"/><path d="M12.5 18H19"/></svg>';
+const termDock = document.createElement('div');
+termDock.className = 'side-term';
+termDock.innerHTML = `<button type="button" class="side-usage-btn side-term-btn" data-tip="${copy('터미널', 'Terminal')}" title="${copy('터미널 열기/접기', 'Open or fold the terminal')}" aria-label="${copy('터미널 열기/접기', 'Open or fold the terminal')}">
+    ${ICON_TERM}<span class="su-lbl">${copy('터미널', 'Terminal')}</span>
+  </button>`;
+termDock.querySelector('button').onclick = () => window.dispatchEvent(new CustomEvent('baton:terminal'));
+
 const usageDock = document.createElement('div');
 usageDock.className = 'side-usage';
 usageDock.id = 'side-usage';
@@ -446,7 +454,7 @@ let usagePrefetchScheduled = false;
 function syncLayout() {
   if (enabled()) {
     nav.prepend(brand, cmdBtn);
-    nav.append(runsDock, usageDock, foot);
+    nav.append(runsDock, termDock, usageDock, foot);
     syncTabTooltips();
     syncUsageActive();
     if (!usagePrefetchScheduled) {
@@ -466,6 +474,7 @@ function syncLayout() {
     brand.remove();
     cmdBtn.remove();
     runsDock.remove();
+    termDock.remove();
     usageDock.remove();
     foot.remove();
     delete document.documentElement.dataset.sidebar;

@@ -1,6 +1,6 @@
 /* Main entry loads this at 760px and above; studio.html previews all sizes. */
 /* Studio layout shares the default colors in style.css at every screen size. */
-.studio-brand, .studio-foot, .side-cmd, .side-runs, .side-usage { display: none; }
+.studio-brand, .studio-foot, .side-cmd, .side-runs, .side-term, .side-usage { display: none; }
 .studio-intro { padding: 24px 0 20px; }
 .studio-eyebrow { display: flex; justify-content: space-between; gap: 16px; font-size: 10px; letter-spacing: .13em; font-weight: 700; color: var(--text-3); }
 .studio-eyebrow span { letter-spacing: 0; font-weight: 500; }
@@ -116,6 +116,10 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   .side-run:hover .sr-split, .side-run .sr-split:focus-visible { opacity: 1; }
   .side-run .sr-split:hover { background: #ffffff24; color: #fff; }
   .side-run .sr-split svg.i { width: 14px; height: 14px; }
+
+  /* terminal button right above the usage button (#164 dock) */
+  .side-term { display: block; margin-top: auto; flex: none; padding-top: 10px; }
+  .side-term + .side-usage { margin-top: 0; padding-top: 6px; }
 
   /* usage & remaining-token button + hover popover above footer */
   .side-usage {
@@ -243,7 +247,9 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   html[data-sidebar="collapsed"] .side-run { width: 40px; height: 40px; padding: 0; justify-content: center; }
   html[data-sidebar="collapsed"] .side-run .sr-title,
   html[data-sidebar="collapsed"] .side-run .sr-split { display: none; }
+  html[data-sidebar="collapsed"] .side-term { width: 100%; display: flex; justify-content: center; padding-top: 8px; }
   html[data-sidebar="collapsed"] .side-usage { width: 100%; display: flex; justify-content: center; padding-top: 8px; }
+  html[data-sidebar="collapsed"] .side-term + .side-usage { padding-top: 6px; }
   html[data-sidebar="collapsed"] .tabbar .side-usage-btn { width: 44px; min-height: 44px; padding: 0; justify-content: center; gap: 0; }
   html[data-sidebar="collapsed"] .tabbar .side-usage-btn svg.i { width: 19px; height: 19px; }
   html[data-sidebar="collapsed"] .side-usage-btn .su-lbl,

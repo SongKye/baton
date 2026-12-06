@@ -1,7 +1,7 @@
 // Baton — mobile-first PWA front-end (no build step).
 import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=5';
 import { createRoutinesUI } from './routines.js?v=7';
-import { createTerminalDock } from './terminal.js?v=3';
+import { createTerminalDock } from './terminal.js?v=4';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
 const $ = (s, el = document) => el.querySelector(s);
@@ -9316,6 +9316,7 @@ TERM = createTerminalDock({
   // skills installed from the terminal show up as soon as it closes
   onClosed: () => { if (/^#\/skills$/.test((location.hash || '').split('?')[0])) render(); },
 });
+window.addEventListener('baton:terminal', () => TERM.toggle());
 ROUTINES = createRoutinesUI({
   G, $, $$, esc, t, api, toast, shell, sheet, pick, promptSheet, folderPicker,
   TOOL, toolOf, INSTALLED, TOOL_IDS, ICON, glyph, md, ago, fmtDur, shortPath, projectName,
