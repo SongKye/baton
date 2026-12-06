@@ -21,11 +21,11 @@ import { startWatcher } from './watch.js';
 import { listPorts, listPortsCached, invalidatePorts, shareToPhone, unshare, stopPort } from './ports.js';
 import { listServers, startServer, stopServer, removeServer, addServer, pinServer, serverLogs, serverStatus, validateProposal, launchProposal, prepareServerPhone, observe as observeServers, startServerWatch } from './servers.js';
 import { projectServices, reposReport, addLink, removeLink } from './links.js';
-import { skillsReport, skillDetail, pickableSkills, projectSkills } from './skills.js';
+import { skillsReport, skillDetail, pickableSkills, projectSkills, invalidateSkills } from './skills.js';
 import { targetsPreview, startDraft, draftStatus, cancelDraft, saveSkill, skillSource, copySkill, deleteSkill } from './skill-create.js';
 import { mentionFiles } from './mention.js';
 import { mcpReport, mcpDetail, mcpEffective, checkMcp, invalidateMcp, mcpForPicker } from './mcp.js';
-import { setupStatus, startJob, getJob, jobInput, stopJob, publicJob, runningJobs } from './setup.js';
+import { setupStatus, startJob, getJob, jobInput, stopJob, publicJob, runningJobs, startCommand, commandJobs } from './setup.js';
 import { handoff, linksOf, buildHandoffNote } from './handoff.js';
 import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, TERMINAL_MOVE } from './move.js';
 import { isLocal, authorized } from './auth.js';
@@ -185,6 +185,34 @@ route('POST', '/api/setup/jobs', async (req) => {
   catch (e) { return [400, { error: e.message }]; }
 });
 route('GET', '/api/setup/jobs', async () => ({ jobs: runningJobs() }));
+
+// ---------- Tools › Run a command (#164): one typed line, run without a terminal (opt-in) ----------
+/**
+ * This is the one API that runs text as a shell command, so it also refuses what another website could make the
+ * browser send: a JSON body forces a CORS preflight (Baton never answers those), and a page that rebinds its own
+ * domain to 127.0.0.1 still sends its own Host. Requests through Tailscale serve already carry a checked login.
+ */
+function sameSiteJson(req) {
+  if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) return false;
+  if (req.headers['tailscale-user-login']) return true;
+  const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1').toLowerCase();
+  if (!['localhost', '127.0.0.1', '::1'].includes(host)) return false;
+  if (req.headers.origin) { try { if (new URL(req.headers.origin).host !== req.headers.host) return false; } catch { return false; } }
+  return true;
+}
+route('GET', '/api/commands', async () => ({ enabled: store.getSettings().commandRunner === true, defaultCwd: defaultCwd(), jobs: commandJobs() }));
+route('POST', '/api/commands', async (req) => {
+  if (!sameSiteJson(req)) return [403, { error: 'forbidden' }];
+  if (store.getSettings().commandRunner !== true) return [403, { error: tr('명령 실행이 꺼져 있어요. 도구 › 명령 실행에서 켜주세요') }];
+  const b = await body(req);
+  let cwd;
+  try { cwd = resolveCwd(String(b.cwd || defaultCwd())); } catch (e) { return [400, { error: e.message }]; }
+  let job;
+  try { job = startCommand(b.cmd, cwd); } catch (e) { return [400, { error: e.message }]; }
+  // a skill or MCP install shows up in Tools right away instead of after the next periodic rescan
+  job.listeners.add((ev) => { if (ev.t === 'end') { invalidateSkills(); invalidateMcp(); } });
+  return { job: publicJob(job) };
+});
 route('POST', '/api/setup/jobs/:id/input', async (req, url, { id }) => ({ ok: jobInput(id, (await body(req)).text || '') }));
 route('POST', '/api/setup/jobs/:id/stop', async (req, url, { id }) => ({ ok: stopJob(id) }));
 
@@ -1327,6 +1355,7 @@ route('GET', '/api/limits', async (req, url) => allLimits({ force: url.searchPar
 route('GET', '/api/settings', async () => store.getSettings());
 route('POST', '/api/settings', async (req) => {
   const patch = await body(req);
+  if (patch.commandRunner === true && !sameSiteJson(req)) return [403, { error: 'forbidden' }];
   if (patch.defaultCwd !== undefined && patch.defaultCwd !== '') {
     try {
       if (typeof patch.defaultCwd !== 'string') throw new Error();

@@ -88,6 +88,7 @@ const DEFAULT_SETTINGS = {
   updateCheck: false,           // reserved for compatibility; new-version alerts cannot be enabled
   workspaceRoots: ['~/workspace'],
   defaultCwd: '',
+  commandRunner: false,         // Tools › Run a command (#164): opt-in, it runs whatever the user types
 };
 
 export function getKV(k, fallback = null) {

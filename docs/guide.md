@@ -6,7 +6,7 @@
 
 - [Install and reopen Baton](#quick-start) · [Windows / WSL](#windows-install-in-wsl-step-by-step)
 - [Supported CLIs](#supported-clis) · [Models and company accounts](#bring-your-own-model)
-- [MCP servers](#mcp-servers) · [Phone access](#use-it-from-your-phone)
+- [MCP servers](#mcp-servers) · [Run a command](#run-a-command) · [Phone access](#use-it-from-your-phone)
 - [Agent questions](#questions-from-the-agent) · [Working folders](#working-folders) · [Appearance](#look-and-feel)
 - [Updates](#updates) · [How it works](#how-it-works) · [Troubleshooting](#troubleshooting)
 
@@ -151,6 +151,16 @@ On a server's page, **Test connection** checks an existing server the same way, 
 - **What did it actually use?** Calls are read from Claude Code and Codex transcripts: count, tools, last used, and which sessions used them. Servers nobody calls just cost context.
 - **Is it connected?** ↻ / *Check connections* runs `claude mcp list` in that folder. Sessions started from Baton also record each server's status, and a failed or unauthenticated server is flagged while the reply streams.
 - Environment variables and header values are never shown in the browser, and token-looking arguments and URL parameters are masked.
+
+## Run a command
+
+Run a one-line command, like a skill or plugin install, without opening a terminal. For example: `npx skills add owner/repo -g -y`, `codex plugin marketplace add owner/repo`, `claude plugin install …`.
+
+- Open **Tools → Run a command** and press **Turn on Run a command** once. It is off by default, and you can turn it off again at the bottom of the same screen.
+- Pick a folder (inside your home folder) and enter the command. Baton runs it on the computer it runs on, with your account's permissions, and shows the output live. **Stop** also stops the programs the command started.
+- If the command asks something (`Continue? (y/N)` and the like), type the answer in the box below it. It is not a real terminal, so arrow-key menus and password prompts don't work: add an auto-confirm option like `-y`, or run such commands in a terminal on the PC.
+- When a command finishes, Baton reads the skill and MCP lists again, so what you installed shows up in **Tools → Skills / MCP servers** right away.
+- It also works from devices connected remotely, such as your phone, so only run commands from sources you trust. Requests another website tries to send through your browser are refused.
 
 ## Use it from your phone
 

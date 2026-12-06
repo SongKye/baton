@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **Run a one-line command without a terminal.** **Tools → Run a command** runs a command such as a skill or plugin install (`npx skills add …`, `codex plugin add …`) in a folder you pick and shows the output live. You can answer the command's questions in a box and stop it, which also stops the programs it started. Skills and MCP servers you install show up in Tools as soon as the command finishes. It is off until you turn it on, and arrow-key menus and password prompts don't work, so add `-y` or use a terminal for those.
+
 ## [0.17.0] - 2026-12-06
 
 ### Added

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
-import { ROOT } from './util.js';
+import { ROOT, shortHome } from './util.js';
 import { TOOLS, TOOL_IDS, binFor, installPlan } from './tools.js';
 import { IS_WIN, IS_MAC, IS_WSL, OS_NAME, which, clearWhichCache, runCli, spawnCli, augmentedPath, sh } from './platform.js';
 import { childEnv } from './runner.js';
@@ -108,33 +108,54 @@ const jobs = new Map();
 const URL_RE = /https?:\/\/[^\s"'<>]+/g;
 const CODE_RE = /\b([A-Z0-9]{4}-[A-Z0-9]{4,5})\b/;
 
-function newJob(label) {
+function newJob(label, { maxLines = 0 } = {}) {
   const job = { id: crypto.randomUUID(), label, status: 'running', lines: [], urls: [], code: null, child: null, listeners: new Set(), startedAt: Date.now(), exit: null };
-  job.emit = (ev) => { ev.i = job.lines.length; job.lines.push(ev); for (const l of job.listeners) { try { l(ev); } catch { /* ignore */ } } };
+  job.emit = (ev) => {
+    // A command that prints without end would grow the replay log forever: keep the first maxLines lines.
+    if (maxLines && ev.t === 'line' && job.lines.length >= maxLines) {
+      if (job.capped) return;
+      job.capped = true;
+      ev = { t: 'line', stream: 'err', text: tr('출력이 너무 길어 {n}줄 이후는 생략했어요. 명령은 계속 실행돼요.', { n: maxLines }) };
+    }
+    ev.i = job.lines.length; job.lines.push(ev); for (const l of job.listeners) { try { l(ev); } catch { /* ignore */ } }
+  };
   jobs.set(job.id, job);
   setTimeout(() => jobs.delete(job.id), 60 * 60_000).unref();
   return job;
 }
 
-function attach(job, child, { afterSuccess } = {}) {
+// whole: keep a line that arrives split over two chunks together (typed commands print anything, e.g. long JSON);
+// codes: pick out sign-in device codes (only the CLI sign-in jobs print those).
+function attach(job, child, { afterSuccess, whole = false, codes = true } = {}) {
   job.child = child;
+  const emitLine = (stream, line) => {
+    if (!line.trim()) return;
+    job.emit({ t: 'line', stream, text: line });
+    for (const u of line.match(URL_RE) || []) {
+      const clean = u.replace(/[).,]+$/, '');
+      if (!job.urls.includes(clean)) { job.urls.push(clean); job.emit({ t: 'url', url: clean }); }
+    }
+    const c = codes && line.match(CODE_RE);
+    if (c && /code|코드/i.test(line + (job.lines.at(-2)?.text || ''))) { job.code = c[1]; job.emit({ t: 'code', code: c[1] }); }
+  };
+  const rest = { out: '', err: '' };
   const onData = (stream) => (chunk) => {
-    const text = String(chunk).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r(?!\n)/g, '\n');
-    for (const line of text.split('\n')) {
-      if (!line.trim()) continue;
-      job.emit({ t: 'line', stream, text: line });
-      for (const u of line.match(URL_RE) || []) {
-        const clean = u.replace(/[).,]+$/, '');
-        if (!job.urls.includes(clean)) { job.urls.push(clean); job.emit({ t: 'url', url: clean }); }
-      }
-      const c = line.match(CODE_RE);
-      if (c && /code|코드/i.test(line + (job.lines.at(-2)?.text || ''))) { job.code = c[1]; job.emit({ t: 'code', code: c[1] }); }
+    const text = rest[stream] + String(chunk).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\r(?!\n)/g, '\n');
+    const lines = text.split('\n');
+    // A prompt like "Continue? (y/N) " has no newline yet: hold the tail only briefly, so it still shows.
+    rest[stream] = whole ? lines.pop() : '';
+    for (const line of lines) emitLine(stream, line);
+    if (whole && rest[stream]) {
+      clearTimeout(rest[`${stream}Timer`]);
+      rest[`${stream}Timer`] = setTimeout(() => { const tail = rest[stream]; rest[stream] = ''; emitLine(stream, tail); }, 300);
     }
   };
+  const flush = () => { for (const s of ['out', 'err']) { clearTimeout(rest[`${s}Timer`]); const tail = rest[s]; rest[s] = ''; emitLine(s, tail); } };
   child.stdout?.on('data', onData('out'));
   child.stderr?.on('data', onData('err'));
   child.on('error', (e) => { job.emit({ t: 'line', stream: 'err', text: e.message }); finish(job, -1); });
   child.on('close', async (code) => {
+    flush();
     if (code === 0 && afterSuccess) {
       try { await afterSuccess(job); } catch (e) { job.emit({ t: 'line', stream: 'err', text: e.message }); }
     }
@@ -218,10 +239,10 @@ function finish(job, code) {
   job.emit({ t: 'end', ok: code === 0, code });
 }
 
-function shellSpawn(cmd) {
+function shellSpawn(cmd, { cwd, detached = false } = {}) {
   const env = { ...childEnv(), PATH: augmentedPath() };
-  if (IS_WIN) return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-  return spawn('bash', ['-lc', cmd], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  if (IS_WIN) return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { env, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  return spawn('bash', ['-lc', cmd], { env, cwd, detached, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
 async function writeAutostart() {
@@ -348,6 +369,31 @@ async function createJob(action, tool, t) {
   throw new Error('unknown action');
 }
 
+// ---------------------------------------------------------------- typed commands (#164)
+// One line the user typed (e.g. a skill or plugin install command), run in a folder without a terminal.
+// Not a real terminal: the answer box feeds stdin, but arrow-key menus and password prompts can't work.
+const COMMAND_MAX_LINES = 5000;
+
+/** cwd must be an existing folder (the caller resolves ~ and keeps it inside the home folder). */
+export function startCommand(cmd, cwd) {
+  const text = String(cmd || '').trim();
+  if (!text) throw new Error(tr('실행할 명령어를 입력해주세요'));
+  if (text.length > 4000) throw new Error(tr('명령어가 너무 길어요'));
+  if (!cwd || !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(tr('폴더를 열 수 없어요. 경로와 접근 권한을 확인해주세요'));
+  const job = newJob(text.split('\n')[0].slice(0, 160), { maxLines: COMMAND_MAX_LINES });
+  job.action = 'command'; job.key = `command:${job.id}`; job.cwd = cwd;
+  job.emit({ t: 'line', stream: 'cmd', text: `$ ${text}` });
+  // its own process group, so 중지 also stops what the shell started (npx -> node -> ...)
+  job.group = !IS_WIN;
+  attach(job, shellSpawn(text, { cwd, detached: job.group }), { whole: true, codes: false });
+  return job;
+}
+
+/** Typed commands from the last hour, newest first. */
+export function commandJobs() {
+  return [...jobs.values()].filter((j) => j.action === 'command').sort((a, b) => b.startedAt - a.startedAt).map(publicJob);
+}
+
 export function getJob(id) { return jobs.get(id) || null; }
 export function jobInput(id, text) {
   const job = jobs.get(id);
@@ -360,11 +406,12 @@ export function stopJob(id) {
   const job = jobs.get(id);
   if (!job?.child || job.status !== 'running') return false;
   if (IS_WIN && job.child.pid) spawn('taskkill', ['/pid', String(job.child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+  else if (job.group && job.child.pid) { try { process.kill(-job.child.pid, 'SIGTERM'); } catch { job.child.kill('SIGTERM'); } }
   else job.child.kill('SIGTERM');
   return true;
 }
 export function publicJob(j) {
-  return { id: j.id, label: j.label, status: j.status, urls: j.urls, code: j.code, exit: j.exit, action: j.action, tool: j.tool, startedAt: j.startedAt };
+  return { id: j.id, label: j.label, status: j.status, urls: j.urls, code: j.code, exit: j.exit, action: j.action, tool: j.tool, startedAt: j.startedAt, ...(j.cwd ? { cwd: shortHome(j.cwd) } : {}) };
 }
 /** Jobs still running, so a reopened setup page can show their progress again. */
 export function runningJobs() { return [...jobs.values()].filter((j) => j.status === 'running').map(publicJob); }

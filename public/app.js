@@ -138,6 +138,7 @@ const TOOL_ICON = {
   sched: '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.5 2"/><path d="M4.5 4.5 7 3M19.5 4.5 17 3"/></svg>',
   clean: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3.5l1.6 4.4L18 9.5l-4.4 1.6L12 15.5l-1.6-4.4L6 9.5l4.4-1.6z"/><path d="M18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8zM5.5 15.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>',
   trash: '<svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7"/><path d="M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5l1-12.5"/><path d="M10 11v6M14 11v6"/></svg>',
+  cmd: '<svg class="i" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5"/><path d="M12.5 18H19"/></svg>',
 };
 
 function ago(ts) {
@@ -829,6 +830,7 @@ const routes = [
   [/^#\/mcp$/, viewMcps, 'tools'],
   [/^#\/mcp\/new$/, viewMcpNew, 'tools'],
   [/^#\/mcp\/(.+)$/, viewMcp, 'tools'],
+  [/^#\/commands$/, viewCommands, 'tools'],
   [/^#\/cleanup$/, viewCleanup, 'tools'],
   [/^#\/trash$/, viewTrash, 'tools'],
   [/^#\/scheduled$/, viewScheduled, 'tools'],
@@ -5994,6 +5996,7 @@ async function viewTools() {
     ${routinesOn() ? card('#/routines', TOOL_ICON.routines, t('루틴'), t('CLI·모델·프롬프트를 묶어 반복 작업을 자동 실행'), 'tc-routines') : ''}
     ${card('#/skills', TOOL_ICON.skills, t('스킬'), t('어떤 스킬이 어디 있고 언제 쓰였는지'), 'tc-skills')}
     ${card('#/mcp', TOOL_ICON.mcp, t('MCP 서버'), t('에이전트가 물고 있는 MCP와 실제 호출 기록'), 'tc-mcp')}
+    ${card('#/commands', TOOL_ICON.cmd, t('명령 실행'), G.state?.settings?.commandRunner ? t('터미널 없이 한 줄 명령 실행 (스킬·플러그인 설치 등)') : t('꺼져 있어요 · 터미널 없이 한 줄 명령 실행'), 'tc-cmd')}
     ${card('#/usage', TOOL_ICON.usage, t('사용량 · 한도'), t('CLI별 남은 한도와 토큰'), 'tc-usage')}
     ${card('#/scheduled', TOOL_ICON.sched, t('예약 메시지'), t('한도가 풀리면 보낼 메시지'), 'tc-sched')}
     ${card('#/cleanup', TOOL_ICON.clean, t('세션 정리'), t('테스트·자동 실행·"hi" 세션 한 번에 지우기'), 'tc-clean')}
@@ -8781,10 +8784,13 @@ function runJobBox(box, job, onEnd) {
   box.hidden = false;
   box.classList.remove('ok', 'fail');
   const isLogin = job.action === 'login';
+  // a typed command (Tools › Run a command): its output is the point, so the log starts open and the answer box
+  // is there the whole time (any prompt may need it); links it prints stay plain text instead of sign-in buttons.
+  const isCmd = job.action === 'command';
   box.innerHTML = `<div class="jhead"><div class="spinner"></div><div class="jt"><b>${esc(job.label)} · ${job.action === 'install' ? t('설치하는 중') : t('진행 중')}</b><span class="jsub"></span></div><span class="jtime">0:00</span><button class="btn sm ghost" data-stop>${t('중지')}</button></div>
     <div class="jlinks"></div>
-    <form class="jinput" hidden><input type="text" placeholder="${t('코드나 답을 붙여넣고 Enter')}" autocomplete="off"><button class="btn sm">${t('보내기')}</button></form>
-    <details class="jdetails"><summary>${t('자세한 로그')}</summary><pre class="jlog"></pre></details>`;
+    <form class="jinput"${isCmd ? '' : ' hidden'}><input type="text" placeholder="${isCmd ? t('질문에 답하려면 여기에 적고 Enter') : t('코드나 답을 붙여넣고 Enter')}" autocomplete="off"><button class="btn sm">${t('보내기')}</button></form>
+    <details class="jdetails"${isCmd ? ' open' : ''}><summary>${t('자세한 로그')}</summary><pre class="jlog"></pre></details>`;
   const log = $('.jlog', box), links = $('.jlinks', box), form = $('.jinput', box), sub = $('.jsub', box), time = $('.jtime', box);
   const t0 = job.startedAt || Date.now();
   let lastLine = Date.now(), lastErr = '', seen = -1, ended = false, stopped = false;
@@ -8793,6 +8799,7 @@ function runJobBox(box, job, onEnd) {
     time.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
     const quiet = (Date.now() - lastLine) / 1000;
     sub.textContent = isLogin ? (links.childElementCount ? t('로그인 페이지에서 승인한 뒤, 코드가 보이면 아래 칸에 붙여넣으세요') : t('로그인 준비 중이에요…'))
+      : isCmd ? (quiet > 20 ? t('{dir} · 새 출력 없이 기다리는 중이에요. 질문이 나왔다면 아래 칸에 답하고, 멈춘 것 같으면 중지하세요', { dir: job.cwd || '' }) : job.cwd || '')
       : quiet > 20 ? t('아직 진행 중이에요. 인터넷 속도에 따라 몇 분 걸릴 수 있어요 — 다시 누르지 않아도 돼요')
       : job.action === 'install' ? t('다운로드하고 설치하는 중이에요. 이 화면을 나가도 계속 진행돼요') : '';
   };
@@ -8816,6 +8823,8 @@ function runJobBox(box, job, onEnd) {
       log.textContent += `${ev.text}\n`;
       log.scrollTop = log.scrollHeight;
       if (/paste|code|코드|enter|입력/i.test(ev.text) && ev.stream !== 'cmd') form.hidden = false;
+    } else if (ev.t === 'url' && isCmd) {
+      // shown in the log already
     } else if (ev.t === 'url') {
       links.insertAdjacentHTML('beforeend', `<a class="btn sm primary" href="${esc(ev.url)}" target="_blank" rel="noopener">${t('로그인 페이지 열기')} ↗</a>`);
       form.hidden = false; tick();
@@ -8833,7 +8842,8 @@ function runJobBox(box, job, onEnd) {
       }
       box.classList.add(ev.ok ? 'ok' : 'fail');
       const why = ev.ok ? '' : ev.code == null || ev.code === -1 ? t('실행하지 못했어요') : lastErr ? esc(lastErr.slice(0, 200)) : t('종료 코드 {code}', { code: ev.code });
-      $('.jhead', box).innerHTML = `${ev.ok ? glyph('checkCircle') : glyph('alert')}<div class="jt"><b>${esc(job.label)} · ${ev.ok ? t('완료했어요') : t('실패했어요')}</b><span class="jsub">${ev.ok ? '' : `${why} · ${t('아래 「자세한 로그」를 확인하고 다시 시도해보세요')}`}</span></div>`;
+      const where = isCmd && job.cwd ? `${esc(job.cwd)}${ev.ok ? '' : ' · '}` : '';
+      $('.jhead', box).innerHTML = `${ev.ok ? glyph('checkCircle') : glyph('alert')}<div class="jt"><b>${esc(job.label)} · ${ev.ok ? t('완료했어요') : t('실패했어요')}</b><span class="jsub">${where}${ev.ok ? '' : `${why} · ${t('아래 「자세한 로그」를 확인하고 다시 시도해보세요')}`}</span></div>`;
       if (!ev.ok) $('.jdetails', box).open = true;
       form.hidden = true;
       onEnd?.(ev);
@@ -9109,6 +9119,78 @@ function scheduledBanner(items) {
     <button class="btn sm ghost" data-sched-cancel="${x.id}">${t('취소')}</button></div>`).join('');
 }
 const clip1 = (s, n) => (String(s).length > n ? `${String(s).slice(0, n - 1)}…` : String(s));
+
+// ---------------------------------------------------------------- RUN A COMMAND (#164)
+// One typed line (a skill or plugin install, a quick check) run on the Baton PC with live output, so it doesn't
+// take a trip to a terminal. Not a terminal itself: prompts can be answered in the box, but arrow-key menus and
+// password prompts can't work. Off until the user turns it on, since it runs whatever is typed.
+async function viewCommands(_, params) {
+  const v = shell({ title: t('명령 실행'), fab: false });
+  const d = await api('/api/commands');
+  if (!v.isConnected) return;
+  const risk = `<p class="small warn-text">${glyph('alert', 'inl')} ${t('입력한 명령은 Baton이 켜진 컴퓨터에서 내 계정 권한으로 그대로 실행돼요. 폰 등 원격으로 접속한 기기에서도 쓸 수 있으니, 출처를 아는 명령만 실행하세요.')}</p>`;
+  if (!d.enabled) {
+    v.innerHTML = `<div class="section"><div class="card setup-tool">
+      <p>${t('터미널을 열지 않고 Baton에서 한 줄 명령을 실행해요. 스킬·플러그인 설치 명령처럼 한 번 실행하고 끝나는 명령에 알맞아요.')}</p>
+      ${risk}
+      <div class="pact"><button class="btn primary" id="cmdon">${t('명령 실행 켜기')}</button></div>
+    </div></div>`;
+    $('#cmdon', v).onclick = async () => {
+      const yes = await pick(t('명령 실행을 켤까요?'), [
+        { value: true, label: t('켜기'), desc: t('이 화면에서 아무 명령이나 실행할 수 있게 돼요. 언제든 이 화면 아래에서 끌 수 있어요') },
+        { value: false, label: t('취소') },
+      ]);
+      if (!yes) return;
+      try { await api('/api/settings', { body: { commandRunner: true } }); await loadState(); render(); }
+      catch (e) { toast(e.message, true); }
+    };
+    return;
+  }
+  let cwd = params.get('cwd') || store.get('cmdcwd', null) || d.defaultCwd;
+  v.innerHTML = `<div class="section"><form class="card cmd-form" id="cmdform">
+      <div class="cmd-cwd"><span class="muted small">${t('실행할 폴더')}</span><code id="cmdcwdv"></code><button type="button" class="btn sm ghost" id="cmdcwd">${t('변경')}</button></div>
+      <div class="cmd-line"><input id="cmdinput" type="text" placeholder="${t('예: npx skills add 주인/저장소 -g -y')}" aria-label="${t('실행할 명령어')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go"><button class="btn primary" id="cmdrun">${t('실행')}</button></div>
+      <p class="small muted">${t('질문이 나오면 아래 칸에 답을 적어 보낼 수 있어요. 화살표로 고르는 메뉴나 비밀번호 입력은 안 되니, -y 같은 자동 확인 옵션을 붙이는 게 좋아요. 설치한 스킬·MCP는 끝나면 도구 화면에 바로 보여요.')}</p>
+      ${risk}
+    </form></div>
+    <div class="section"><div class="section-h"><h2>${t('최근 실행')}</h2></div><div id="cmdjobs" class="cmd-jobs"></div></div>
+    <div class="cmd-foot"><button type="button" class="btn sm ghost" id="cmdoff">${t('명령 실행 끄기')}</button></div>`;
+  const jobsEl = $('#cmdjobs', v), input = $('#cmdinput', v);
+  const drawCwd = () => { $('#cmdcwdv', v).textContent = cwd; };
+  const empty = () => { if (!jobsEl.childElementCount) jobsEl.innerHTML = `<p class="small muted cmd-empty">${t('최근 1시간 안에 실행한 명령이 여기 보여요')}</p>`; };
+  const show = (job, { first = false } = {}) => {
+    $('.cmd-empty', jobsEl)?.remove();
+    const box = document.createElement('div');
+    box.className = 'card jobbox cmd-job';
+    if (first) jobsEl.prepend(box); else jobsEl.append(box);
+    runJobBox(box, job);
+  };
+  drawCwd();
+  d.jobs.slice(0, 10).forEach((job) => show(job));
+  empty();
+  $('#cmdcwd', v).onclick = async () => {
+    const picked = await folderPicker(cwd, { allowNew: false });
+    if (!picked) return;
+    cwd = picked; store.set('cmdcwd', cwd); drawCwd();
+  };
+  $('#cmdform', v).onsubmit = async (e) => {
+    e.preventDefault();
+    const cmd = input.value.trim();
+    if (!cmd) { input.focus(); return; }
+    const btn = $('#cmdrun', v);
+    btn.disabled = true;
+    try {
+      const { job } = await api('/api/commands', { body: { cmd, cwd } });
+      input.value = '';
+      show(job, { first: true });
+    } catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; }
+  };
+  $('#cmdoff', v).onclick = async () => {
+    try { await api('/api/settings', { body: { commandRunner: false } }); await loadState(); toast(t('명령 실행을 껐어요')); render(); }
+    catch (e) { toast(e.message, true); }
+  };
+}
 
 async function viewScheduled() {
   const v = shell({ title: t('예약 메시지'), fab: false });
