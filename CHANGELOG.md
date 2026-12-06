@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-06
+
 ### Added
 - **Preview a remote branch in the original folder.** When another work area is using the local branch, open its last fetched remote commit from the branch picker. The project shows the preview source and offers a shortcut back to the previous branch when available.
 - **Open a work area in VS Code.** On the PC running Baton, a chat's ⋯ menu has **Open work area in VS Code** (or **Open project in VS Code** for a chat in the original folder), and the Git tab has a **VS Code** button next to the selected work area. The folder opens as its own VS Code window, or VS Code switches to the window that already has it open. When Baton runs in WSL, the folder opens through VS Code's WSL extension. If VS Code or the WSL extension seems to be missing, Baton shows what to install instead of a button that does nothing. These options are hidden when you open Baton from a phone or another computer.
