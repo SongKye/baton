@@ -88,6 +88,7 @@ const DEFAULT_SETTINGS = {
   updateCheck: false,           // reserved for compatibility; new-version alerts cannot be enabled
   workspaceRoots: ['~/workspace'],
   defaultCwd: '',
+  terminalAck: false,           // the user confirmed the web terminal's warning once (#164)
 };
 
 export function getKV(k, fallback = null) {

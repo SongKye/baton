@@ -1825,3 +1825,48 @@ svg.i.inl { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right:
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
 }
+
+/* ---------- web terminal dock (#164): along the bottom of the page, height in --term-h ---------- */
+.term-dock { flex: none; position: relative; height: var(--term-h, 0px); display: flex; flex-direction: column; background: #161614; color: #e8e6e1; border-top: 1px solid var(--border); z-index: 35; }
+.term-dock[hidden] { display: none; }
+.term-grip { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 2; touch-action: none; }
+body.term-folded .term-grip { display: none; }
+.term-head { flex: none; height: 40px; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 12px; background: #1f1f1c; border-bottom: 1px solid #2c2c28; }
+.term-head .term-ico { width: 16px; height: 16px; color: #a8a59c; flex: none; }
+.term-tabs { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.term-tabs::-webkit-scrollbar { display: none; }
+.term-tab { flex: none; display: flex; align-items: center; max-width: 220px; border-radius: 8px; background: transparent; color: #a8a59c; }
+.term-tab.on { background: #2e2e2a; color: #f1efe9; }
+.term-tab.ended .term-tab-l { text-decoration: line-through; opacity: .7; }
+.term-tab-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 4px 5px 10px; font: 600 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: inherit; }
+.term-tab-x { width: 24px; height: 24px; border-radius: 6px; color: inherit; font-size: 15px; line-height: 1; }
+.term-tab-x:hover, .term-btn:hover { background: #3a3a35; }
+.term-btn { flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: #c9c6be; }
+.term-btn svg { width: 17px; height: 17px; transition: transform .15s; }
+.term-btn.flip svg { transform: rotate(180deg); }
+.term-keys { display: none; flex: none; gap: 6px; padding: 6px 8px; overflow-x: auto; background: #1f1f1c; border-bottom: 1px solid #2c2c28; scrollbar-width: none; }
+.term-keys button { flex: none; min-width: 38px; height: 32px; padding: 0 10px; border-radius: 8px; background: #2e2e2a; color: #e8e6e1; font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+@media (pointer: coarse) { .term-keys { display: flex; } }
+body.term-folded .term-keys, body.term-folded .term-body { display: none; }
+.term-body { flex: 1; min-height: 0; position: relative; }
+.term-pane { position: absolute; inset: 4px 0 0 8px; }
+.term-pane[hidden] { display: none; }
+.term-pane .xterm { height: 100%; }
+.term-pane .xterm-viewport { background-color: #161614 !important; } /* xterm.css paints it black */
+.term-msg { margin: 12px 8px; font-size: 13px; line-height: 1.5; color: #e8e6e1; }
+
+/* phone: while typing, the terminal takes the part of the screen the keyboard leaves */
+@media (max-width: 759px) {
+  body.chat-mode .term-dock { padding-bottom: var(--safe-b, 0px); } /* no tab bar below it in a chat */
+  body.kb-open.term-typing .term-dock { position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100%); z-index: 50; }
+  body.kb-open.term-typing .term-grip { display: none; }
+}
+/* desktop: fixed next to the sidebar; pages and chats end above it */
+@media (min-width: 760px) {
+  .term-dock { position: fixed; left: var(--side-w, 0px); right: 0; bottom: 0; }
+  body.term-on { padding-bottom: var(--term-h); }
+  body.term-on .chat { height: calc(var(--vvh) - var(--term-h)); }
+  body.term-on .ws-shell { height: calc(100dvh - var(--term-h)); }
+  body.term-on .runpill { bottom: calc(var(--term-h) + 24px); }
+  body.term-on .bulkbar { bottom: var(--term-h); }
+}
