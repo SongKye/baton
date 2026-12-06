@@ -628,6 +628,15 @@ function sanitizeLoop(raw, stepCount) {
   };
 }
 
+/**
+ * Effective auto-handoff flag: explicit boolean always wins; legacy DB rows without `autoHandoff`
+ * keep auto-approved steps opt-in so a previously trusted auto-approval never silently receives new output.
+ */
+function effectiveAutoHandoff(step) {
+  if (typeof step?.autoHandoff === 'boolean') return step.autoHandoff;
+  return !(step?.approval?.required && step?.approval?.autoApprove);
+}
+
 function gatedStepChanged(prev, next) {
   if (!prev || !next) return true;
   return prev.tool !== next.tool
@@ -637,7 +646,7 @@ function gatedStepChanged(prev, next) {
     || (prev.effort || '') !== (next.effort || '')
     || (prev.approval?.guardCommit !== false) !== (next.approval?.guardCommit !== false)
     || (prev.sessionMode || 'new') !== (next.sessionMode || 'new')
-    || (prev.autoHandoff !== false) !== (next.autoHandoff !== false);
+    || effectiveAutoHandoff(prev) !== effectiveAutoHandoff(next);
 }
 
 function resolveRoutineProject(scope, project) {
@@ -1665,7 +1674,7 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
   const { stepOutputs, prevRaw } = latestStepOutputs(routineRunId, steps.length, step.prompt, curRound, stepIndex, loop);
   const refs = referencedOutputs(step.prompt, { prevOutput: prevRaw, stepOutputs });
   const hasExplicitOutput = refs.length > 0;
-  const autoPrevRaw = !hasExplicitOutput && step.autoHandoff !== false
+  const autoPrevRaw = !hasExplicitOutput && effectiveAutoHandoff(step)
     ? lastCompletedOutput(routineRunId, curRound, stepIndex, loop)
     : '';
   const usesAutoHandoff = Boolean(autoPrevRaw);
@@ -1760,8 +1769,9 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
     prompt += `\n\n${tr('[이전 단계 결과]')}\n${effectiveAutoPrev}`;
   }
 
-  // Auto-inject VERDICT format on loop check steps so users write plain instructions without memorizing protocol markers.
-  const needsAutoVerdict = Boolean(loop?.enabled && loop.checkStep === stepIndex && !/VERDICT\s*[:：]/i.test(prompt));
+  // Auto-inject VERDICT format on loop check steps based on the step's own instruction template
+  // (never interpolated inputs or auto-handed-off logs that might coincidentally contain `VERDICT:`).
+  const needsAutoVerdict = Boolean(loop?.enabled && loop.checkStep === stepIndex && !/VERDICT\s*[:：]/i.test(step.prompt || ''));
   const verdictInstruction = needsAutoVerdict
     ? (lang() === 'ko'
       ? '\n\n[자동 판정 형식]\n응답의 마지막 줄에 아래 형식 중 하나를 단독으로 적어 주세요:\n- `VERDICT: PASS` (문제 없음, 반복 종료)\n- `VERDICT: RETRY — <수정이 필요한 핵심 요약>` (수정 후 재검토 필요)\n- `VERDICT: NEEDS_USER — <사람 판단이 필요한 사유>` (직접 확인·결정 필요)'

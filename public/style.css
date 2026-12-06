@@ -557,6 +557,7 @@ body.kb-open .newbar { max-height: 40%; }
   transform: translateY(100%); transition: transform .24s cubic-bezier(.2,.9,.3,1); max-width: 640px; margin: 0 auto;
 }
 .sheet.show { transform: none; }
+.sheet:focus { outline: none; }
 .sheet .grab { width: 38px; height: 5px; border-radius: 3px; background: var(--surface-3); margin: 0 auto 8px; flex: none; }
 .sheet .sh { padding: 4px 20px 10px; font-weight: 750; font-size: 16px; flex: none; }
 .sheet .sh.has-close { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-right: 12px; }

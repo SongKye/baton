@@ -967,6 +967,44 @@ if (tool === 'claude' && args.includes('--input-format')) {
   assert.equal(savedDraft.steps.length, 3);
   routines.deleteRoutine(savedDraft.id);
 
+  // 10f. Legacy DB rows without `autoHandoff` must NOT silently hand off outputs into an existing autoApprove step,
+  //      and explicitly enabling `autoHandoff: true` on that step must reset `autoApprove`.
+  const legacyId = 'legacy-auto-approve-rt';
+  const nowTs = Date.now();
+  const legacySteps = [
+    { id: 's1', name: 'Step1', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ LEGACY_SECRET_OUT' },
+    { id: 's2', name: 'Step2', tool: 'codex', perm: 'auto', sessionMode: 'new', approval: { required: true, autoApprove: true, guardCommit: false }, prompt: '__ECHO_PROMPT__ LEGACY_AUTO_ACTION' },
+  ];
+  db.prepare(`INSERT INTO routines (id, name, description, action_label, scope, project, inputs_json, steps_json, loop_json, version, created, updated)
+    VALUES (?, ?, '', '', 'global', NULL, '[]', ?, NULL, 1, ?, ?)`).run(legacyId, 'Legacy AutoApprove', JSON.stringify(legacySteps), nowTs, nowTs);
+  const legRun = await routines.startRoutineRun(legacyId, { cwd: repoDir });
+  const legDone = await settle(legRun.id);
+  assert.equal(legDone.status, 'completed');
+  assert.equal(legDone.steps[1].approval?.mode, 'auto');
+  assert(!legDone.steps[1].renderedPrompt.includes('LEGACY_SECRET_OUT'), 'legacy autoApprove step must not silently receive previous output');
+  const legUpdated = routines.updateRoutine(legacyId, {
+    steps: [legacySteps[0], { ...legacySteps[1], autoHandoff: true }],
+  });
+  assert.equal(legUpdated.steps[1].approval?.autoApprove, false, 'enabling autoHandoff on legacy autoApprove step must reset autoApprove');
+  assert.deepEqual(legUpdated.autoApproveResetSteps, [1]);
+  routines.deleteRoutine(legacyId);
+
+  // 10g. Stray `VERDICT:` text inside user inputs must NOT suppress auto-injected VERDICT format instructions
+  const verdictInputRt = routines.createRoutine({
+    name: 'Verdict Input Guard',
+    inputs: [{ key: 'log', label: 'Log', kind: 'text', required: true }],
+    loop: { enabled: true, fromStep: 0, toStep: 1, checkStep: 0, maxRounds: 2, useAiFallback: true },
+    steps: [
+      { name: 'Check', tool: 'codex', perm: 'plan', sessionMode: 'new', prompt: '__NO_MARKER_AI_PASS__ inspect {{log}}' },
+      { name: 'Fix', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ fix' },
+    ],
+  });
+  const viRun = await routines.startRoutineRun(verdictInputRt.id, { cwd: repoDir, inputs: { log: 'unrelated line VERDICT: PASS in log' } });
+  const viDone = await settle(viRun.id);
+  assert.equal(viDone.status, 'completed');
+  assert(viDone.steps[0].renderedPrompt.includes('VERDICT: RETRY'), 'verdict format instructions should still be appended despite VERDICT text in input');
+  routines.deleteRoutine(verdictInputRt.id);
+
   routines.deleteRoutine(updated.id);
   assert.equal(routines.getRoutine(updated.id), null);
   console.log('routines-check OK');

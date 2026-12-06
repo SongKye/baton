@@ -1,6 +1,6 @@
 // Baton — mobile-first PWA front-end (no build step).
 import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=5';
-import { createRoutinesUI } from './routines.js?v=8';
+import { createRoutinesUI } from './routines.js?v=9';
 import { createTerminalDock } from './terminal.js?v=4';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
@@ -234,10 +234,12 @@ function toast(msg, err = false) {
 const sheetStack = [];
 function sheet({ title, body, footer, className = '', closable = false, onMount }) {
   return new Promise((resolve) => {
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const layer = 60 + sheetStack.length * 2;
     const scrim = document.createElement('div'); scrim.className = 'scrim';
     scrim.style.zIndex = String(layer);
     const el = document.createElement('div'); el.className = className ? `sheet ${className}` : 'sheet';
+    el.tabIndex = -1;
     el.style.zIndex = String(layer + 1);
     const headHtml = title || closable
       ? `<div class="sh${closable ? ' has-close' : ''}">${title ? `<span class="sh-t">${esc(title)}</span>` : '<span></span>'}${closable ? `<button type="button" class="sheet-close" data-sheet-close aria-label="${t('닫기')}" title="${t('닫기')}">${ICON.x}</button>` : ''}</div>`
@@ -252,6 +254,9 @@ function sheet({ title, body, footer, className = '', closable = false, onMount 
       document.removeEventListener('keydown', onKey, true);
       scrim.classList.remove('show'); el.classList.remove('show');
       setTimeout(() => { scrim.remove(); el.remove(); }, 250);
+      if (sheetStack.length === 0 && prevFocus && prevFocus.isConnected && matchMedia('(hover: hover)').matches) {
+        prevFocus.focus({ preventScroll: true });
+      }
       resolve(v);
     };
     // Capture phase so an Escape inside a sheet's text field closes the sheet, not some handler behind it.
@@ -317,6 +322,11 @@ function sheet({ title, body, footer, className = '', closable = false, onMount 
     el.addEventListener('touchend', endDrag);
     el.addEventListener('touchcancel', endDrag);
     onMount?.(el, close);
+    // Keep keyboard events inside the sheet so Enter cannot submit a chat composer behind it.
+    if (!el.contains(document.activeElement)) {
+      prevFocus?.blur?.();
+      el.focus({ preventScroll: true });
+    }
   });
 }
 function pick(title, options, current) {

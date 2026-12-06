@@ -180,18 +180,38 @@ export function createRoutinesUI(ctx) {
     const prInputs = (routine.inputs || []).filter((x) => x.kind === 'pr');
     const hasPrInput = prInputs.length > 0;
 
+    const origSteps = routine.steps || [];
     const actionText = routine.actionLabel || t('루틴 실행');
-    const hasWriteStep = (routine.steps || []).some((s) => permTierClass(s.tool, s.perm) !== 'perm-plan');
-    const hasApprovalGate = (routine.steps || []).some((s) => s.approval?.required);
-    const hasAutoApprove = (routine.steps || []).some((s) => s.approval?.required && s.approval?.autoApprove);
     const loopInfo = routine.loop?.enabled ? routine.loop : null;
+    const stepChangedFromSaved = (st, i) => {
+      const orig = origSteps[i];
+      if (!orig) return true;
+      return st.tool !== orig.tool || (st.model || '') !== (orig.model || '') || (st.effort || '') !== (orig.effort || '')
+        || st.perm !== orig.perm || (st.sessionMode || 'new') !== (orig.sessionMode || 'new');
+    };
+    const effectiveDisplaySteps = () => stepOverrides.map((st, i) => (
+      st.approval?.required && st.approval.autoApprove && stepChangedFromSaved(st, i)
+        ? { ...st, approval: { ...st.approval, autoApprove: false } }
+        : st
+    ));
+    const flagsHtml = (dispSteps) => {
+      const hasWrite = dispSteps.some((s) => permTierClass(s.tool, s.perm) !== 'perm-plan');
+      const hasGate = dispSteps.some((s) => s.approval?.required);
+      const hasAuto = dispSteps.some((s) => s.approval?.required && s.approval?.autoApprove);
+      return [
+        loopInfo ? `<span class="flag">${t('최대 {n}회 반복', { n: loopInfo.maxRounds })}</span>` : '',
+        hasAuto ? `<span class="flag warn">${t('자동 승인 켜짐')}</span>` : (hasGate ? `<span class="flag">${t('사람 확인 포함')}</span>` : ''),
+        hasWrite ? `<span class="flag warn">${t('수정·명령 실행 포함')}</span>` : `<span class="flag">${t('읽기 전용')}</span>`,
+      ].join('');
+    };
+    const initialDisp = effectiveDisplaySteps();
 
     return sheet({
       title: routine.name,
       closable: true,
       className: 'rt-run-sheet',
       body: `
-        <div class="rt-pf-summary" data-summary>${esc(summarizeRoutineFlow(stepOverrides, loopInfo))}</div>
+        <div class="rt-pf-summary" data-summary>${esc(summarizeRoutineFlow(initialDisp, loopInfo))}</div>
         <div class="rt-preflight" data-preflight>
           <div class="small muted">${t('실행 대상을 확인하는 중…')}</div>
         </div>
@@ -199,27 +219,26 @@ export function createRoutinesUI(ctx) {
         <div class="rt-preview-box">
           <div class="rt-preview-h">
             <span>${t('실행 단계')} (${(routine.steps || []).length}) <span class="muted" style="font-weight:500">· ${t('AI를 눌러 이번 실행만 바꿀 수 있어요')}</span></span>
-            <span class="rt-preview-flags">
-              ${loopInfo ? `<span class="flag">${t('최대 {n}회 반복', { n: loopInfo.maxRounds })}</span>` : ''}
-              ${hasAutoApprove ? `<span class="flag warn">${t('자동 승인 켜짐')}</span>` : (hasApprovalGate ? `<span class="flag">${t('사람 확인 포함')}</span>` : '')}
-              ${hasWriteStep ? `<span class="flag warn">${t('수정·명령 실행 포함')}</span>` : `<span class="flag">${t('읽기 전용')}</span>`}
-            </span>
+            <span class="rt-preview-flags" data-flags>${flagsHtml(initialDisp)}</span>
           </div>
-          <div class="rt-flow" data-flow>${stepFlowHtml(stepOverrides, loopInfo, { interactive: true })}</div>
+          <div class="rt-flow" data-flow>${stepFlowHtml(initialDisp, loopInfo, { interactive: true })}</div>
         </div>`,
       footer: `<button type="button" class="btn ghost" data-cancel>${t('취소')}</button><button type="button" class="btn primary" data-go>${glyph('play', 'inl')}${esc(actionText)}</button>`,
       onMount: (el, close) => {
         const preEl = $('[data-preflight]', el);
         const inpEl = $('[data-inputs]', el);
         const flowEl = $('[data-flow]', el);
+        const flagsEl = $('[data-flags]', el);
         const sumEl = $('[data-summary]', el);
         const goBtn = $('[data-go]', el);
         $('[data-cancel]', el).onclick = () => close(null);
 
         let swapping = false;
         const redrawFlow = () => {
-          flowEl.innerHTML = stepFlowHtml(stepOverrides, loopInfo, { interactive: true });
-          sumEl.textContent = summarizeRoutineFlow(stepOverrides, loopInfo);
+          const disp = effectiveDisplaySteps();
+          flowEl.innerHTML = stepFlowHtml(disp, loopInfo, { interactive: true });
+          if (flagsEl) flagsEl.innerHTML = flagsHtml(disp);
+          sumEl.textContent = summarizeRoutineFlow(disp, loopInfo);
           $$('[data-swap-step]', flowEl).forEach((btn) => {
             btn.onclick = async () => {
               if (swapping) return;
@@ -243,11 +262,19 @@ export function createRoutinesUI(ctx) {
                 } else if (choice.startsWith('tool:')) {
                   const nextTool = choice.slice(5);
                   if (nextTool !== st.tool) {
+                    const allowedPerms = permCatalog(nextTool).map((o) => o.id);
+                    let nextPerm = st.perm;
+                    // Never silently escalate permissions when a CLI-specific mode (e.g. sandbox-offline) doesn't exist on the target CLI.
+                    if (!allowedPerms.includes(nextPerm)) {
+                      const safeFallback = allowedPerms.includes('plan') ? 'plan' : allowedPerms[0];
+                      const pickedPerm = await pickPermSheet(nextTool, safeFallback, true);
+                      if (pickedPerm === undefined) return;
+                      nextPerm = pickedPerm || safeFallback;
+                    }
                     st.tool = nextTool;
                     st.model = '';
                     st.effort = '';
-                    const allowedPerms = permCatalog(nextTool).map((o) => o.id);
-                    if (!allowedPerms.includes(st.perm)) st.perm = defaultPermOf(nextTool);
+                    st.perm = nextPerm;
                     redrawFlow();
                     drawPreflight();
                   }
@@ -615,12 +642,15 @@ export function createRoutinesUI(ctx) {
         return;
       }
       setDraftBusy(true);
+      const navAt = G.navCount;
       try {
         const res = await api('/api/routines/draft', { body: { description } });
+        if (!v.isConnected || !goalEl.isConnected || G.navCount !== navAt) return;
         pendingDraft = res.draft;
         toast(t('AI가 루틴 초안을 만들었어요. 흐름을 확인하고 저장해 주세요'));
         location.hash = '#/routines/new';
       } catch (e) {
+        if (!v.isConnected || !goalEl.isConnected || G.navCount !== navAt) return;
         setDraftBusy(false);
         toast(e.message, true);
       }
@@ -675,8 +705,11 @@ export function createRoutinesUI(ctx) {
     const firstTool = installed[0] || 'claude';
     const secondTool = installed.find((id) => id !== firstTool) || firstTool;
 
+    const effectiveAutoHandoff = (s) => (
+      typeof s?.autoHandoff === 'boolean' ? s.autoHandoff : !(s?.approval?.required && s?.approval?.autoApprove)
+    );
     const stepSig = (s) => JSON.stringify([
-      s.tool, s.model || '', s.effort || '', s.perm, s.sessionMode || 'new', s.prompt || '', s.approval?.guardCommit !== false, s.autoHandoff !== false,
+      s.tool, s.model || '', s.effort || '', s.perm, s.sessionMode || 'new', s.prompt || '', s.approval?.guardCommit !== false, effectiveAutoHandoff(s),
     ]);
     const makeStep = (n, tool, overrides = {}) => ({
       id: `step-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`,
@@ -700,7 +733,7 @@ export function createRoutinesUI(ctx) {
         ...s,
         id: s.id || `step-${i + 1}`,
         expectArtifact: s.expectArtifact || '',
-        autoHandoff: s.autoHandoff !== false,
+        autoHandoff: effectiveAutoHandoff(s),
         approval: appr,
         _origAutoApprove: Boolean(appr.required && appr.autoApprove),
         _origSig: stepSig(s),
@@ -872,6 +905,9 @@ export function createRoutinesUI(ctx) {
       );
       if (!instruction || !instruction.trim()) return;
       aiBusy = true;
+      const navAt = G.navCount;
+      const prevScope = state.scope;
+      const prevProject = state.project;
       draw();
       try {
         const hasContent = state.steps.some((s) => s.prompt.trim());
@@ -881,14 +917,18 @@ export function createRoutinesUI(ctx) {
             current: hasContent ? buildPayload() : null,
           },
         });
+        if (!v.isConnected || G.navCount !== navAt) return;
         state = loadIntoState(res.draft);
+        state.scope = prevScope;
+        state.project = prevProject;
         sel = { kind: 'step', index: 0 };
         toast(t('AI가 흐름을 업데이트했어요'));
       } catch (e) {
+        if (!v.isConnected || G.navCount !== navAt) return;
         toast(e.message, true);
       } finally {
         aiBusy = false;
-        draw();
+        if (v.isConnected && G.navCount === navAt) draw();
       }
     };
 
@@ -911,6 +951,16 @@ export function createRoutinesUI(ctx) {
         </div>${connector}`;
       };
 
+      const canMoveStep = (idx, delta) => {
+        const target = idx + delta;
+        if (target < 0 || target >= state.steps.length) return false;
+        if (!state.loop.enabled) return true;
+        // Keep reordering inside the same zone (before loop / inside loop / after loop) so moving a step
+        // never silently pulls outside steps into the loop or changes the loop's checkStep.
+        const zone = (k) => (k < state.loop.fromStep ? -1 : k > state.loop.toStep ? 1 : 0);
+        return zone(idx) === zone(target);
+      };
+
       const renderStepNode = (st, idx, { inLoop = false } = {}) => {
         const isSel = sel.kind === 'step' && sel.index === idx;
         const isCheck = state.loop.enabled && idx === state.loop.checkStep;
@@ -926,8 +976,8 @@ export function createRoutinesUI(ctx) {
                 ${isCheck ? `<span class="rt-pill run">${t('검사 · 판정')}</span>` : ''}
               </div>
               <div class="rt-node-acts">
-                ${idx > 0 ? `<button type="button" class="rt-mini-btn" data-mv-step="${idx}:-1" title="${t('위로')}">↑</button>` : ''}
-                ${idx < state.steps.length - 1 ? `<button type="button" class="rt-mini-btn" data-mv-step="${idx}:1" title="${t('아래로')}">↓</button>` : ''}
+                ${canMoveStep(idx, -1) ? `<button type="button" class="rt-mini-btn" data-mv-step="${idx}:-1" title="${t('위로')}">↑</button>` : ''}
+                ${canMoveStep(idx, 1) ? `<button type="button" class="rt-mini-btn" data-mv-step="${idx}:1" title="${t('아래로')}">↓</button>` : ''}
                 ${state.steps.length > 1 ? `<button type="button" class="rt-mini-btn danger" data-del-step="${idx}" title="${t('삭제')}">×</button>` : ''}
               </div>
             </div>
@@ -1207,9 +1257,13 @@ export function createRoutinesUI(ctx) {
       // Bind canvas node selection (mouse + Enter/Space keyboard activation)
       const onActivate = (el, fn) => {
         if (!el) return;
-        el.addEventListener('click', (e) => { if (!e.target.closest('button')) fn(); });
+        el.addEventListener('click', (e) => {
+          const hitBtn = e.target.closest('button');
+          if (hitBtn && hitBtn !== el) return;
+          fn();
+        });
         el.addEventListener('keydown', (e) => {
-          if (e.target !== el) return;
+          if (e.target !== el || el.tagName === 'BUTTON') return;
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(); }
         });
       };
@@ -1228,8 +1282,8 @@ export function createRoutinesUI(ctx) {
         b.onclick = (e) => {
           e.stopPropagation();
           const [i, d] = b.dataset.mvStep.split(':').map(Number);
+          if (!canMoveStep(i, d)) return;
           const j = i + d;
-          if (j < 0 || j >= state.steps.length) return;
           changeStepOrder(() => { [state.steps[i], state.steps[j]] = [state.steps[j], state.steps[i]]; });
         };
       });
