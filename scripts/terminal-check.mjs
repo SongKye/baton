@@ -111,6 +111,23 @@ try {
   assert.equal(r.status, 403, 'another tailnet name is another site');
   r = await request('POST', '/api/terminals', { body: { cwd, ack: true }, headers: { host: 'me.tail1.ts.net', 'tailscale-user-login': 'x@y', origin: 'http://other.tail1.ts.net' } });
   assert.equal(r.status, 403, 'a tailnet origin must be https');
+  // #213: the same guard covers every API call and page, not only the terminal
+  r = await request('GET', '/api/state', { headers: { host: `evil.example:${PORT}` } });
+  assert.equal(r.status, 403, 'state is not readable through a rebound domain');
+  r = await request('GET', '/', { headers: { host: `evil.example:${PORT}` } });
+  assert.equal(r.status, 403, 'nor the page');
+  assert.match(r.text, /BATON_ALLOWED_HOSTS/, 'says how to allow another name');
+  r = await request('POST', '/api/settings', { body: JSON.stringify({ lang: 'en' }), headers: { 'content-type': 'text/plain' } });
+  assert.equal(r.status, 403, 'changes need JSON');
+  r = await request('POST', '/api/refresh');
+  assert.equal(r.status, 403, 'even without a body');
+  r = await request('POST', '/api/refresh', { headers: { 'content-type': 'application/json' } });
+  assert.equal(r.status, 200, 'what the page sends for a POST without a body');
+  r = await request('POST', '/api/settings', { body: {}, headers: { origin: 'https://evil.example' } });
+  assert.equal(r.status, 403, 'refuses another origin');
+  r = await request('GET', '/api/instance', { headers: { host: `evil.example:${PORT}` } });
+  assert.equal(r.status, 200, 'the instance probe (used to find an already running Baton) stays open');
+
   r = await request('POST', '/api/terminals', { body: { cwd: '/', ack: true } });
   assert.equal(r.status, 400, 'stays inside the home folder');
 

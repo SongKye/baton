@@ -172,7 +172,7 @@ Baton listens on `127.0.0.1` only. **Get started → Phone** walks you through i
 3. Press **Share to my devices**, then scan the QR code with your phone camera. It's reachable only inside your own tailnet, never the public internet.
 4. **Add to Home Screen** and turn on notifications in Settings (iOS allows web push only for home-screen apps).
 
-There is no password: Baton trusts the Tailscale identity of the request. To allow only specific accounts, start Baton with `BATON_ALLOWED_LOGINS=me@example.com`. See [SECURITY.md](../SECURITY.md).
+There is no password: Baton trusts the Tailscale identity of the request. To allow only specific accounts, start Baton with `BATON_ALLOWED_LOGINS=me@example.com`. If you open Baton under a name other than `localhost` or `*.ts.net`, it refuses for safety; add the name with `BATON_ALLOWED_HOSTS=devbox.lan`. See [SECURITY.md](../SECURITY.md).
 
 ## Project shared memory
 
