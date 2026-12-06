@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { ROOT, cmpVersion } from './util.js';
 import { getKV, setKV } from './store.js';
 import { sh, IS_WIN, IS_MAC } from './platform.js';
+import { isOffline } from './extensions.js';
 
 export { cmpVersion };
 
@@ -17,6 +18,7 @@ const EVERY = 6 * 3600_000;
 export const CURRENT = (() => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return '0.0.0'; } })();
 
 async function fetchLatest() {
+  if (isOffline()) throw new Error('offline mode');
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 10_000);
   try {

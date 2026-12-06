@@ -479,7 +479,10 @@ async function loadState() {
   try {
     G.state = await api('/api/state');
     normalizeAgyCatalog(G.state.catalogs?.agy);
-    for (const x of G.state.tools || []) if (TOOL[x.id]) TOOL[x.id].installed = x.installed;
+    for (const x of G.state.tools || []) {
+      if (!TOOL[x.id]) TOOL[x.id] = { name: x.name || x.id, short: x.short || String(x.id).slice(0, 1).toUpperCase() || '?' };
+      TOOL[x.id].installed = x.installed;
+    }
     window.dispatchEvent(new CustomEvent('baton:tools', { detail: { tools: G.state.tools || [] } }));
     updateRunPill(G.state.runs);
     updateAttentionBadge(G.state.attention?.count || 0);
@@ -881,6 +884,7 @@ async function render() {
       if (refreshBtn && refreshingNav !== navCount) refreshBtn.disabled = false;
       if (tab !== null && G.restore.y > 0) restoreScroll(G.restore.y, unlock); else unlock();
       repaint();
+      runExtRenderHooks({ hash, params, tab });
     }
     return;
   }
@@ -983,16 +987,18 @@ async function refreshPage() {
 
 function shell({ title, sub = '', right = '', fab = true, refresh = refreshPage }) {
   const unread = G.state?.unread || 0;
+  const extRight = renderExtSlot('topbar-right', { title });
   app.innerHTML = `
     <header class="topbar">
       <div style="flex:1;min-width:0"><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
-      ${right}
+      ${right}${extRight.html}
       ${refresh ? refreshButton({ disabled: readyNav !== G.navCount, loading: refreshingNav === G.navCount }) : ''}
       <a class="icon-btn" href="#/inbox" aria-label="${t('알림')}">${ICON.bell}${unread ? `<span class="badge-dot">${unread > 9 ? '9+' : unread}</span>` : ''}</a>
     </header>
     <main class="view" id="view"></main>
     ${fab ? `<a class="fab" href="#/new">${ICON.plus}${t('새 세션')}</a>` : ''}`;
   if (refresh) bindRefreshButton($(PAGE_REFRESH), refresh);
+  extRight.mount($('.topbar'));
   return $('#view');
 }
 
@@ -1223,6 +1229,8 @@ function drawHome(v, d, { keepUsage = null, expanded = false } = {}) {
   G.homeAttnSig = d.attentionSig ?? null;
   updateAttentionBadge(attn.length);
   const parts = [];
+  const extBanner = renderExtSlot('home-banner', { data: d });
+  if (extBanner.html) parts.push(extBanner.html);
   // Waiting conversations go first: on a phone they're visible the moment Home opens.
   parts.push(attentionSection(attn, expanded));
   parts.push(`<div class="stats">
@@ -1251,6 +1259,7 @@ function drawHome(v, d, { keepUsage = null, expanded = false } = {}) {
       <div class="list">${d.activeProjects.slice(0, 4).map(projectRow).join('')}</div></div>`);
   }
   v.innerHTML = parts.join('');
+  extBanner.mount(v);
   const attnMore = $('[data-attn-more]', v);
   if (attnMore) {
     attnMore.onclick = () => {
@@ -5725,8 +5734,10 @@ async function viewSettings() {
     </div></div>
     <div class="section" data-settings="clis"><div class="section-h"><h2>${t('AI 도구 지원 버전')}</h2></div><div class="card" id="compatbox"></div></div>
     <div class="section" data-settings="version"><div class="section-h"><h2>${t('Baton 버전 · 업데이트')}</h2></div><div class="card" id="verbox"></div></div>
+    ${(() => { const ext = renderExtSlot('settings-section', { settings: s }); v._extSettings = ext; return ext.html; })()}
     <p class="small muted" style="text-align:center;margin-top:24px">${t('Baton · 바이브코딩 이어달리기 🏃‍♂️')} · v${esc(G.state?.version || '')}<br>${esc(G.state?.home || '')}</p>`;
   organizeSettings(v);
+  v._extSettings?.mount(v);
   compatCard($('#compatbox', v));
   versionCard($('#verbox', v));
   $$('[data-k]', v).forEach((el) => (el.onchange = async () => {
@@ -5959,7 +5970,8 @@ async function viewTools() {
     ${card('#/scheduled', TOOL_ICON.sched, t('예약 메시지'), t('한도가 풀리면 보낼 메시지'), 'tc-sched')}
     ${card('#/cleanup', TOOL_ICON.clean, t('세션 정리'), t('테스트·자동 실행·"hi" 세션 한 번에 지우기'), 'tc-clean')}
     ${card('#/trash', TOOL_ICON.trash, t('휴지통'), t('지운 세션 되살리기 (30일 보관)'), 'tc-trash')}
-  </div>`;
+  </div>${(() => { const ext = renderExtSlot('tools-section', {}); v._extTools = ext; return ext.html; })()}`;
+  v._extTools?.mount(v);
   api('/api/ports').then((d) => { const sv = d.servers || [], on = sv.filter((s) => s.running).length, off = sv.length - on; setCardSub('tc-ports', t('개발 서버 {n}개 실행 중', { n: on }) + (off ? ` · ${t('꺼진 서버 {n}개', { n: off })}` : '')); }).catch(() => {});
   if (routinesOn()) api('/api/routines').then((d) => {
     const active = (d.runs || []).filter((x) => x.status === 'running' || x.status === 'paused' || x.status === 'interrupted').length;
@@ -9221,6 +9233,78 @@ async function viewScheduled() {
   $$('[data-sched-cancel]', v).forEach((b) => (b.onclick = async (e) => { e.preventDefault(); await api(`/api/scheduled/${b.dataset.schedCancel}/cancel`, { method: 'POST' }); toast(t('예약을 취소했어요')); render(); }));
 }
 
+// ---------------------------------------------------------------- extension host (#187)
+const extSlots = new Map();
+const extRenderHooks = [];
+const extLoadedUrls = new Set();
+
+function renderExtSlot(name, ctx) {
+  const fns = extSlots.get(name);
+  if (!fns?.length) return { html: '', mount: () => {} };
+  const htmls = [];
+  const mounts = [];
+  for (const fn of fns) {
+    try {
+      const out = fn(ctx);
+      if (typeof out === 'string' && out) htmls.push(out);
+      else if (out && typeof out === 'object') {
+        if (out.html) htmls.push(String(out.html));
+        if (typeof out.onMount === 'function') mounts.push(out.onMount);
+      }
+    } catch (e) { console.error(`[ext] slot "${name}" error:`, e); }
+  }
+  return {
+    html: htmls.join(''),
+    mount(el) {
+      if (!el || !mounts.length) return;
+      for (const m of mounts) { try { m(el, ctx); } catch (e) { console.error(`[ext] slot "${name}" onMount error:`, e); } }
+    },
+  };
+}
+
+function runExtRenderHooks(info) {
+  if (!extRenderHooks.length) return;
+  for (const fn of extRenderHooks) { try { fn(info); } catch (e) { console.error('[ext] onRender error:', e); } }
+}
+
+async function loadExtensionAssets(assets) {
+  if (!assets) return;
+  for (const href of assets.css || []) {
+    if (!href || extLoadedUrls.has(href)) continue;
+    extLoadedUrls.add(href);
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    document.head.appendChild(link);
+  }
+  for (const src of assets.js || []) {
+    if (!src || extLoadedUrls.has(src)) continue;
+    extLoadedUrls.add(src);
+    try { await import(src); } catch (e) { console.error(`[ext] failed to load ${src}:`, e); }
+  }
+}
+
+window.BatonExt = Object.freeze({
+  apiVersion: 1,
+  getState: () => G.state,
+  getUser: () => G.state?.extensions?.user || null,
+  getConnectPresets: () => G.state?.extensions?.connectPresets || [],
+  api, toast, sheet, pick, promptSheet, shell, esc, t, render, loadState,
+  registerRoute(pattern, handler, tab = 'tools', sideTab = null) {
+    const re = pattern instanceof RegExp ? pattern : new RegExp(`^#?${String(pattern).startsWith('/') ? '' : '/'}${String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+    routes.push([re, handler, tab, sideTab]);
+  },
+  registerSlot(name, fn) {
+    if (typeof fn !== 'function') return;
+    const key = String(name || '');
+    if (!extSlots.has(key)) extSlots.set(key, []);
+    extSlots.get(key).push(fn);
+  },
+  onRender(fn) {
+    if (typeof fn === 'function') extRenderHooks.push(fn);
+  },
+});
+
 // ---------------------------------------------------------------- boot
 WS = createDesktopWorkspace({
   app, G, TOOL, ICON, glyph, t, esc, ago, projectName, api, toast, sheet, pick, searchPick, folderPicker, store,
@@ -9262,6 +9346,7 @@ pushStatus().then((p) => { desk.pushOn = Boolean(p.sub); }).catch(() => {});
   if (bootRoute && bootRoute[2] === null) document.body.classList.add('chat-mode');
   syncViewport();
   await loadState();
+  await loadExtensionAssets(G.state?.extensions?.assets);
   // first run: nothing set up yet -> onboarding
   if (G.state && !G.state.settings?.setupDone && !(G.state.tools || []).some((x) => x.installed) && !location.hash.startsWith('#/setup')) location.hash = '#/setup';
   await render();

@@ -29,9 +29,9 @@ export function hostnameOf(h) {
   const v6 = /^\[([^\]]*)\](?::\d+)?$/.exec(s);
   return (v6 ? v6[1] : s.split(':').length === 2 ? s.replace(/:\d+$/, '') : s).replace(/\.$/, '');
 }
-export function sameSiteHost(req, extraHosts = []) {
+export function sameSiteHost(req, extraHosts = [], allowHost = null) {
   const host = hostnameOf(req.headers.host);
-  if (!(LOCAL_HOSTS.has(host) || host.endsWith('.ts.net') || extraHosts.includes(host))) return false;
+  if (!(LOCAL_HOSTS.has(host) || host.endsWith('.ts.net') || extraHosts.includes(host) || (allowHost && allowHost(host)))) return false;
   if (!req.headers.origin) return true; // same-origin GETs (page loads, event streams) send none
   let origin;
   try { origin = new URL(req.headers.origin); } catch { return false; } // includes "null" (sandboxed frames, file://)
