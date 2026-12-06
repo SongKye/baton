@@ -1,10 +1,14 @@
-// User-customizable Routines UI (Stage 1 + Stage 2: conditional loops, approval gates, round timeline).
+// PC-first Visual Flow Routines UI: natural-language AI drafting, 2-column visual flow editor,
+// one-click CLI swap in preflight sheet, and 2-column live run workspace.
 export function createRoutinesUI(ctx) {
   const {
     G, $, $$, esc, t, api, toast, shell, sheet, pick, promptSheet, folderPicker,
     TOOL, toolOf, INSTALLED, TOOL_IDS, ICON, glyph, md, ago, fmtDur, shortPath, projectName,
     permCatalog, permChipLabel, permTierClass, defaultPermOf, pickPermSheet, effectiveOpts, EFFORT_DESC,
   } = ctx;
+
+  // Carries an AI-generated draft from the Hub hero bar straight into #/routines/new.
+  let pendingDraft = null;
 
   const STATUS_META = {
     running: { cls: 'run', label: () => t('실행 중') },
@@ -37,7 +41,6 @@ export function createRoutinesUI(ctx) {
     if (run?.status === 'paused' && run.pauseReason && PAUSE_PILL_LABELS[run.pauseReason]) {
       return `<span class="rt-pill warn">${esc(PAUSE_PILL_LABELS[run.pauseReason]())}</span>`;
     }
-    // Leaving a loop without a PASS is not a plain success: keep that visible in lists and history.
     if (run?.status === 'completed' && run.loopBypassed) {
       return `<span class="rt-pill warn">${esc(t('통과 판정 없이 완료'))}</span>`;
     }
@@ -58,11 +61,19 @@ export function createRoutinesUI(ctx) {
   };
 
   const INPUT_KIND_OPTS = () => [
-    { value: 'text', label: t('한 줄 텍스트'), desc: t('짧은 키워드, 브랜치 이름, 참고 사항 등') },
+    { value: 'text', label: t('한 줄 텍스트'), desc: t('짧은 키워드, 이슈 번호, 업로드 위치 등') },
     { value: 'textarea', label: t('여러 줄 텍스트 (로그·에러)'), desc: t('스택 트레이스, 콘솔 로그, 긴 설명을 붙여넣을 때') },
     { value: 'pr', label: t('PR 번호 (자동 감지)'), desc: t('현재 브랜치의 GitHub PR 번호를 자동으로 채워줘요') },
-    { value: 'path', label: t('파일 · 폴더 경로'), desc: t('분석하거나 수정할 대상 경로') },
+    { value: 'path', label: t('파일 · 폴더 경로'), desc: t('분석하거나 업로드할 대상 경로') },
     { value: 'select', label: t('선택지 목록'), desc: t('미리 정한 옵션 중 하나를 고르게 해요') },
+  ];
+
+  const INPUT_PRESETS = () => [
+    { baseKey: 'pr', label: t('PR 번호'), kind: 'pr', required: true, placeholder: t('예: 189 (비워두면 자동 감지)'), chip: t('PR 번호 (자동)') },
+    { baseKey: 'issue', label: t('이슈 번호 · 링크'), kind: 'text', required: true, placeholder: t('예: PROJ-1234 또는 이슈 URL'), chip: t('이슈 번호') },
+    { baseKey: 'uploadPath', label: t('업로드 위치 · 경로'), kind: 'text', required: true, placeholder: t('예: Confluence 페이지 또는 docs/report.md'), chip: t('경로 · 업로드 위치') },
+    { baseKey: 'log', label: t('에러 로그 · 긴 내용'), kind: 'textarea', required: true, placeholder: t('로그나 참고 내용을 붙여넣으세요'), chip: t('로그 · 긴 글') },
+    { baseKey: 'note', label: t('추가 요청 사항'), kind: 'text', required: false, placeholder: t('예: 중점 확인 사항, 사용할 MCP 툴 등'), chip: t('짧은 텍스트') },
   ];
 
   const SESSION_MODE_OPTS = () => [
@@ -71,15 +82,34 @@ export function createRoutinesUI(ctx) {
     { value: 'reuse', label: t('루틴 내 같은 CLI 세션 유지'), desc: t('반복할 때는 이 단계가 이전 라운드에 쓴 세션을, 처음에는 앞 단계에서 같은 CLI가 쓴 세션을 이어서 실행해요') },
   ];
 
-  const sessionModeLabel = (mode) => (mode === 'current' ? t('현재 세션 이어가기') : mode === 'reuse' ? t('루틴 내 세션 유지') : t('새 세션'));
+  const sessionModeLabel = (mode) => (mode === 'current' ? t('현재 채팅 이어서') : mode === 'reuse' ? t('루틴 맥락 유지') : t('새 세션'));
 
-  const stepFlowHtml = (steps = [], loop = null) => {
+  const permSimpleLabel = (tool, perm) => {
+    const cls = permTierClass(tool, perm);
+    if (cls === 'perm-plan') return t('읽기만');
+    if (cls === 'perm-full') return t('전체 허용');
+    return t('수정 가능');
+  };
+
+  const nextUniqueKey = (baseKey, inputs) => {
+    const used = new Set((inputs || []).map((x) => String(x.key || '').trim()));
+    if (!used.has(baseKey)) return baseKey;
+    let n = 2;
+    while (used.has(`${baseKey}${n}`)) n++;
+    return `${baseKey}${n}`;
+  };
+
+  const stepFlowHtml = (steps = [], loop = null, { interactive = false } = {}) => {
     const items = steps.map((st, i) => {
       const info = toolOf(st.tool);
+      const { model } = effectiveOpts(st.tool, { model: st.model, effort: st.effort });
       const gateTag = st.approval?.required
         ? `<span class="rt-gate-tag${st.approval.autoApprove ? ' auto' : ''}">${glyph('lock', 'inl')}${esc(st.approval.autoApprove ? t('자동 승인') : t('승인'))}</span>`
         : '';
-      return `<span class="rt-flow-item"><span class="tool-badge ${esc(st.tool)}">${esc(info.name)}</span>${st.model ? `<span class="muted">${esc(st.model)}</span>` : ''}<span class="rt-perm-tag ${permTierClass(st.tool, st.perm)}">${esc(permChipLabel(st.tool, st.perm))}</span>${gateTag}</span>${i < steps.length - 1 ? '<span class="rt-arrow">→</span>' : ''}`;
+      const cls = interactive ? 'rt-flow-item rt-flow-btn' : 'rt-flow-item';
+      const tag = interactive ? 'button' : 'span';
+      const attrs = interactive ? ` type="button" data-swap-step="${i}" title="${esc(t('클릭해서 이번 실행의 AI·모델 변경'))}"` : '';
+      return `<${tag} class="${cls}"${attrs}><span class="tool-badge ${esc(st.tool)}">${esc(info.name)}</span>${st.model ? `<span class="muted">${esc(model?.short || st.model)}</span>` : ''}<span class="rt-perm-tag ${permTierClass(st.tool, st.perm)}">${esc(permSimpleLabel(st.tool, st.perm))}</span>${gateTag}</${tag}>${i < steps.length - 1 ? '<span class="rt-arrow">→</span>' : ''}`;
     }).join('');
     const loopTag = loop?.enabled
       ? `<span class="rt-loop-tag">${glyph('refresh', 'inl')}${esc(loop.fromStep === loop.toStep
@@ -89,14 +119,60 @@ export function createRoutinesUI(ctx) {
     return `${items}${loopTag}`;
   };
 
-  // ---------------- Preflight Run Sheet (Codex #1) ----------------
+  // Human-readable one-line summary of the entire routine so users can verify intent at a glance.
+  const summarizeRoutineFlow = (steps = [], loop = null) => {
+    if (!steps.length) return t('아직 실행 단계가 없어요. 아래에서 첫 AI 작업을 추가해 주세요.');
+    const parts = [];
+    const hasLoop = Boolean(loop?.enabled);
+    const labelStep = (st, i) => {
+      const who = toolOf(st.tool).name;
+      const name = (st.name || t('{n}단계', { n: i + 1 })).trim();
+      const chat = st.sessionMode === 'current' ? `(${t('현재 채팅')})` : '';
+      return `${who}${chat} · ${name}`;
+    };
+    let i = 0;
+    while (i < steps.length) {
+      if (hasLoop && i === loop.fromStep) {
+        const inner = [];
+        for (let j = loop.fromStep; j <= Math.min(loop.toStep, steps.length - 1); j++) {
+          if (steps[j].approval?.required) inner.push(t('사람 확인'));
+          inner.push(labelStep(steps[j], j));
+        }
+        parts.push(`[${inner.join(' ⇄ ')} · ${t('최대 {n}회 반복', { n: loop.maxRounds || 3 })}]`);
+        i = loop.toStep + 1;
+      } else {
+        if (steps[i].approval?.required) parts.push(t('사람 확인'));
+        parts.push(labelStep(steps[i], i));
+        i++;
+      }
+    }
+    return parts.join(' → ');
+  };
+
+  async function pickModelForStep(st) {
+    const { cat, model } = effectiveOpts(st.tool, { model: st.model, effort: st.effort });
+    const opts = cat.models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }));
+    if (st.model && !cat.models.some((m) => m.id === st.model)) opts.push({ value: st.model, label: st.model, desc: t('직접 입력한 모델') });
+    opts.push({ value: '__custom', icon: glyph('edit'), label: t('모델 ID 직접 입력'), desc: t('사내 게이트웨이·Bedrock·로컬 모델 등') });
+    let val = await pick(t('모델'), opts, model?.id || st.model);
+    if (val === undefined) return false;
+    if (val === '__custom') {
+      val = await promptSheet(t('모델 ID'), st.model || '');
+      if (val === undefined || val === null) return false;
+      val = val.trim();
+    }
+    st.model = val;
+    return true;
+  }
+
+  // ---------------- Preflight Run Sheet (with 1-click CLI swap + plain summary) ----------------
   async function openRoutineRunSheet(routine, { cwd = null, originSessionKey = null, onStarted = null } = {}) {
     let curCwd = cwd || G.state?.defaultCwd || '~';
     let curSessionKey = originSessionKey || '';
     let contextData = null;
     const needsCurrentSession = (routine.steps || []).some((s) => s.sessionMode === 'current');
     const stepOverrides = (routine.steps || []).map((st) => ({
-      tool: st.tool, model: st.model || '', effort: st.effort || '', perm: st.perm, sessionMode: st.sessionMode || 'new', approval: st.approval || null,
+      name: st.name, tool: st.tool, model: st.model || '', effort: st.effort || '', perm: st.perm, sessionMode: st.sessionMode || 'new', approval: st.approval || null,
     }));
     const values = {};
     for (const inp of routine.inputs || []) values[inp.key] = inp.defaultValue || '';
@@ -105,7 +181,7 @@ export function createRoutinesUI(ctx) {
     const hasPrInput = prInputs.length > 0;
 
     const actionText = routine.actionLabel || t('루틴 실행');
-    const hasWriteStep = (routine.steps || []).some((s) => s.perm !== 'plan');
+    const hasWriteStep = (routine.steps || []).some((s) => permTierClass(s.tool, s.perm) !== 'perm-plan');
     const hasApprovalGate = (routine.steps || []).some((s) => s.approval?.required);
     const hasAutoApprove = (routine.steps || []).some((s) => s.approval?.required && s.approval?.autoApprove);
     const loopInfo = routine.loop?.enabled ? routine.loop : null;
@@ -115,30 +191,74 @@ export function createRoutinesUI(ctx) {
       closable: true,
       className: 'rt-run-sheet',
       body: `
-        ${routine.description ? `<p class="small muted" style="margin:0 0 12px">${esc(routine.description)}</p>` : ''}
+        <div class="rt-pf-summary" data-summary>${esc(summarizeRoutineFlow(stepOverrides, loopInfo))}</div>
         <div class="rt-preflight" data-preflight>
           <div class="small muted">${t('실행 대상을 확인하는 중…')}</div>
         </div>
         <div class="rt-form-fields" data-inputs></div>
         <div class="rt-preview-box">
           <div class="rt-preview-h">
-            <span>${t('실행 단계')} (${(routine.steps || []).length})</span>
+            <span>${t('실행 단계')} (${(routine.steps || []).length}) <span class="muted" style="font-weight:500">· ${t('AI를 눌러 이번 실행만 바꿀 수 있어요')}</span></span>
             <span class="rt-preview-flags">
               ${loopInfo ? `<span class="flag">${t('최대 {n}회 반복', { n: loopInfo.maxRounds })}</span>` : ''}
-              ${hasAutoApprove ? `<span class="flag warn">${t('자동 승인 켜짐')}</span>` : (hasApprovalGate ? `<span class="flag">${t('승인 게이트 포함')}</span>` : '')}
-              ${hasWriteStep ? `<span class="flag warn">${t('쓰기/명령 실행 포함')}</span>` : `<span class="flag">${t('읽기 전용')}</span>`}
+              ${hasAutoApprove ? `<span class="flag warn">${t('자동 승인 켜짐')}</span>` : (hasApprovalGate ? `<span class="flag">${t('사람 확인 포함')}</span>` : '')}
+              ${hasWriteStep ? `<span class="flag warn">${t('수정·명령 실행 포함')}</span>` : `<span class="flag">${t('읽기 전용')}</span>`}
             </span>
           </div>
-          <div class="rt-flow" data-flow>${stepFlowHtml(stepOverrides, loopInfo)}</div>
+          <div class="rt-flow" data-flow>${stepFlowHtml(stepOverrides, loopInfo, { interactive: true })}</div>
         </div>`,
       footer: `<button type="button" class="btn ghost" data-cancel>${t('취소')}</button><button type="button" class="btn primary" data-go>${glyph('play', 'inl')}${esc(actionText)}</button>`,
       onMount: (el, close) => {
         const preEl = $('[data-preflight]', el);
         const inpEl = $('[data-inputs]', el);
+        const flowEl = $('[data-flow]', el);
+        const sumEl = $('[data-summary]', el);
         const goBtn = $('[data-go]', el);
         $('[data-cancel]', el).onclick = () => close(null);
 
-        // The detected PR line describes the current branch; say so when the typed number points elsewhere.
+        let swapping = false;
+        const redrawFlow = () => {
+          flowEl.innerHTML = stepFlowHtml(stepOverrides, loopInfo, { interactive: true });
+          sumEl.textContent = summarizeRoutineFlow(stepOverrides, loopInfo);
+          $$('[data-swap-step]', flowEl).forEach((btn) => {
+            btn.onclick = async () => {
+              if (swapping) return;
+              const i = Number(btn.dataset.swapStep);
+              const st = stepOverrides[i];
+              if (!st) return;
+              swapping = true;
+              try {
+                const { model } = effectiveOpts(st.tool, { model: st.model, effort: st.effort });
+                const choice = await pick(`${i + 1}. ${st.name || t('{n}단계', { n: i + 1 })}`, [
+                  ...TOOL_IDS().map((id) => ({
+                    value: `tool:${id}`,
+                    label: toolOf(id).name,
+                    desc: INSTALLED().includes(id) ? t('설치됨') : t('미설치'),
+                  })),
+                  { value: '__model', icon: glyph('sliders'), label: t('모델 바꾸기'), desc: `${toolOf(st.tool).name} · ${model?.short || st.model || t('기본 모델')}` },
+                ], `tool:${st.tool}`);
+                if (!choice) return;
+                if (choice === '__model') {
+                  if (await pickModelForStep(st)) redrawFlow();
+                } else if (choice.startsWith('tool:')) {
+                  const nextTool = choice.slice(5);
+                  if (nextTool !== st.tool) {
+                    st.tool = nextTool;
+                    st.model = '';
+                    st.effort = '';
+                    const allowedPerms = permCatalog(nextTool).map((o) => o.id);
+                    if (!allowedPerms.includes(st.perm)) st.perm = defaultPermOf(nextTool);
+                    redrawFlow();
+                    drawPreflight();
+                  }
+                }
+              } finally {
+                swapping = false;
+              }
+            };
+          });
+        };
+
         const updatePrNote = () => {
           const note = $('[data-pr-note]', preEl);
           if (!note) return;
@@ -158,7 +278,7 @@ export function createRoutinesUI(ctx) {
             const val = values[inp.key] ?? '';
             const req = inp.required ? ' <span class="rt-req">*</span>' : '';
             if (inp.kind === 'textarea') {
-              return `<label class="rt-field"><span>${esc(inp.label)}${req}</span><textarea rows="5" data-inp="${esc(inp.key)}" placeholder="${esc(inp.placeholder || '')}">${esc(val)}</textarea></label>`;
+              return `<label class="rt-field"><span>${esc(inp.label)}${req}</span><textarea rows="4" data-inp="${esc(inp.key)}" placeholder="${esc(inp.placeholder || '')}">${esc(val)}</textarea></label>`;
             }
             if (inp.kind === 'select' && inp.options?.length) {
               return `<label class="rt-field"><span>${esc(inp.label)}${req}</span><select data-inp="${esc(inp.key)}">${inp.options.map((o) => `<option value="${esc(o)}"${o === val ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`;
@@ -198,7 +318,7 @@ export function createRoutinesUI(ctx) {
           if (needsCurrentSession) {
             const opts = c.sessions || [];
             const bound = c.originSession || opts.find((s) => s.key === curSessionKey) || null;
-            const currentStep = (routine.steps || []).find((s) => s.sessionMode === 'current');
+            const currentStep = stepOverrides.find((s) => s.sessionMode === 'current');
             const toolMismatch = bound && currentStep && bound.tool !== currentStep.tool;
             sessionHtml = `<div class="rt-pf-row rt-pf-session">
               <span class="rt-pf-k">${t('대상 세션')}</span>
@@ -226,12 +346,16 @@ export function createRoutinesUI(ctx) {
           updatePrNote();
 
           $('[data-pick-cwd]', preEl).onclick = async () => {
-            const picked = await folderPicker(curCwd, { allowNew: false });
-            if (!picked) return;
-            curCwd = picked;
-            curSessionKey = '';
-            prManuallyEdited = false;
-            await loadContext();
+            if (swapping) return;
+            swapping = true;
+            try {
+              const picked = await folderPicker(curCwd, { allowNew: false });
+              if (!picked) return;
+              curCwd = picked;
+              curSessionKey = '';
+              prManuallyEdited = false;
+              await loadContext();
+            } finally { swapping = false; }
           };
           const sessSel = $('[data-sess-pick]', preEl);
           if (sessSel) {
@@ -249,7 +373,6 @@ export function createRoutinesUI(ctx) {
             if (curSessionKey) qs.set('sessionKey', curSessionKey);
             contextData = await api(`/api/routines/context?${qs}`);
             if (contextData.cwd) curCwd = contextData.cwd;
-            // Auto-fill `pr` input if detected and user hasn't typed a custom PR number
             if (contextData.pr?.number && !prManuallyEdited) {
               for (const inp of routine.inputs || []) {
                 if (inp.kind === 'pr' && !String(values[inp.key] || '').trim()) {
@@ -264,6 +387,7 @@ export function createRoutinesUI(ctx) {
           }
         };
 
+        redrawFlow();
         drawInputs();
         loadContext();
 
@@ -277,12 +401,15 @@ export function createRoutinesUI(ctx) {
           }
           goBtn.disabled = true;
           try {
+            const overridesPayload = stepOverrides.map(({ tool, model, effort, perm, sessionMode, approval }) => ({
+              tool, model, effort, perm, sessionMode, approval,
+            }));
             const res = await api(`/api/routines/${encodeURIComponent(routine.id)}/run`, {
               body: {
                 cwd: curCwd,
                 originSessionKey: curSessionKey || null,
                 inputs: values,
-                stepOverrides,
+                stepOverrides: overridesPayload,
               },
             });
             close(res.run);
@@ -314,7 +441,7 @@ export function createRoutinesUI(ctx) {
           label: r.name,
           desc: `${r.steps.length}${t('단계')} · ${r.steps.map((s) => toolOf(s.tool).name).join(' → ')}${r.description ? ` · ${r.description}` : ''}`,
         })),
-        { value: '__manage', icon: glyph('sliders'), label: t('루틴 관리 · 새로 만들기'), desc: t('나만의 반복 작업 루틴을 추가하거나 편집해요') },
+        { value: '__manage', icon: glyph('sliders'), label: t('루틴 관리 · 새로 만들기'), desc: t('자연어로 새 루틴을 만들거나 흐름을 편집해요') },
       ]);
       if (!pickedId) return;
       if (pickedId === '__manage') { location.hash = '#/routines'; return; }
@@ -325,96 +452,35 @@ export function createRoutinesUI(ctx) {
     }
   }
 
-  // ---------------- Beginner guide (opened from the hub and the editor) ----------------
+  // ---------------- Concise Guide ----------------
   function openRoutineGuide() {
-    const code = (x) => `<code>${esc(x)}</code>`;
     const b = (x) => `<b>${esc(x)}</b>`;
     const li = (items) => items.map((x) => `<li>${x}</li>`).join('');
-    const stops = [
-      [t('실행 전 승인이 필요해요'), t('승인 게이트를 켠 단계예요. 무엇을 실행하는지 읽어 보고 맞으면 승인 버튼을 눌러요.')],
-      [t('새 커밋이 올라와 승인이 보류되었어요'), t('검토가 끝난 뒤 코드가 또 바뀌었어요. 보통은 「새 커밋 리뷰하기」를 눌러 다시 검토해요.')],
-      [t('판정 확인 필요'), t('AI가 통과인지 아닌지 분명히 말하지 않았어요. 결과를 읽고 「통과로 처리」나 「수정 필요로 처리」를 직접 골라요.')],
-      [t('반복 한도 도달'), t('정한 횟수만큼 반복해도 통과하지 못했어요. 「1라운드 더 실행」, 다음 단계로 넘어가기, 중단 중에서 골라요.')],
-      [t('댓글 게시 필요'), t('AI가 PR 댓글 링크를 남기지 않았어요. PR을 열어 댓글이 있으면 「이미 게시됨 · 다음 진행」을, 없으면 「이 단계 다시 실행」을 눌러요.')],
-      [t('작업 충돌 확인 필요'), t('같은 폴더에서 다른 AI가 일하는 중이에요. 그 작업이 끝나면 자동으로 이어서 실행해요.')],
-      [t('작업 폴더 외부 변경 감지'), t('루틴 밖에서 파일이 바뀌었어요. 바뀐 파일 목록을 확인하고 괜찮으면 「작업 확인 후 계속」을 눌러요.')],
-      [t('이전 단계 결과가 길어요'), t('다음 단계에 넘길 글이 너무 길어요. 「앞·뒤 핵심만 전달」이나 「AI 요약해서 전달」을 골라요.')],
-      [t('AI가 답변을 기다리고 있어요'), t('「세션에서 답변하기」를 눌러 질문에 답하면 루틴이 알아서 이어가요.')],
-    ];
     return sheet({
-      title: t('루틴 사용법'),
+      title: t('루틴 빠른 안내'),
       closable: true,
       className: 'rt-guide-sheet',
       body: `<div class="rt-guide">
-        <p class="rt-guide-lead">${t('루틴은 AI에게 시키는 일을 순서대로 적어 둔 레시피예요. 한 번 만들어 두면 버튼 하나로 같은 일을 몇 번이든 똑같이 시킬 수 있어요.')}</p>
-        <p class="small muted">${t('예: 「PR 리뷰하고 댓글 달기」, 「테스트를 돌려서 실패하면 고치기를 통과할 때까지 반복」, 「에러 로그 분석하기」')}</p>
+        <p class="rt-guide-lead">${t('루틴은 여러 AI와 도구(MCP·CLI)를 원하는 순서대로 엮어 실행하는 자동화 흐름이에요.')}</p>
 
-        <h4>${t('1. 먼저 기본 스타터로 써 보기')}</h4>
-        <ol>${li([
-          t('루틴 화면 아래쪽 {where}에서 마음에 드는 것의 실행 버튼을 눌러요.', { where: b(t('기본 스타터')) }),
-          t('실행 창에서 작업 폴더를 꼭 확인해요. AI가 이 폴더 안에서 일해요. 다르면 「변경」을 눌러 바꿔요.'),
-          t('PR 번호 같은 입력값을 채우고 아래 실행 버튼을 눌러요.'),
-          t('마음에 들면 {btn}를 눌러 내 것으로 만든 뒤 고쳐 쓰면 돼요.', { btn: b(t('내 루틴으로 복제')) }),
-        ])}</ol>
-        <p class="small muted">${t('채팅 화면의 ⋯ 메뉴 → 「루틴 실행」으로 열면 그 채팅의 폴더와 세션에서 바로 실행돼요.')}</p>
-
-        <h4>${t('2. 내 루틴 만들기')}</h4>
-        <ol>${li([
-          t('루틴 화면에서 {btn}를 누르고 이름을 적어요.', { btn: b(t('새 루틴 만들기')) }),
-          t('{what}: 실행할 때마다 바뀌는 값이에요(PR 번호, 에러 로그 등). 변수 키는 영어로 적어요. 키가 {key}이면 프롬프트에서는 {tok}로 써요.', { what: b(t('입력 변수')), key: code('pr'), tok: code('{{pr}}') }),
-          t('{what}: 단계마다 어떤 AI(CLI), 모델, 권한으로 무엇을 할지 프롬프트에 적어요. 프롬프트 아래 칩을 누르면 변수가 들어가요.', { what: b(t('실행 단계')) }),
-          t('앞 단계의 답을 다음 단계에 넘기려면 프롬프트에 {tok}를 넣어요.', { tok: code('{{prev.output}}') }),
-          t('다 적었으면 {btn}을 눌러요.', { btn: b(t('루틴 저장')) }),
-        ])}</ol>
-
-        <h4>${t('3. 권한 고르는 법')}</h4>
+        <h4>${t('1. 말로 시작하고 그림으로 다듬기')}</h4>
         <ul>${li([
-          t('{name}: 파일을 바꾸지 않고 읽고 분석만 해요. 검토·분석 단계에 써요. 처음에는 이걸로 시작하세요.', { name: b(t('읽기 전용')) }),
-          t('{name}: 파일을 고치고 명령을 실행할 수 있어요. 고치기·테스트 단계에 써요.', { name: b(t('자동')) }),
-          t('{name}: 확인 없이 무엇이든 해요. 꼭 필요할 때만 쓰세요.', { name: b(t('전체 허용')) }),
+          t('루틴 화면 위쪽 입력창에 하고 싶은 일을 평범한 말로 적고 {btn}를 누르면 AI가 단계·반복·승인 흐름을 바로 짜줘요.', { btn: b(t('AI로 흐름 만들기')) }),
+          t('왼쪽 흐름도에서 바꾸고 싶은 단계를 눌러 담당 AI, 지시사항, 권한만 고치면 끝이에요.'),
         ])}</ul>
 
-        <h4>${t('4. 세션 방식')}</h4>
+        <h4>${t('2. 신경 쓰지 않아도 자동으로 해 주는 것')}</h4>
         <ul>${li([
-          t('{name}: 매번 깨끗한 새 대화에서 시작해요. 잘 모르겠으면 이걸 고르세요.', { name: b(t('새 세션')) }),
-          t('{name}: 루틴을 실행한 채팅의 대화를 이어서 해요. 같은 CLI일 때만 이어져요.', { name: b(t('현재 세션 이어가기')) }),
-          t('{name}: 반복할 때 이 단계가 지난번에 쓴 대화를 이어 가요. 검토 단계가 지난 검토를 기억하게 할 때 좋아요.', { name: b(t('루틴 내 세션 유지')) }),
+          t('{a}: 앞 단계가 만든 결과는 다음 단계로 자동 전달돼요. 별도 변수를 외워 넣지 않아도 돼요.', { a: b(t('결과 자동 전달')) }),
+          t('{a}: 반복 루프의 검사 단계에는 통과·수정 판정 형식을 Baton이 실행 시 자동으로 붙여줘요.', { a: b(t('반복 판정 자동 처리')) }),
+          t('{a}: 실행 창에서 단계의 AI 칩을 누르면 이번 실행만 다른 CLI·모델로 바로 바꿔 돌릴 수 있어요.', { a: b(t('실행 직전 AI 교체')) }),
         ])}</ul>
 
-        <h4>${t('5. 통과할 때까지 반복하기 (조건부 반복 루프)')}</h4>
-        <p>${t('「검사 → 고치기」를 통과할 때까지 되풀이하고 싶을 때 켜요.')}</p>
-        <ol>${li([
-          t('편집 화면 아래 {opt}을 켜요.', { opt: b(t('조건부 반복 루프 사용')) }),
-          t('반복 시작·끝 단계를 고르고, {what}에는 검사하는 단계를 골라요.', { what: b(t('통과 판정 단계')) }),
-          t('{btn} 버튼을 눌러요. AI가 답의 마지막 줄에 {pass}, {retry}, {user} 중 하나를 적도록 프롬프트에 안내가 들어가요.', { btn: b(t('판정 지침 추가')), pass: code('VERDICT: PASS'), retry: code('VERDICT: RETRY'), user: code('VERDICT: NEEDS_USER') }),
-          t('PASS면 반복을 끝내고 다음으로 가요. RETRY면 고치기 단계를 실행하고 다시 검사해요. NEEDS_USER면 멈추고 사람에게 물어봐요.'),
-        ])}</ol>
-        <p class="small muted">${t('판정 단계는 검사만 하게 해 주세요. 판정 단계가 직접 코드를 고쳐 커밋하면, 뒤에 있는 승인이 매번 「새 커밋」으로 보류돼요.')}</p>
-
-        <h4>${t('6. 위험한 단계 앞에서 멈추기 (승인 게이트)')}</h4>
-        <p>${t('머지, 배포, 삭제처럼 되돌리기 어려운 단계는 {opt}을 켜 두세요. 그 단계 앞에서 멈추고, 사람이 승인 버튼을 눌러야 실행돼요.', { opt: b(t('실행 전 승인 게이트 사용 (머지·배포 등)')) })}</p>
+        <h4>${t('3. 안전하게 멈추는 지점 (사람 확인)')}</h4>
         <ul>${li([
-          t('Git 폴더에서는 승인한 커밋이 실행 직전에 바뀌면 실행하지 않고 다시 물어봐요. 바로 앞 단계가 검토 단계(읽기 전용이거나 반복의 판정 단계)라면, 검토한 커밋과도 비교해요.'),
-          t('{opt}은 이 루틴을 여러 번 써 보고 믿을 수 있을 때만 켜세요. 단계 내용이나 권한을 바꾸면 안전을 위해 자동으로 꺼져요.', { opt: b(t('자동 승인 (사람 확인 없이 바로 실행)')) }),
+          t('PR 머지, 위키·경로 업로드처럼 외부에 반영되는 단계 앞에는 {gate}을 켜 두세요.', { gate: b(t('사람 확인')) }),
+          t('실행 중 확인이나 판단이 필요하면 노란 배너가 뜨고, 오른쪽 패널에서 결과를 보고 바로 승인·계속·중단을 고를 수 있어요.'),
         ])}</ul>
-
-        <h4>${t('7. 실행 화면 보는 법')}</h4>
-        <ul>${li([
-          t('단계 타임라인에서 지금 어느 단계인지 보여요. 반복 루프는 라운드별로 묶여 보여요.'),
-          t('{a}로 AI와 나눈 대화를 보고, {b}로 결과를 읽어요.', { a: b(t('세션 열기')), b: b(t('단계 결과 전체 보기')) }),
-          t('{a}는 지금 단계가 끝난 뒤 멈추고, {b}는 바로 멈춰요.', { a: b(t('일시정지')), b: b(t('중단')) }),
-        ])}</ul>
-
-        <h4>${t('8. 노란 안내가 뜨고 멈췄을 때')}</h4>
-        <p class="small muted">${t('루틴은 위험하거나 애매하면 멋대로 진행하지 않고 멈춰서 물어봐요. 고장 난 게 아니에요.')}</p>
-        <dl class="rt-guide-dl">${stops.map(([k, d]) => `<dt>${esc(k)}</dt><dd>${esc(d)}</dd>`).join('')}</dl>
-
-        <h4>${t('꼭 기억할 3가지')}</h4>
-        <ol>${li([
-          t('실행 전에 작업 폴더가 맞는지 확인해요.'),
-          t('되돌리기 어려운 일 앞에는 승인 게이트를 켜요.'),
-          t('처음에는 읽기 전용으로 만들어 결과를 확인한 뒤, 필요한 단계만 권한을 올려요.'),
-        ])}</ol>
       </div>`,
     });
   }
@@ -422,14 +488,36 @@ export function createRoutinesUI(ctx) {
   // ---------------- Routines Hub (#/routines) ----------------
   async function viewRoutines() {
     const v = shell({
-      title: t('루틴'),
+      title: t('루틴 (Beta)'),
       fab: false,
-      right: `<a class="icon-btn" href="#/routines/new" aria-label="${t('새 루틴 만들기')}" title="${t('새 루틴 만들기')}">${ICON.plus}</a>`,
+      right: `<button type="button" class="icon-btn" data-rt-guide aria-label="${t('루틴 빠른 안내')}" title="${t('루틴 빠른 안내')}">${glyph('helpCircle')}</button><a class="btn sm ghost" href="#/routines/new">${glyph('plus', 'inl')}${t('직접 만들기')}</a>`,
     });
+    v.classList.add('rt-wide');
+    document.querySelector('[data-rt-guide]')?.addEventListener('click', () => openRoutineGuide());
+
     const d = await api('/api/routines');
     const routines = d.routines || [];
     const starters = d.starters || [];
     const runs = d.runs || [];
+
+    const aiExamples = [
+      {
+        label: t('Jira 이슈 → MCP 분석 → 업로드'),
+        prompt: t('Jira 이슈 번호를 입력받아서 이슈 내용과 첨부 파일을 다운로드하고, 분석 MCP 툴로 원인 리포트를 작성한 뒤 내 확인을 거쳐 지정한 경로에 업로드해줘'),
+      },
+      {
+        label: t('작업 내용 문서화 → 업로드'),
+        prompt: t('지금 작업한 내용을 바탕으로 팀 공유용 마크다운 문서 초안을 작성하고, 내 확인을 거친 뒤 지정한 위치나 위키에 업로드해줘'),
+      },
+      {
+        label: t('PR 교차 리뷰 · 수정 & 머지'),
+        prompt: t('PR이 올라오면 다른 AI가 리뷰 댓글을 달고, 수정할 게 있으면 현재 채팅 AI가 고쳐서 푸시하는 걸 최대 3번 반복하다가 통과하면 내 승인 후 머지해줘'),
+      },
+      {
+        label: t('테스트 실패 자동 수정 루프'),
+        prompt: t('테스트 명령을 실행해서 실패하면 원인을 분석하고 코드를 고쳐서 다시 테스트하는 걸 통과할 때까지 최대 3회 반복해줘'),
+      },
+    ];
 
     const runRow = (r) => {
       const stepTxt = r.totalSteps ? `${Math.min(r.currentStep + (r.status === 'completed' ? 0 : 1), r.totalSteps)}/${r.totalSteps}${t('단계')}` : '';
@@ -449,7 +537,7 @@ export function createRoutinesUI(ctx) {
       <div class="rt-card-top">
         <div class="rt-card-title">
           <b>${esc(r.name)}</b>
-          ${r.builtin ? `<span class="flag">${t('기본 스타터')}</span>` : (r.scope === 'project' ? `<span class="flag">${esc(r.projectName || t('프로젝트'))}</span>` : `<span class="flag">${t('전역')}</span>`)}
+          ${r.builtin ? `<span class="flag">${t('스타터')}</span>` : (r.scope === 'project' ? `<span class="flag">${esc(r.projectName || t('프로젝트'))}</span>` : `<span class="flag">${t('전역')}</span>`)}
         </div>
         ${r.description ? `<p class="small muted rt-card-desc">${esc(r.description)}</p>` : ''}
       </div>
@@ -457,7 +545,7 @@ export function createRoutinesUI(ctx) {
       <div class="rt-card-actions">
         <button type="button" class="btn sm primary" data-run="${esc(r.id)}">${glyph('play', 'inl')}${esc(r.actionLabel || t('실행'))}</button>
         ${r.builtin
-          ? `<button type="button" class="btn sm ghost" data-clone="${esc(r.id)}">${glyph('copy', 'inl')}${t('내 루틴으로 복제')}</button>`
+          ? `<button type="button" class="btn sm ghost" data-clone="${esc(r.id)}">${glyph('copy', 'inl')}${t('복제해서 고치기')}</button>`
           : `<a class="btn sm ghost" href="#/routines/edit/${encodeURIComponent(r.id)}">${glyph('edit', 'inl')}${t('편집')}</a>
              <button type="button" class="btn sm ghost" data-clone="${esc(r.id)}">${glyph('copy', 'inl')}${t('복제')}</button>
              <button type="button" class="btn sm ghost danger" data-del="${esc(r.id)}">${glyph('trash', 'inl')}${t('삭제')}</button>`}
@@ -465,29 +553,83 @@ export function createRoutinesUI(ctx) {
     </div>`;
 
     v.innerHTML = `
-      <a class="card tool-card sk-new" href="#/routines/new">
-        <div class="ti">${glyph('steps')}</div>
-        <div class="tb"><b>${t('새 루틴 만들기')}</b><span>${t('CLI · 모델 · 권한 · 프롬프트를 묶어 반복 작업을 원클릭으로 실행해요')}</span></div>
-        <span class="muted">›</span>
-      </a>
-      <button type="button" class="card tool-card rt-guide-card" data-rt-guide>
-        <div class="ti">${glyph('helpCircle')}</div>
-        <div class="tb"><b>${t('루틴 사용법')}</b><span>${t('처음이라면 여기부터: 만드는 법, 실행하는 법, 멈췄을 때 할 일')}</span></div>
-        <span class="muted">›</span>
-      </button>
-      ${runs.length ? `<div class="section"><div class="section-h"><h2>${t('최근 실행')}</h2><span class="count">${runs.length}</span></div><div class="card list">${runs.slice(0, 8).map(runRow).join('')}</div></div>` : ''}
+      <div class="card rt-ai-hero">
+        <div class="rt-ai-hero-h">
+          <div>
+            <b>${glyph('spark', 'inl')}${t('말로 설명하면 루틴 흐름을 만들어 드려요')}</b>
+            <p class="small muted">${t('PR 교차 리뷰, 작업 문서화·업로드, Jira 이슈→MCP 분석 리포트 등 반복할 일을 자연어로 적어 주세요')}</p>
+          </div>
+          <a class="btn sm ghost" href="#/routines/new">${glyph('plus', 'inl')}${t('빈 흐름으로 직접 만들기')}</a>
+        </div>
+        <div class="rt-ai-input-row">
+          <textarea id="rt-ai-goal" rows="2" placeholder="${esc(t('예: Jira 이슈 확인해서 첨부파일 다운로드하고, 분석 MCP로 리포트 작성해서 확인 후 지정 경로에 업로드해줘'))}"></textarea>
+          <button type="button" class="btn primary rt-ai-go" id="rt-ai-go">${glyph('spark', 'inl')}${t('AI로 흐름 만들기')}</button>
+        </div>
+        <div class="rt-ai-examples">
+          <span class="small muted">${t('예시 눌러보기')}</span>
+          ${aiExamples.map((ex, i) => `<button type="button" class="rt-ex-chip" data-ex="${i}">${esc(ex.label)}</button>`).join('')}
+        </div>
+        <div class="small muted rt-ai-status" id="rt-ai-status" hidden>${t('AI가 단계와 입력값을 설계하는 중이에요… (10~30초 정도 걸릴 수 있어요)')}</div>
+      </div>
+
+      ${runs.length ? `<div class="section"><div class="section-h"><h2>${t('최근 실행')}</h2><span class="count">${runs.length}</span></div><div class="card list">${runs.slice(0, 6).map(runRow).join('')}</div></div>` : ''}
+
       <div class="section">
         <div class="section-h"><h2>${t('내 루틴')}</h2><span class="count">${routines.length}</span></div>
         ${routines.length
-          ? `<div class="rt-grid">${routines.map(routineCard).join('')}</div>`
-          : `<div class="card empty"><b>${t('직접 만든 루틴이 아직 없어요')}</b>${t('아래 기본 스타터를 바로 실행하거나 복제해서 원하는 CLI·모델로 바꿔보세요')}</div>`}
+          ? `<div class="rt-grid rt-grid-2">${routines.map(routineCard).join('')}</div>`
+          : `<div class="card empty"><b>${t('직접 만든 루틴이 아직 없어요')}</b>${t('위에서 말로 새 흐름을 만들거나, 아래 스타터를 바로 실행·복제해 보세요')}</div>`}
       </div>
+
       <div class="section">
-        <div class="section-h"><h2>${t('기본 스타터')}</h2><span class="count">${starters.length}</span></div>
-        <div class="rt-grid">${starters.map(routineCard).join('')}</div>
+        <div class="section-h"><h2>${t('바로 쓰는 스타터')}</h2><span class="count">${starters.length}</span></div>
+        <div class="rt-grid rt-grid-2">${starters.map(routineCard).join('')}</div>
       </div>`;
 
-    $('[data-rt-guide]', v).onclick = () => openRoutineGuide();
+    const goalEl = $('#rt-ai-goal', v);
+    const goAiBtn = $('#rt-ai-go', v);
+    const aiStatusEl = $('#rt-ai-status', v);
+    const exBtns = $$('[data-ex]', v);
+    exBtns.forEach((btn) => {
+      btn.onclick = () => {
+        const ex = aiExamples[Number(btn.dataset.ex)];
+        if (!ex) return;
+        goalEl.value = ex.prompt;
+        goalEl.focus();
+      };
+    });
+    const setDraftBusy = (on) => {
+      goAiBtn.disabled = on;
+      goalEl.disabled = on;
+      exBtns.forEach((b) => { b.disabled = on; });
+      if (aiStatusEl) aiStatusEl.hidden = !on;
+      goAiBtn.innerHTML = on
+        ? `${glyph('hourglass', 'inl')}${esc(t('흐름 만드는 중…'))}`
+        : `${glyph('spark', 'inl')}${esc(t('AI로 흐름 만들기'))}`;
+    };
+    const runAiDraft = async () => {
+      const description = goalEl.value.trim();
+      if (!description) {
+        toast(t('만들고 싶은 작업을 한 줄 이상 적어 주세요'), true);
+        goalEl.focus();
+        return;
+      }
+      setDraftBusy(true);
+      try {
+        const res = await api('/api/routines/draft', { body: { description } });
+        pendingDraft = res.draft;
+        toast(t('AI가 루틴 초안을 만들었어요. 흐름을 확인하고 저장해 주세요'));
+        location.hash = '#/routines/new';
+      } catch (e) {
+        setDraftBusy(false);
+        toast(e.message, true);
+      }
+    };
+    goAiBtn.onclick = runAiDraft;
+    goalEl.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); runAiDraft(); }
+    });
+
     const allById = new Map([...routines, ...starters].map((r) => [r.id, r]));
     $$('[data-run]', v).forEach((b) => (b.onclick = () => {
       const r = allById.get(b.dataset.run);
@@ -517,46 +659,70 @@ export function createRoutinesUI(ctx) {
     }));
   }
 
-  // ---------------- Routine Editor (#/routines/new, #/routines/edit/:id) ----------------
+  // ---------------- PC 2-Column Visual Flow Editor (#/routines/new, #/routines/edit/:id) ----------------
   async function viewRoutineEdit(editId = null) {
     const isEdit = Boolean(editId);
     const v = shell({
       title: isEdit ? t('루틴 편집') : t('새 루틴 만들기'),
       fab: false,
       refresh: false,
-      right: `<button type="button" class="icon-btn" data-rt-guide aria-label="${t('루틴 사용법')}" title="${t('루틴 사용법')}">${glyph('helpCircle')}</button><a class="icon-btn" href="#/routines" aria-label="${t('목록')}">${ICON.back}</a>`,
+      right: `<button type="button" class="icon-btn" data-rt-guide aria-label="${t('루틴 빠른 안내')}" title="${t('루틴 빠른 안내')}">${glyph('helpCircle')}</button><a class="icon-btn" href="#/routines" aria-label="${t('목록')}">${ICON.back}</a>`,
     });
+    v.classList.add('rt-wide', 'rt-editor-page');
     document.querySelector('[data-rt-guide]')?.addEventListener('click', () => openRoutineGuide());
 
-    const firstTool = INSTALLED()[0] || 'claude';
+    const installed = INSTALLED();
+    const firstTool = installed[0] || 'claude';
+    const secondTool = installed.find((id) => id !== firstTool) || firstTool;
+
     const stepSig = (s) => JSON.stringify([
-      s.tool, s.model || '', s.effort || '', s.perm, s.sessionMode || 'new', s.prompt || '', s.approval?.guardCommit !== false,
+      s.tool, s.model || '', s.effort || '', s.perm, s.sessionMode || 'new', s.prompt || '', s.approval?.guardCommit !== false, s.autoHandoff !== false,
     ]);
-    const makeStep = (n, tool) => ({
+    const makeStep = (n, tool, overrides = {}) => ({
       id: `step-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`,
       name: t('{n}단계', { n }),
       tool,
       model: '',
       effort: '',
       perm: defaultPermOf(tool),
-      sessionMode: 'new',
+      sessionMode: n === 1 ? 'new' : 'reuse',
       expectArtifact: '',
-      approval: { required: false, autoApprove: false, guardCommit: true, label: '' },
+      autoHandoff: true,
+      approval: { required: false, autoApprove: false, guardCommit: false, label: '' },
       prompt: '',
+      ...overrides,
     });
     const normStepForEdit = (s, i) => {
       const appr = s.approval?.required
         ? { required: true, autoApprove: Boolean(s.approval.autoApprove), guardCommit: s.approval.guardCommit !== false, label: s.approval.label || '' }
-        : { required: false, autoApprove: false, guardCommit: true, label: '' };
+        : { required: false, autoApprove: false, guardCommit: false, label: '' };
       return {
         ...s,
         id: s.id || `step-${i + 1}`,
         expectArtifact: s.expectArtifact || '',
+        autoHandoff: s.autoHandoff !== false,
         approval: appr,
         _origAutoApprove: Boolean(appr.required && appr.autoApprove),
         _origSig: stepSig(s),
         _autoApproveReset: false,
         _confirmedSig: null,
+      };
+    };
+
+    const loadIntoState = (r) => {
+      const loadedSteps = (r.steps || []).map(normStepForEdit);
+      const l = r.loop?.enabled ? r.loop : null;
+      return {
+        name: r.name || '',
+        description: r.description || '',
+        actionLabel: r.actionLabel || '',
+        scope: r.scope || 'global',
+        project: r.project || '',
+        inputs: (r.inputs || []).map((x) => ({ ...x, optionsText: (x.options || []).join(', ') })),
+        steps: loadedSteps.length ? loadedSteps : [makeStep(1, firstTool)],
+        loop: l
+          ? { enabled: true, fromStep: l.fromStep || 0, toStep: l.toStep ?? Math.max(0, loadedSteps.length - 1), checkStep: l.checkStep ?? (l.fromStep || 0), maxRounds: l.maxRounds || 3, useAiFallback: l.useAiFallback !== false }
+          : { enabled: false, fromStep: 0, toStep: Math.max(0, loadedSteps.length - 1), checkStep: 0, maxRounds: 3, useAiFallback: true },
       };
     };
 
@@ -567,53 +733,68 @@ export function createRoutinesUI(ctx) {
       scope: 'global',
       project: '',
       inputs: [],
-      steps: [makeStep(1, firstTool)],
+      steps: [makeStep(1, firstTool, { name: t('작업 실행') })],
       loop: { enabled: false, fromStep: 0, toStep: 0, checkStep: 0, maxRounds: 3, useAiFallback: true },
     };
 
     if (isEdit) {
       try {
         const d = await api(`/api/routines/${encodeURIComponent(editId)}`);
-        const r = d.routine;
-        const loadedSteps = (r.steps || []).map(normStepForEdit);
-        const l = r.loop?.enabled ? r.loop : null;
-        state = {
-          name: r.name || '',
-          description: r.description || '',
-          actionLabel: r.actionLabel || '',
-          scope: r.scope || 'global',
-          project: r.project || '',
-          inputs: (r.inputs || []).map((x) => ({ ...x, optionsText: (x.options || []).join(', ') })),
-          steps: loadedSteps.length ? loadedSteps : [makeStep(1, firstTool)],
-          loop: l
-            ? { enabled: true, fromStep: l.fromStep || 0, toStep: l.toStep ?? Math.max(0, loadedSteps.length - 1), checkStep: l.checkStep ?? (l.fromStep || 0), maxRounds: l.maxRounds || 3, useAiFallback: l.useAiFallback !== false }
-            : { enabled: false, fromStep: 0, toStep: Math.max(0, loadedSteps.length - 1), checkStep: 0, maxRounds: 3, useAiFallback: true },
-        };
+        state = loadIntoState(d.routine);
       } catch (e) {
         v.innerHTML = `<div class="empty"><b>${t('루틴을 불러오지 못했어요')}</b>${esc(e.message)}</div>`;
         return;
       }
+    } else if (pendingDraft) {
+      state = loadIntoState(pendingDraft);
+      pendingDraft = null;
     }
+
+    // Current inspector focus: { kind: 'step', index } | { kind: 'start' } | { kind: 'gate', index }
+    let sel = { kind: 'step', index: 0 };
+    let advOpen = false;
+    let inputAdvOpen = false;
+    let aiBusy = false;
 
     const clampLoop = () => {
       const maxIdx = Math.max(0, state.steps.length - 1);
       state.loop.fromStep = Math.max(0, Math.min(state.loop.fromStep, maxIdx));
       state.loop.toStep = Math.max(state.loop.fromStep, Math.min(state.loop.toStep, maxIdx));
-      if (state.loop.checkStep < state.loop.fromStep || state.loop.checkStep > state.loop.toStep) state.loop.checkStep = null;
+      if (state.loop.checkStep === null || state.loop.checkStep < state.loop.fromStep || state.loop.checkStep > state.loop.toStep) {
+        state.loop.checkStep = state.loop.fromStep;
+      }
+    };
+
+    const clampSel = () => {
+      if ((sel.kind === 'step' || sel.kind === 'gate') && (sel.index < 0 || sel.index >= state.steps.length)) {
+        sel = { kind: 'step', index: Math.max(0, state.steps.length - 1) };
+      }
+      if (sel.kind === 'gate' && !state.steps[sel.index]?.approval?.required) {
+        sel = { kind: 'step', index: sel.index };
+      }
     };
 
     const changeStepOrder = (change) => {
       const { enabled, fromStep, toStep, checkStep } = state.loop;
       const members = state.steps.slice(fromStep, toStep + 1);
       const check = state.steps[checkStep];
+      const activeStep = (sel.kind === 'step' || sel.kind === 'gate') ? state.steps[sel.index] : null;
       change();
       if (enabled) {
         const positions = members.map((step) => state.steps.indexOf(step)).filter((index) => index >= 0);
-        state.loop.fromStep = positions.length ? Math.min(...positions) : 0;
-        state.loop.toStep = positions.length ? Math.max(...positions) : 0;
-        const checkIndex = state.steps.indexOf(check);
-        const contiguous = positions.length === state.loop.toStep - state.loop.fromStep + 1;
-        state.loop.checkStep = contiguous && checkIndex >= 0 ? checkIndex : null;
+        if (!positions.length) {
+          state.loop.enabled = false;
+        } else {
+          state.loop.fromStep = Math.min(...positions);
+          state.loop.toStep = Math.max(...positions);
+          const checkIndex = state.steps.indexOf(check);
+          const contiguous = positions.length === state.loop.toStep - state.loop.fromStep + 1;
+          state.loop.checkStep = contiguous && checkIndex >= 0 ? checkIndex : state.loop.fromStep;
+        }
+      }
+      if (activeStep) {
+        const nextIdx = state.steps.indexOf(activeStep);
+        sel = nextIdx >= 0 ? { kind: sel.kind, index: nextIdx } : { kind: 'step', index: Math.max(0, Math.min(sel.index, state.steps.length - 1)) };
       }
       draw();
     };
@@ -630,247 +811,562 @@ export function createRoutinesUI(ctx) {
       return false;
     };
 
+    const buildPayload = () => ({
+      name: state.name,
+      description: state.description,
+      actionLabel: state.actionLabel,
+      scope: state.scope,
+      project: state.scope === 'project' ? state.project : null,
+      inputs: state.inputs.map((inp) => ({
+        key: inp.key,
+        label: inp.label || inp.key,
+        kind: inp.kind,
+        required: Boolean(inp.required),
+        defaultValue: inp.defaultValue || '',
+        placeholder: inp.placeholder || '',
+        ...(inp.kind === 'select' ? { options: String(inp.optionsText || '').split(',').map((s) => s.trim()).filter(Boolean) } : {}),
+      })),
+      steps: state.steps.map((st) => ({
+        id: st.id,
+        name: st.name,
+        tool: st.tool,
+        model: st.model,
+        effort: st.effort,
+        perm: st.perm,
+        sessionMode: st.sessionMode,
+        expectArtifact: st.expectArtifact || '',
+        autoHandoff: st.autoHandoff !== false,
+        approval: st.approval?.required
+          ? {
+              required: true,
+              autoApprove: Boolean(st.approval.autoApprove),
+              guardCommit: st.approval.guardCommit !== false,
+              label: st.approval.label || '',
+              ...(st._confirmedSig === stepSig(st) ? { reconfirmed: true } : {}),
+            }
+          : null,
+        prompt: st.prompt,
+      })),
+      loop: state.loop.enabled
+        ? {
+            enabled: true,
+            fromStep: state.loop.fromStep,
+            toStep: state.loop.toStep,
+            checkStep: state.loop.checkStep,
+            maxRounds: state.loop.maxRounds,
+            useAiFallback: Boolean(state.loop.useAiFallback),
+          }
+        : null,
+    });
+
+    const openAiReviseSheet = async () => {
+      if (aiBusy) return;
+      const instruction = await promptSheet(
+        t('AI에게 흐름 생성·수정 요청'),
+        '',
+        {
+          placeholder: t('예: 업로드 전에 사람 확인 추가하고, 첫 단계는 Codex로 바꿔줘'),
+          multiline: true,
+          okLabel: t('흐름 반영'),
+        },
+      );
+      if (!instruction || !instruction.trim()) return;
+      aiBusy = true;
+      draw();
+      try {
+        const hasContent = state.steps.some((s) => s.prompt.trim());
+        const res = await api('/api/routines/draft', {
+          body: {
+            description: instruction.trim(),
+            current: hasContent ? buildPayload() : null,
+          },
+        });
+        state = loadIntoState(res.draft);
+        sel = { kind: 'step', index: 0 };
+        toast(t('AI가 흐름을 업데이트했어요'));
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        aiBusy = false;
+        draw();
+      }
+    };
+
     const draw = () => {
       clampLoop();
-      const chipsFor = (idx) => {
-        const st = state.steps[idx];
-        return [
-          ...state.inputs.filter((x) => x.key?.trim()).map((x) => ({ token: `{{${x.key.trim()}}}`, label: x.label || x.key })),
-          ...(idx > 0 || state.loop.enabled ? [{ token: '{{prev.output}}', label: t('이전 단계 결과') }] : []),
-          ...Array.from({ length: Math.max(0, idx - 1) }, (_, j) => ({ token: `{{steps.${j + 1}.output}}`, label: t('{n}단계 결과', { n: j + 1 }) })),
-          ...(state.loop.enabled ? [{ token: '{{round}}', label: t('현재 라운드') }, { token: '{{maxRounds}}', label: t('최대 라운드') }] : []),
-          ...(st?.approval?.required ? [{ token: '{{approved.sha}}', label: t('승인한 커밋 SHA') }] : []),
-          { token: '{{cwd}}', label: t('작업 폴더') },
-          { token: '{{project}}', label: t('프로젝트 이름') },
-          { token: '{{branch}}', label: t('현재 브랜치') },
-        ];
+      clampSel();
+
+      const connector = '<div class="rt-conn" aria-hidden="true"><span></span></div>';
+
+      const renderGateNode = (st, idx) => {
+        if (!st.approval?.required) return '';
+        const isSel = sel.kind === 'gate' && sel.index === idx;
+        return `<div class="rt-gate-node${isSel ? ' is-sel' : ''}${st.approval.autoApprove ? ' is-auto' : ''}" data-sel-gate="${idx}" role="button" tabindex="0">
+          <div class="rt-gate-ico">${glyph('lock', 'inl')}</div>
+          <div class="rt-gate-body">
+            <b>${esc(st.approval.autoApprove ? t('자동 승인 지점') : t('사람 확인 후 진행'))}</b>
+            <span class="small muted">${esc(st.approval.label || t('「{step}」 실행 전 승인 대기', { step: st.name || t('{n}단계', { n: idx + 1 }) }))}${st.approval.guardCommit !== false ? ` · ${t('커밋 변경 차단')}` : ''}</span>
+          </div>
+          <span class="rt-node-edit-hint">${t('설정')}</span>
+        </div>${connector}`;
       };
-      const stepOptionLabel = (s, i) => `${t('{n}단계', { n: i + 1 })}${s.name ? ` · ${s.name}` : ''}`;
 
-      v.innerHTML = `
-        <div class="card rt-ed-sec">
-          <h3>${t('기본 정보')}</h3>
-          <label class="rt-field"><span>${t('루틴 이름')} <span class="rt-req">*</span></span>
-            <input type="text" id="rt-name" value="${esc(state.name)}" placeholder="${t('예: PR 꼼꼼 리뷰 · 서버 에러 로그 분석')}">
-          </label>
-          <label class="rt-field"><span>${t('설명 (선택)')}</span>
-            <input type="text" id="rt-desc" value="${esc(state.description)}" placeholder="${t('이 루틴이 어떤 작업을 자동화하는지 간단히 적어주세요')}">
-          </label>
-          <label class="rt-field"><span>${t('실행 버튼 문구 (선택)')}</span>
-            <input type="text" id="rt-act" value="${esc(state.actionLabel)}" placeholder="${t('예: 리뷰하고 PR에 댓글 남기기 · 로그 분석 시작')}">
-          </label>
-          <div class="rt-row-inline">
-            <label class="rt-field" style="flex:1"><span>${t('적용 범위')}</span>
-              <select id="rt-scope">
-                <option value="global"${state.scope === 'global' ? ' selected' : ''}>${t('모든 프로젝트 (전역)')}</option>
-                <option value="project"${state.scope === 'project' ? ' selected' : ''}>${t('특정 프로젝트 전용')}</option>
-              </select>
-            </label>
-            ${state.scope === 'project' ? `<div class="rt-field" style="flex:1"><span>${t('프로젝트 폴더')}</span>
-              <div class="rt-proj-pick"><code>${esc(shortPath(state.project) || t('선택 안 됨'))}</code><button type="button" class="btn sm ghost" id="rt-proj-btn">${t('선택')}</button></div>
+      const renderStepNode = (st, idx, { inLoop = false } = {}) => {
+        const isSel = sel.kind === 'step' && sel.index === idx;
+        const isCheck = state.loop.enabled && idx === state.loop.checkStep;
+        const { model } = effectiveOpts(st.tool, { model: st.model, effort: st.effort });
+        const promptPreview = (st.prompt || '').trim().replace(/\s+/g, ' ');
+        return `
+          ${renderGateNode(st, idx)}
+          <div class="rt-node rt-node-step${isSel ? ' is-sel' : ''}${isCheck ? ' is-check' : ''}" data-sel-step="${idx}" role="button" tabindex="0">
+            <div class="rt-node-head">
+              <span class="rt-node-num">${idx + 1}</span>
+              <div class="rt-node-title">
+                <b>${esc(st.name || t('{n}단계', { n: idx + 1 }))}</b>
+                ${isCheck ? `<span class="rt-pill run">${t('검사 · 판정')}</span>` : ''}
+              </div>
+              <div class="rt-node-acts">
+                ${idx > 0 ? `<button type="button" class="rt-mini-btn" data-mv-step="${idx}:-1" title="${t('위로')}">↑</button>` : ''}
+                ${idx < state.steps.length - 1 ? `<button type="button" class="rt-mini-btn" data-mv-step="${idx}:1" title="${t('아래로')}">↓</button>` : ''}
+                ${state.steps.length > 1 ? `<button type="button" class="rt-mini-btn danger" data-del-step="${idx}" title="${t('삭제')}">×</button>` : ''}
+              </div>
+            </div>
+            <div class="rt-node-meta">
+              <span class="tool-badge ${esc(st.tool)}">${esc(toolOf(st.tool).name)}</span>
+              ${st.model ? `<span class="rt-meta-chip">${esc(model?.short || st.model)}</span>` : ''}
+              <span class="rt-perm-tag ${permTierClass(st.tool, st.perm)}">${esc(permSimpleLabel(st.tool, st.perm))}</span>
+              ${st.sessionMode === 'current' ? `<span class="rt-meta-chip accent">${t('현재 채팅')}</span>` : ''}
+              ${st.expectArtifact === 'pr_comment' ? `<span class="rt-meta-chip">${t('PR 댓글 확인')}</span>` : ''}
+            </div>
+            <div class="rt-node-preview${promptPreview ? '' : ' empty'}">${esc(promptPreview || t('클릭해서 이 단계에서 AI에게 시킬 일을 적어 주세요'))}</div>
+            ${inLoop && isCheck ? `<div class="rt-branch-bar">
+              <span class="rt-br-ok">${t('통과 시 → 반복 종료')}</span>
+              <span class="rt-br-retry">${idx < state.loop.toStep ? t('수정 필요 시 → 다음 단계') : t('수정 필요 시 → 다시 실행')}</span>
             </div>` : ''}
-          </div>
-        </div>
+          </div>`;
+      };
 
-        <div class="card rt-ed-sec">
-          <div class="rt-sec-h">
-            <div><h3>${t('입력 변수')}</h3><p class="small muted">${t('실행할 때 매번 달라지는 값(예: PR 번호, 에러 로그)을 받아 프롬프트에 넣어요')}</p></div>
-            <button type="button" class="btn sm ghost" id="rt-add-inp">${glyph('plus', 'inl')}${t('변수 추가')}</button>
+      // Build canvas flow nodes (Start -> Pre-loop -> Loop Box -> Post-loop)
+      const flowParts = [];
+      const startSel = sel.kind === 'start';
+      flowParts.push(`
+        <div class="rt-node rt-node-start${startSel ? ' is-sel' : ''}" data-sel-start role="button" tabindex="0">
+          <div class="rt-node-head">
+            <span class="rt-node-num start">${glyph('play', 'inl')}</span>
+            <div class="rt-node-title">
+              <b>${t('시작 · 실행할 때 받을 정보')}</b>
+              ${state.scope === 'project' ? `<span class="flag">${esc(shortPath(state.project) || t('프로젝트 전용'))}</span>` : ''}
+            </div>
+            <span class="rt-node-edit-hint">${t('편집')}</span>
           </div>
-          <div class="rt-inp-list">
-            ${state.inputs.length ? state.inputs.map((inp, idx) => `
-              <div class="rt-subcard" data-inp-idx="${idx}">
-                <div class="rt-subcard-top">
-                  <b>${t('변수')} #${idx + 1}</b>
-                  <button type="button" class="btn sm ghost danger" data-del-inp="${idx}">${t('삭제')}</button>
+          <div class="rt-start-chips">
+            ${state.inputs.length
+              ? state.inputs.map((inp) => `<span class="rt-in-chip">${esc(inp.label || inp.key)}${inp.required ? '<span class="rt-req">*</span>' : ''}</span>`).join('')
+              : `<span class="small muted">${t('입력값 없음 · 버튼 하나로 바로 실행 (클릭해서 PR 번호·이슈·경로 등 추가)')}</span>`}
+          </div>
+        </div>`);
+
+      if (state.loop.enabled) {
+        for (let i = 0; i < state.loop.fromStep; i++) {
+          flowParts.push(connector, renderStepNode(state.steps[i], i));
+        }
+        const innerSteps = [];
+        for (let i = state.loop.fromStep; i <= state.loop.toStep; i++) {
+          if (i > state.loop.fromStep) innerSteps.push(connector);
+          innerSteps.push(renderStepNode(state.steps[i], i, { inLoop: true }));
+        }
+        flowParts.push(connector, `
+          <div class="rt-loop-box">
+            <div class="rt-loop-box-h">
+              <span class="rt-loop-badge">${glyph('refresh', 'inl')}${t('통과할 때까지 반복')}</span>
+              <div class="rt-loop-ctrl">
+                <span class="small muted">${t('최대')}</span>
+                ${[...new Set([2, 3, 5, state.loop.maxRounds || 3])].sort((a, b) => a - b).map((n) => `<button type="button" class="rt-round-btn${state.loop.maxRounds === n ? ' on' : ''}" data-loop-max="${n}">${t('{n}회', { n })}</button>`).join('')}
+                <button type="button" class="rt-mini-btn danger" id="rt-loop-off" title="${t('반복 해제')}">${t('해제')}</button>
+              </div>
+            </div>
+            <div class="rt-loop-box-body">${innerSteps.join('')}</div>
+            <div class="rt-loop-box-foot">↺ ${t('수정 후 {step} 단계로 돌아가 다시 확인해요', { step: state.steps[state.loop.fromStep]?.name || t('{n}단계', { n: state.loop.fromStep + 1 }) })}</div>
+          </div>`);
+        for (let i = state.loop.toStep + 1; i < state.steps.length; i++) {
+          flowParts.push(connector, renderStepNode(state.steps[i], i));
+        }
+      } else {
+        state.steps.forEach((st, i) => {
+          flowParts.push(connector, renderStepNode(st, i));
+        });
+      }
+
+      // Build Right Inspector Panel based on current selection
+      let inspectorHtml = '';
+      if (sel.kind === 'start') {
+        inspectorHtml = `
+          <div class="rt-insp-h">
+            <b>${t('시작 · 입력값 & 기본 설정')}</b>
+            <p class="small muted">${t('실행 버튼을 누를 때 사용자에게 받을 정보(PR 번호, 이슈 키, 업로드 경로 등)를 정해요')}</p>
+          </div>
+          <div class="rt-insp-sec">
+            <div class="rt-insp-lbl">${t('자주 쓰는 입력 빠르게 추가')}</div>
+            <div class="rt-preset-chips">
+              ${INPUT_PRESETS().map((p, i) => `<button type="button" class="rt-preset-chip" data-add-preset="${i}">+ ${esc(p.chip)}</button>`).join('')}
+            </div>
+          </div>
+          <div class="rt-insp-sec">
+            <div class="rt-insp-lbl">${t('받을 정보 목록')} (${state.inputs.length})</div>
+            ${state.inputs.length ? `<div class="rt-inp-simple-list">
+              ${state.inputs.map((inp, idx) => `<div class="rt-inp-item" data-inp-idx="${idx}">
+                <div class="rt-inp-item-top">
+                  <input type="text" data-ik="label" value="${esc(inp.label)}" placeholder="${esc(t('예: Jira 이슈 번호, 업로드 경로'))}">
+                  <label class="small rt-check"><input type="checkbox" data-ik="required"${inp.required ? ' checked' : ''}> ${t('필수')}</label>
+                  <button type="button" class="rt-mini-btn danger" data-del-inp="${idx}" title="${t('삭제')}">×</button>
                 </div>
-                <div class="rt-row-inline">
-                  <label class="rt-field" style="flex:1"><span>${t('변수 키 (영문)')}</span><input type="text" data-ik="key" value="${esc(inp.key)}" placeholder="pr / log / target"></label>
-                  <label class="rt-field" style="flex:1.4"><span>${t('화면에 보일 이름')}</span><input type="text" data-ik="label" value="${esc(inp.label)}" placeholder="${t('예: PR 번호')}"></label>
-                </div>
-                <div class="rt-row-inline">
-                  <label class="rt-field" style="flex:1"><span>${t('입력 형식')}</span>
+                <input type="text" class="rt-inp-ph" data-ik="placeholder" value="${esc(inp.placeholder || '')}" placeholder="${esc(t('입력 예시 안내 (선택)'))}">
+                ${inp.kind === 'select' ? `<input type="text" class="rt-inp-ph" data-ik="optionsText" value="${esc(inp.optionsText || (inp.options || []).join(', '))}" placeholder="${esc(t('선택지 (쉼표로 구분)'))}">` : ''}
+                ${inputAdvOpen ? `<div class="rt-row-inline rt-inp-adv">
+                  <label class="rt-field" style="flex:1"><span>${t('변수 키')}</span><input type="text" data-ik="key" value="${esc(inp.key)}"></label>
+                  <label class="rt-field" style="flex:1.2"><span>${t('입력 형식')}</span>
                     <select data-ik="kind">${INPUT_KIND_OPTS().map((o) => `<option value="${o.value}"${inp.kind === o.value ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
                   </label>
-                  <label class="rt-field" style="flex:1"><span>${t('안내 문구 (선택)')}</span><input type="text" data-ik="placeholder" value="${esc(inp.placeholder || '')}" placeholder="${t('입력 예시')}"></label>
-                </div>
-                ${inp.kind === 'select' ? `<label class="rt-field"><span>${t('선택지 (쉼표로 구분)')}</span><input type="text" data-ik="optionsText" value="${esc(inp.optionsText || (inp.options || []).join(', '))}" placeholder="옵션1, 옵션2, 옵션3"></label>` : ''}
-                <label class="small rt-check"><input type="checkbox" data-ik="required"${inp.required ? ' checked' : ''}> ${t('필수 입력')}</label>
-              </div>`).join('') : `<p class="small muted" style="margin:6px 0 0">${t('입력 변수가 없으면 실행 버튼만 눌러 바로 시작해요')}</p>`}
+                </div>` : ''}
+              </div>`).join('')}
+            </div>` : `<p class="small muted" style="margin:0">${t('입력값이 없으면 버튼 한 번으로 바로 실행돼요')}</p>`}
+            ${state.inputs.length ? `<button type="button" class="btn sm ghost" id="rt-inp-adv-toggle" style="align-self:flex-start;margin-top:4px">${inputAdvOpen ? t('변수 키 · 형식 숨기기') : t('변수 키 · 형식 직접 수정')}</button>` : ''}
           </div>
-        </div>
+          <div class="rt-insp-sec rt-insp-divider">
+            <div class="rt-insp-lbl">${t('루틴 기본 정보')}</div>
+            <label class="rt-field"><span>${t('한 줄 설명 (선택)')}</span>
+              <input type="text" id="rt-desc" value="${esc(state.description)}" placeholder="${esc(t('이 루틴이 무엇을 자동화하는지 간단히 적어주세요'))}">
+            </label>
+            <label class="rt-field"><span>${t('실행 버튼 문구 (선택)')}</span>
+              <input type="text" id="rt-act" value="${esc(state.actionLabel)}" placeholder="${esc(t('예: 리뷰 시작 · 리포트 분석 시작'))}">
+            </label>
+            <div class="rt-row-inline">
+              <label class="rt-field" style="flex:1"><span>${t('적용 범위')}</span>
+                <select id="rt-scope">
+                  <option value="global"${state.scope === 'global' ? ' selected' : ''}>${t('모든 프로젝트 (전역)')}</option>
+                  <option value="project"${state.scope === 'project' ? ' selected' : ''}>${t('특정 프로젝트 전용')}</option>
+                </select>
+              </label>
+              ${state.scope === 'project' ? `<div class="rt-field" style="flex:1"><span>${t('프로젝트 폴더')}</span>
+                <div class="rt-proj-pick"><code>${esc(shortPath(state.project) || t('선택 안 됨'))}</code><button type="button" class="btn sm ghost" id="rt-proj-btn">${t('선택')}</button></div>
+              </div>` : ''}
+            </div>
+          </div>`;
+      } else if (sel.kind === 'gate') {
+        const idx = sel.index;
+        const st = state.steps[idx];
+        const appr = st.approval || { required: true, autoApprove: false, guardCommit: false, label: '' };
+        inspectorHtml = `
+          <div class="rt-insp-h">
+            <b>${glyph('lock', 'inl')}${t('사람 확인 (승인 지점)')}</b>
+            <p class="small muted">${t('「{step}」 단계를 실행하기 전에 잠시 멈춰서 결과를 확인하고 승인할 수 있어요', { step: st.name || t('{n}단계', { n: idx + 1 }) })}</p>
+          </div>
+          <div class="rt-insp-sec">
+            <label class="rt-field"><span>${t('승인 버튼 문구 (선택)')}</span>
+              <input type="text" data-sg="label" value="${esc(appr.label || '')}" placeholder="${esc(t('예: 확인 완료 · 업로드 실행 / 머지 승인'))}">
+            </label>
+            <label class="small rt-check"><input type="checkbox" data-sg="guardCommit"${appr.guardCommit !== false ? ' checked' : ''}> ${t('Git/PR 커밋이 바뀌면 승인 차단 (코드 머지용)')}</label>
+            <label class="small rt-check"><input type="checkbox" data-sg="autoApprove"${appr.autoApprove ? ' checked' : ''}> ${t('자동 승인 (사람 확인 없이 바로 실행)')}</label>
+            <p class="small muted" style="margin:0">${t('기본은 사람 확인 후 실행해요. 여러 번 써 보고 신뢰가 쌓였을 때만 자동 승인을 켜 주세요.')}</p>
+            <p class="small rt-warn-text" data-auto-reset-msg style="margin:0;${st._autoApproveReset ? '' : 'display:none'}">${glyph('alert', 'inl')}${t('동작이나 권한이 바뀌어 안전을 위해 자동 승인을 해제했어요.')}</p>
+          </div>
+          <div class="rt-insp-sec rt-insp-divider">
+            <div class="rt-row-inline">
+              <button type="button" class="btn sm ghost" data-go-step="${idx}">${t('이 단계 편집으로 이동')}</button>
+              <button type="button" class="btn sm ghost danger" id="rt-remove-gate">${t('승인 지점 제거')}</button>
+            </div>
+          </div>`;
+      } else {
+        const idx = sel.index;
+        const st = state.steps[idx];
+        const { model, effort } = effectiveOpts(st.tool, { model: st.model, effort: st.effort });
+        const tier = permTierClass(st.tool, st.perm);
+        const isPlan = tier === 'perm-plan';
+        const isInLoop = state.loop.enabled && idx >= state.loop.fromStep && idx <= state.loop.toStep;
+        const isCheck = state.loop.enabled && idx === state.loop.checkStep;
+        const tokenChips = [
+          ...state.inputs.filter((x) => x.key?.trim()).map((x) => ({ token: `{{${x.key.trim()}}}`, label: x.label || x.key })),
+          { token: '{{cwd}}', label: t('작업 폴더') },
+          { token: '{{branch}}', label: t('브랜치') },
+        ];
+        inspectorHtml = `
+          <div class="rt-insp-h">
+            <div class="rt-insp-h-top">
+              <b>${t('{n}단계 설정', { n: idx + 1 })}</b>
+              ${isCheck ? `<span class="rt-pill run">${t('검사 · 판정 단계')}</span>` : ''}
+            </div>
+            <p class="small muted">${t('누가, 어떤 권한으로, 무엇을 할지만 적으면 돼요')}</p>
+          </div>
 
-        <div class="card rt-ed-sec">
-          <div class="rt-sec-h">
-            <div><h3>${t('실행 단계')} (${state.steps.length})</h3><p class="small muted">${t('1개면 단발 실행, 2개 이상이면 이전 단계 결과를 다음 단계로 넘기며 순서대로 실행해요')}</p></div>
-            <button type="button" class="btn sm ghost" id="rt-add-step">${glyph('plus', 'inl')}${t('단계 추가')}</button>
+          <div class="rt-insp-sec">
+            <label class="rt-field"><span>${t('단계 이름')}</span>
+              <input type="text" data-sk="name" value="${esc(st.name)}" placeholder="${esc(t('예: 이슈 조회 · MCP 분석 리포트 · PR 리뷰'))}">
+            </label>
+
+            <div class="rt-field">
+              <span>${t('담당 AI')}</span>
+              <div class="rt-cli-pills">
+                ${TOOL_IDS().map((id) => `<button type="button" class="rt-cli-pill${st.tool === id ? ' on' : ''}" data-pick-tool="${esc(id)}">${esc(toolOf(id).name)}</button>`).join('')}
+              </div>
+              <div class="rt-opt-bar" style="margin-top:4px">
+                <button type="button" class="opt" data-spick="model">${t('모델')}: ${esc(model?.short || st.model || t('기본'))}</button>
+              </div>
+            </div>
+
+            <label class="rt-field"><span>${t('할 일 (지시사항)')} <span class="rt-req">*</span></span>
+              <textarea rows="7" data-sk="prompt" placeholder="${esc(t('이 단계에서 AI에게 시킬 일을 자연어로 적어 주세요.'))}">${esc(st.prompt)}</textarea>
+            </label>
+            <div class="rt-token-chips">
+              ${tokenChips.map((c) => `<button type="button" class="rt-tok" data-ins="${esc(c.token)}">${esc(c.label)} <span class="muted">${esc(c.token)}</span></button>`).join('')}
+            </div>
+            ${(() => {
+              const hints = [];
+              if ((idx > 0 || state.loop.enabled) && st.autoHandoff !== false) hints.push(`<span>✓ ${t('앞 단계 결과는 자동으로 전달돼요')}</span>`);
+              if (isCheck) hints.push(`<span>✓ ${t('통과·재시도 판정 형식은 실행 시 자동으로 붙어요')}</span>`);
+              return hints.length ? `<div class="rt-auto-hints">${hints.join('')}</div>` : '';
+            })()}
+
+            <div class="rt-field">
+              <span>${t('파일 수정 · 명령 실행 권한')}</span>
+              <div class="rt-seg">
+                <button type="button" class="rt-seg-btn${isPlan ? ' on' : ''}" data-perm-mode="plan">${t('읽기 · 분석만')}</button>
+                <button type="button" class="rt-seg-btn${!isPlan ? ' on' : ''}" data-perm-mode="auto">${tier === 'perm-full' ? t('전체 허용') : t('수정 · 명령 실행')}</button>
+              </div>
+            </div>
+
+            <div class="rt-simple-checks">
+              <label class="small rt-check"><input type="checkbox" id="rt-chk-cur"${st.sessionMode === 'current' ? ' checked' : ''}> ${t('실행한 채팅 세션 이어서 작업')}</label>
+              <label class="small rt-check"><input type="checkbox" id="rt-chk-gate"${st.approval?.required ? ' checked' : ''}> ${t('이 단계 실행 전 사람 확인 받기')}</label>
+            </div>
           </div>
-          <div class="rt-step-list">
-            ${state.steps.map((st, idx) => {
-              const { model, effort } = effectiveOpts(st.tool, { model: st.model, effort: st.effort });
-              const appr = st.approval || { required: false, autoApprove: false, guardCommit: true, label: '' };
-              return `<div class="rt-subcard rt-step-ed" data-st-idx="${idx}">
-                <div class="rt-subcard-top">
-                  <b>${t('{n}단계', { n: idx + 1 })}${state.loop.enabled && idx === state.loop.checkStep ? ` <span class="flag">${t('판정 단계')}</span>` : ''}${appr.required ? ` <span class="rt-gate-tag${appr.autoApprove ? ' auto' : ''}">${glyph('lock', 'inl')}${esc(appr.autoApprove ? t('자동 승인') : t('승인 게이트'))}</span>` : ''}</b>
-                  <div class="rt-subcard-btns">
-                    ${idx > 0 ? `<button type="button" class="btn sm ghost" data-mv-step="${idx}:-1" aria-label="${t('위로')}">↑</button>` : ''}
-                    ${idx < state.steps.length - 1 ? `<button type="button" class="btn sm ghost" data-mv-step="${idx}:1" aria-label="${t('아래로')}">↓</button>` : ''}
-                    ${state.steps.length > 1 ? `<button type="button" class="btn sm ghost danger" data-del-step="${idx}">${t('삭제')}</button>` : ''}
-                  </div>
-                </div>
-                <label class="rt-field"><span>${t('단계 이름')}</span><input type="text" data-sk="name" value="${esc(st.name)}" placeholder="${t('예: 로그 패턴 분석 · PR 리뷰 코멘트')}"></label>
-                <div class="rt-opt-bar">
-                  <button type="button" class="opt" data-spick="tool">${esc(toolOf(st.tool).name)}</button>
-                  <button type="button" class="opt" data-spick="model">${esc(model?.short || st.model || t('기본 모델'))}</button>
-                  <button type="button" class="opt" data-spick="effort">${t('노력')} ${esc(st.effort || effort || t('기본'))}</button>
-                  <button type="button" class="opt ${permTierClass(st.tool, st.perm)}" data-spick="perm">${esc(permChipLabel(st.tool, st.perm))}</button>
-                  <button type="button" class="opt" data-spick="sessionMode">${esc(sessionModeLabel(st.sessionMode))}</button>
-                </div>
-                <label class="rt-field"><span>${t('프롬프트')} <span class="rt-req">*</span></span>
-                  <textarea rows="5" data-sk="prompt" placeholder="${t('이 단계에서 CLI에게 시킬 일을 적어주세요. 아래 변수 칩을 누르면 커서 위치에 들어가요.')}">${esc(st.prompt)}</textarea>
+
+          <details class="rt-adv"${advOpen ? ' open' : ''}>
+            <summary>${t('고급 설정')}</summary>
+            <div class="rt-adv-body">
+              <div class="rt-opt-bar">
+                <button type="button" class="opt" data-spick="effort">${t('추론 강도')}: ${esc(st.effort || effort || t('기본'))}</button>
+                <button type="button" class="opt ${permTierClass(st.tool, st.perm)}" data-spick="perm">${t('세부 권한')}: ${esc(permChipLabel(st.tool, st.perm))}</button>
+                <button type="button" class="opt" data-spick="sessionMode">${t('세션')}: ${esc(sessionModeLabel(st.sessionMode))}</button>
+              </div>
+              <label class="small rt-check"><input type="checkbox" id="rt-chk-handoff"${st.autoHandoff !== false ? ' checked' : ''}> ${t('앞 단계 결과 자동 전달 (프롬프트에 직접 안 써도 넘김)')}</label>
+              <label class="rt-field"><span>${t('결과 링크 자동 확인')}</span>
+                <select data-sk-sel="expectArtifact">
+                  <option value=""${!st.expectArtifact ? ' selected' : ''}>${t('사용 안 함')}</option>
+                  <option value="pr_comment"${st.expectArtifact === 'pr_comment' ? ' selected' : ''}>${t('PR 댓글 링크 확인')}</option>
+                  <option value="url"${st.expectArtifact === 'url' ? ' selected' : ''}>${t('URL 포함 확인')}</option>
+                </select>
+              </label>
+              ${isInLoop ? `<div class="rt-row-inline">
+                <button type="button" class="btn sm ${isCheck ? 'primary' : 'ghost'}" id="rt-make-check" ${isCheck ? 'disabled' : ''}>${isCheck ? t('현재 통과 판정 단계') : t('이 단계를 통과 판정 단계로 지정')}</button>
+              </div>` : ''}
+              ${state.loop.enabled ? `<div class="rt-row-inline">
+                <label class="rt-field" style="flex:1"><span>${t('반복 시작')}</span>
+                  <select id="rt-loop-from">${state.steps.map((s, i) => `<option value="${i}"${i === state.loop.fromStep ? ' selected' : ''}>${i + 1}. ${esc(s.name || t('{n}단계', { n: i + 1 }))}</option>`).join('')}</select>
                 </label>
-                <div class="rt-token-chips">
-                  ${chipsFor(idx).map((c) => `<button type="button" class="rt-tok" data-ins="${esc(c.token)}">${esc(c.token)} <span class="muted">${esc(c.label)}</span></button>`).join('')}
-                </div>
-                <div class="rt-step-gate">
-                  <div class="rt-gate-row">
-                    <label class="small rt-check"><input type="checkbox" data-sg="required"${appr.required ? ' checked' : ''}> ${t('실행 전 승인 게이트 사용 (머지·배포 등)')}</label>
-                    <label class="small rt-art-sel">
-                      <span class="muted">${t('결과 링크 확인')}</span>
-                      <select data-sk-sel="expectArtifact">
-                        <option value=""${!st.expectArtifact ? ' selected' : ''}>${t('사용 안 함')}</option>
-                        <option value="pr_comment"${st.expectArtifact === 'pr_comment' ? ' selected' : ''}>${t('PR 댓글 링크')}</option>
-                        <option value="url"${st.expectArtifact === 'url' ? ' selected' : ''}>${t('URL 포함 확인')}</option>
-                      </select>
-                    </label>
-                  </div>
-                  ${appr.required ? `<div class="rt-gate-opts">
-                    <label class="rt-field"><span>${t('승인 버튼 문구 (선택)')}</span>
-                      <input type="text" data-sg="label" value="${esc(appr.label || '')}" placeholder="${t('예: 머지 승인하고 실행')}">
-                    </label>
-                    <label class="small rt-check"><input type="checkbox" data-sg="guardCommit"${appr.guardCommit !== false ? ' checked' : ''}> ${t('검토한 커밋과 최신 커밋이 다르면 승인 차단')}</label>
-                    <label class="small rt-check"><input type="checkbox" data-sg="autoApprove"${appr.autoApprove ? ' checked' : ''}> ${t('자동 승인 (사람 확인 없이 바로 실행)')}</label>
-                    <p class="small muted" style="margin:0">${t('기본은 사람 확인 후 실행해요. 이 루틴을 여러 번 써보고 신뢰가 쌓였을 때만 자동 승인을 켜 주세요.')}</p>
-                    <p class="small rt-warn-text" data-auto-reset-msg style="margin:0;${st._autoApproveReset ? '' : 'display:none'}">${glyph('alert', 'inl')}${t('동작이나 권한이 바뀌어 안전을 위해 자동 승인을 해제했어요. 바뀐 내용을 확인한 뒤 필요하면 다시 켜 주세요.')}</p>
-                  </div>` : ''}
-                </div>
-              </div>`;
-            }).join('')}
+                <label class="rt-field" style="flex:1"><span>${t('반복 끝')}</span>
+                  <select id="rt-loop-to">${state.steps.map((s, i) => i >= state.loop.fromStep ? `<option value="${i}"${i === state.loop.toStep ? ' selected' : ''}>${i + 1}. ${esc(s.name || t('{n}단계', { n: i + 1 }))}</option>` : '').join('')}</select>
+                </label>
+              </div>` : ''}
+              ${st.approval?.required ? `<button type="button" class="btn sm ghost" data-sel-gate="${idx}">${glyph('lock', 'inl')}${t('승인 지점 세부 설정 열기')}</button>` : ''}
+            </div>
+          </details>`;
+      }
+
+      v.innerHTML = `
+        <div class="rt-ed-bar card">
+          <input type="text" id="rt-name" class="rt-ed-name" value="${esc(state.name)}" placeholder="${esc(t('루틴 이름을 입력하세요 (예: Jira 이슈 분석 → 리포트 업로드)'))}">
+          <div class="rt-ed-bar-acts">
+            <button type="button" class="btn sm ghost" id="rt-ai-revise" ${aiBusy ? 'disabled' : ''}>${glyph(aiBusy ? 'hourglass' : 'spark', 'inl')}${esc(aiBusy ? t('AI가 정리 중…') : t('AI로 초안·수정'))}</button>
+            <a class="btn sm ghost" href="#/routines">${t('취소')}</a>
+            <button type="button" class="btn sm primary" id="rt-save">${isEdit ? t('변경 저장') : t('루틴 저장')}</button>
           </div>
         </div>
 
-        <div class="card rt-ed-sec">
-          <div class="rt-sec-h">
-            <div><h3>${t('조건부 반복 루프')}</h3><p class="small muted">${t('리뷰 ⇄ 수정, 테스트 ⇄ 수정처럼 통과 판정이 나올 때까지 지정한 단계 구간을 최대 N회 반복해요')}</p></div>
-          </div>
-          <label class="small rt-check"><input type="checkbox" id="rt-loop-en"${state.loop.enabled ? ' checked' : ''}> ${t('조건부 반복 루프 사용')}</label>
-          ${state.loop.enabled ? `<div class="rt-loop-opts">
-            <div class="rt-row-inline">
-              <label class="rt-field" style="flex:1"><span>${t('반복 시작 단계')}</span>
-                <select id="rt-loop-from">${state.steps.map((s, i) => `<option value="${i}"${i === state.loop.fromStep ? ' selected' : ''}>${esc(stepOptionLabel(s, i))}</option>`).join('')}</select>
-              </label>
-              <label class="rt-field" style="flex:1"><span>${t('반복 끝 단계')}</span>
-                <select id="rt-loop-to">${state.steps.map((s, i) => i >= state.loop.fromStep ? `<option value="${i}"${i === state.loop.toStep ? ' selected' : ''}>${esc(stepOptionLabel(s, i))}</option>` : '').join('')}</select>
-              </label>
-            </div>
-            <div class="rt-row-inline">
-              <label class="rt-field" style="flex:1.3"><span>${t('통과 판정 단계')}</span>
-                <select id="rt-loop-check"><option value="" disabled${state.loop.checkStep === null ? ' selected' : ''}>${t('판정 단계를 선택해 주세요')}</option>${state.steps.map((s, i) => (i >= state.loop.fromStep && i <= state.loop.toStep) ? `<option value="${i}"${i === state.loop.checkStep ? ' selected' : ''}>${esc(stepOptionLabel(s, i))}</option>` : '').join('')}</select>
-              </label>
-              <label class="rt-field" style="flex:0.7"><span>${t('최대 반복 횟수')}</span>
-                <select id="rt-loop-max">${[2, 3, 4, 5, 6, 8, 10].map((n) => `<option value="${n}"${n === state.loop.maxRounds ? ' selected' : ''}>${t('{n}회', { n })}</option>`).join('')}</select>
-              </label>
-            </div>
-            <label class="small rt-check"><input type="checkbox" id="rt-loop-fb"${state.loop.useAiFallback ? ' checked' : ''}> ${t('판정 마커가 없으면 AI로 한 번 더 분류 (실패 시 직접 판정 요청)')}</label>
-            <div class="rt-loop-hint">
-              <div class="small muted">${t('판정 단계 프롬프트 끝에 아래 마커를 출력하도록 적으면 가장 정확해요:')}</div>
-              <code>VERDICT: PASS</code> · <code>VERDICT: RETRY — 요약</code> · <code>VERDICT: NEEDS_USER — 사유</code>
-              ${state.loop.checkStep !== null ? `<button type="button" class="btn sm ghost" id="rt-loop-guide">${glyph('plus', 'inl')}${t('{n}단계 프롬프트에 판정 지침 추가', { n: state.loop.checkStep + 1 })}</button>` : ''}
-            </div>
-          </div>` : ''}
+        <div class="rt-summary-strip">
+          <span class="rt-sum-lbl">${t('실행 요약')}</span>
+          <span class="rt-sum-txt" id="rt-sum-txt">${esc(summarizeRoutineFlow(state.steps, state.loop))}</span>
         </div>
 
-        <div class="rt-ed-footer">
-          <a class="btn ghost" href="#/routines">${t('취소')}</a>
-          <button type="button" class="btn primary" id="rt-save">${isEdit ? t('변경 저장') : t('루틴 저장')}</button>
+        <div class="rt-studio-grid">
+          <div class="rt-canvas">
+            <div class="rt-flow-col">${flowParts.join('')}</div>
+            <div class="rt-add-bar">
+              <button type="button" class="btn sm ghost" id="rt-add-step">${glyph('plus', 'inl')}${t('AI 작업 추가')}</button>
+              <button type="button" class="btn sm ghost" id="rt-add-loop">${glyph('refresh', 'inl')}${state.loop.enabled ? t('반복 구간 수정') : t('검사 ⇄ 수정 반복 추가')}</button>
+              <button type="button" class="btn sm ghost" id="rt-add-gate">${glyph('lock', 'inl')}${t('사람 확인 추가')}</button>
+            </div>
+          </div>
+
+          <aside class="card rt-inspector">${inspectorHtml}</aside>
         </div>`;
 
-      // Bind base fields
+      // Bind topbar controls
       $('#rt-name', v).oninput = (e) => { state.name = e.target.value; };
-      $('#rt-desc', v).oninput = (e) => { state.description = e.target.value; };
-      $('#rt-act', v).oninput = (e) => { state.actionLabel = e.target.value; };
-      $('#rt-scope', v).onchange = (e) => { state.scope = e.target.value; draw(); };
-      $('#rt-proj-btn', v)?.addEventListener('click', async () => {
-        const p = await folderPicker(state.project || G.state?.defaultCwd || '~', { allowNew: false });
-        if (p) { state.project = p; draw(); }
-      });
+      $('#rt-ai-revise', v).onclick = openAiReviseSheet;
 
-      // Bind inputs
-      $('#rt-add-inp', v).onclick = () => {
-        state.inputs.push({ key: `var${state.inputs.length + 1}`, label: '', kind: 'text', required: false, defaultValue: '', placeholder: '', optionsText: '' });
-        draw();
-      };
-      $$('[data-del-inp]', v).forEach((b) => (b.onclick = () => { state.inputs.splice(+b.dataset.delInp, 1); draw(); }));
-      $$('[data-inp-idx]', v).forEach((card) => {
-        const idx = +card.dataset.inpIdx;
-        $$('[data-ik]', card).forEach((f) => {
-          const k = f.dataset.ik;
-          // the key re-renders the variable chips, so it commits on change (blur) instead of every keystroke
-          const ev = f.type === 'checkbox' || f.tagName === 'SELECT' || k === 'key' ? 'onchange' : 'oninput';
-          f[ev] = () => {
-            state.inputs[idx][k] = f.type === 'checkbox' ? f.checked : f.value;
-            if (k === 'kind' || k === 'key') draw();
-          };
+      // Bind canvas node selection (mouse + Enter/Space keyboard activation)
+      const onActivate = (el, fn) => {
+        if (!el) return;
+        el.addEventListener('click', (e) => { if (!e.target.closest('button')) fn(); });
+        el.addEventListener('keydown', (e) => {
+          if (e.target !== el) return;
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(); }
         });
-      });
-
-      // Bind steps
-      $('#rt-add-step', v).onclick = () => {
-        const tId = INSTALLED()[0] || 'claude';
-        state.steps.push(makeStep(state.steps.length + 1, tId));
-        draw();
       };
-      $$('[data-del-step]', v).forEach((b) => (b.onclick = () => changeStepOrder(() => {
-        state.steps.splice(+b.dataset.delStep, 1);
-      })));
-      $$('[data-mv-step]', v).forEach((b) => (b.onclick = () => {
-        const [i, d] = b.dataset.mvStep.split(':').map(Number);
-        const j = i + d;
-        if (j < 0 || j >= state.steps.length) return;
-        changeStepOrder(() => {
-          [state.steps[i], state.steps[j]] = [state.steps[j], state.steps[i]];
-        });
+      onActivate($('[data-sel-start]', v), () => { sel = { kind: 'start' }; draw(); });
+      $$('[data-sel-step]', v).forEach((el) => onActivate(el, () => {
+        sel = { kind: 'step', index: Number(el.dataset.selStep) };
+        draw();
+      }));
+      $$('[data-sel-gate]', v).forEach((el) => onActivate(el, () => {
+        sel = { kind: 'gate', index: Number(el.dataset.selGate) };
+        draw();
       }));
 
-      $$('[data-st-idx]', v).forEach((card) => {
-        const idx = +card.dataset.stIdx;
-        const st = state.steps[idx];
-        $$('[data-sk]', card).forEach((f) => {
-          f.oninput = () => {
-            st[f.dataset.sk] = f.value;
-            if (f.dataset.sk === 'prompt' && maybeResetAutoApprove(st)) {
-              const cb = $('[data-sg="autoApprove"]', card);
-              if (cb) cb.checked = false;
-              const msg = $('[data-auto-reset-msg]', card);
-              if (msg) msg.style.display = '';
-            }
+      // Bind step reorder / delete on canvas
+      $$('[data-mv-step]', v).forEach((b) => {
+        b.onclick = (e) => {
+          e.stopPropagation();
+          const [i, d] = b.dataset.mvStep.split(':').map(Number);
+          const j = i + d;
+          if (j < 0 || j >= state.steps.length) return;
+          changeStepOrder(() => { [state.steps[i], state.steps[j]] = [state.steps[j], state.steps[i]]; });
+        };
+      });
+      $$('[data-del-step]', v).forEach((b) => {
+        b.onclick = (e) => {
+          e.stopPropagation();
+          changeStepOrder(() => { state.steps.splice(Number(b.dataset.delStep), 1); });
+        };
+      });
+
+      // Bind loop quick controls on canvas
+      $$('[data-loop-max]', v).forEach((b) => {
+        b.onclick = () => { state.loop.maxRounds = Number(b.dataset.loopMax); draw(); };
+      });
+      $('#rt-loop-off', v)?.addEventListener('click', () => {
+        state.loop.enabled = false;
+        draw();
+      });
+
+      // Bind bottom insert palette
+      $('#rt-add-step', v).onclick = () => {
+        if (state.steps.length >= 10) { toast(t('단계는 최대 10개까지 추가할 수 있어요'), true); return; }
+        state.steps.push(makeStep(state.steps.length + 1, firstTool));
+        sel = { kind: 'step', index: state.steps.length - 1 };
+        draw();
+      };
+      $('#rt-add-loop', v).onclick = async () => {
+        if (state.loop.enabled) {
+          advOpen = true;
+          sel = { kind: 'step', index: state.loop.checkStep ?? state.loop.fromStep };
+          draw();
+          return;
+        }
+        if (state.steps.length >= 2) {
+          const mode = await pick(t('반복 루프 추가'), [
+            { value: 'wrap', icon: glyph('refresh'), label: t('지금 단계들에 반복 적용'), desc: t('1단계에서 검사·판정하고 2단계에서 수정하는 반복으로 묶어요') },
+            { value: 'append', icon: glyph('plus'), label: t('새 「검사 ⇄ 수정」 2단계 추가'), desc: t('검토 AI와 수정 AI 단계를 끝에 새로 붙여요') },
+          ]);
+          if (!mode) return;
+          if (mode === 'wrap') {
+            state.loop = { enabled: true, fromStep: 0, toStep: Math.min(1, state.steps.length - 1), checkStep: 0, maxRounds: 3, useAiFallback: true };
+            sel = { kind: 'step', index: 0 };
+            draw();
+            return;
+          }
+        }
+        if (state.steps.length + 2 > 10) { toast(t('단계는 최대 10개까지 추가할 수 있어요'), true); return; }
+        const startIdx = state.steps.length;
+        state.steps.push(
+          makeStep(startIdx + 1, secondTool, { name: t('결과 검토 · 판정'), perm: 'plan', sessionMode: 'reuse', prompt: t('결과를 꼼꼼히 점검하고 결함이나 개선할 점이 있는지 확인해 주세요.') }),
+          makeStep(startIdx + 2, firstTool, { name: t('지적 사항 수정'), perm: 'auto', sessionMode: 'current', prompt: t('앞 단계 검토에서 지적된 항목을 반영해 수정하고 확인해 주세요.') }),
+        );
+        state.loop = { enabled: true, fromStep: startIdx, toStep: startIdx + 1, checkStep: startIdx, maxRounds: 3, useAiFallback: true };
+        sel = { kind: 'step', index: startIdx };
+        draw();
+      };
+      $('#rt-add-gate', v).onclick = () => {
+        if (sel.kind === 'step' && state.steps[sel.index] && !state.steps[sel.index].approval?.required) {
+          state.steps[sel.index].approval = { required: true, autoApprove: false, guardCommit: false, label: '' };
+          sel = { kind: 'gate', index: sel.index };
+          draw();
+          return;
+        }
+        if (state.steps.length >= 10) { toast(t('단계는 최대 10개까지 추가할 수 있어요'), true); return; }
+        state.steps.push(makeStep(state.steps.length + 1, firstTool, {
+          name: t('최종 반영 · 업로드'),
+          perm: 'auto',
+          approval: { required: true, autoApprove: false, guardCommit: false, label: t('확인 완료 · 실행') },
+          prompt: t('앞 단계 결과를 지정된 위치에 최종 반영하거나 업로드해 주세요.'),
+        }));
+        sel = { kind: 'gate', index: state.steps.length - 1 };
+        draw();
+      };
+
+      // Bind Inspector fields depending on sel.kind
+      const updateSummaryLive = () => {
+        const sEl = $('#rt-sum-txt', v);
+        if (sEl) sEl.textContent = summarizeRoutineFlow(state.steps, state.loop);
+      };
+
+      if (sel.kind === 'start') {
+        $$('[data-add-preset]', v).forEach((b) => {
+          b.onclick = () => {
+            const p = INPUT_PRESETS()[Number(b.dataset.addPreset)];
+            if (!p) return;
+            state.inputs.push({
+              key: nextUniqueKey(p.baseKey, state.inputs),
+              label: p.label,
+              kind: p.kind,
+              required: p.required,
+              defaultValue: '',
+              placeholder: p.placeholder,
+              optionsText: '',
+            });
+            draw();
           };
         });
-        const artSel = $('[data-sk-sel="expectArtifact"]', card);
-        if (artSel) artSel.onchange = () => { st.expectArtifact = artSel.value; };
-        $$('[data-sg]', card).forEach((f) => {
+        $$('[data-del-inp]', v).forEach((b) => {
+          b.onclick = () => { state.inputs.splice(Number(b.dataset.delInp), 1); draw(); };
+        });
+        $$('[data-inp-idx]', v).forEach((row) => {
+          const idx = Number(row.dataset.inpIdx);
+          $$('[data-ik]', row).forEach((f) => {
+            const k = f.dataset.ik;
+            const ev = f.type === 'checkbox' || f.tagName === 'SELECT' || k === 'key' ? 'onchange' : 'oninput';
+            f[ev] = () => {
+              state.inputs[idx][k] = f.type === 'checkbox' ? f.checked : f.value;
+              if (k === 'kind' || k === 'key' || k === 'required') draw();
+              else if (k === 'label') {
+                // Keep start node chips in sync without losing focus
+                const chips = $('.rt-start-chips', v);
+                if (chips) chips.innerHTML = state.inputs.map((inp) => `<span class="rt-in-chip">${esc(inp.label || inp.key)}${inp.required ? '<span class="rt-req">*</span>' : ''}</span>`).join('');
+              }
+            };
+          });
+        });
+        $('#rt-inp-adv-toggle', v)?.addEventListener('click', () => { inputAdvOpen = !inputAdvOpen; draw(); });
+        $('#rt-desc', v).oninput = (e) => { state.description = e.target.value; };
+        $('#rt-act', v).oninput = (e) => { state.actionLabel = e.target.value; };
+        $('#rt-scope', v).onchange = (e) => { state.scope = e.target.value; draw(); };
+        $('#rt-proj-btn', v)?.addEventListener('click', async () => {
+          const p = await folderPicker(state.project || G.state?.defaultCwd || '~', { allowNew: false });
+          if (p) { state.project = p; draw(); }
+        });
+      } else if (sel.kind === 'gate') {
+        const idx = sel.index;
+        const st = state.steps[idx];
+        $$('[data-sg]', v).forEach((f) => {
           const k = f.dataset.sg;
           const ev = f.type === 'checkbox' ? 'onchange' : 'oninput';
           f[ev] = () => {
-            st.approval = st.approval || { required: false, autoApprove: false, guardCommit: true, label: '' };
+            st.approval = st.approval || { required: true, autoApprove: false, guardCommit: false, label: '' };
             if (f.type === 'checkbox') {
               st.approval[k] = f.checked;
               if (k === 'autoApprove') {
                 st._confirmedSig = f.checked ? stepSig(st) : null;
                 if (f.checked) st._autoApproveReset = false;
-              } else if (k === 'required' && !f.checked) {
-                st.approval.autoApprove = false;
-                st._confirmedSig = null;
               } else {
                 maybeResetAutoApprove(st);
               }
@@ -880,31 +1376,38 @@ export function createRoutinesUI(ctx) {
             }
           };
         });
-        const promptEl = $('[data-sk="prompt"]', card);
-        $$('[data-ins]', card).forEach((b) => (b.onclick = () => {
-          const tok = b.dataset.ins;
-          const start = promptEl.selectionStart ?? promptEl.value.length;
-          const end = promptEl.selectionEnd ?? promptEl.value.length;
-          promptEl.value = promptEl.value.slice(0, start) + tok + promptEl.value.slice(end);
-          st.prompt = promptEl.value;
-          if (maybeResetAutoApprove(st)) {
-            const cb = $('[data-sg="autoApprove"]', card);
-            if (cb) cb.checked = false;
-            const msg = $('[data-auto-reset-msg]', card);
-            if (msg) msg.style.display = '';
-          }
-          promptEl.focus();
-          promptEl.setSelectionRange(start + tok.length, start + tok.length);
-        }));
-        $$('[data-spick]', card).forEach((b) => (b.onclick = async () => {
-          const what = b.dataset.spick;
-          if (what === 'tool') {
-            const val = await pick(t('CLI 선택'), TOOL_IDS().map((id) => ({
-              value: id,
-              label: toolOf(id).name,
-              desc: INSTALLED().includes(id) ? t('설치됨') : t('미설치'),
-            })), st.tool);
-            if (!val) return;
+        $('[data-go-step]', v)?.addEventListener('click', () => { sel = { kind: 'step', index: idx }; draw(); });
+        $('#rt-remove-gate', v)?.addEventListener('click', () => {
+          st.approval = { required: false, autoApprove: false, guardCommit: false, label: '' };
+          st._confirmedSig = null;
+          sel = { kind: 'step', index: idx };
+          draw();
+        });
+      } else {
+        const idx = sel.index;
+        const st = state.steps[idx];
+        $$('[data-sk]', v).forEach((f) => {
+          f.oninput = () => {
+            st[f.dataset.sk] = f.value;
+            maybeResetAutoApprove(st);
+            if (f.dataset.sk === 'name') {
+              const titleEl = $(`[data-sel-step="${idx}"] .rt-node-title b`, v);
+              if (titleEl) titleEl.textContent = st.name || t('{n}단계', { n: idx + 1 });
+              updateSummaryLive();
+            } else if (f.dataset.sk === 'prompt') {
+              const prevEl = $(`[data-sel-step="${idx}"] .rt-node-preview`, v);
+              if (prevEl) {
+                const txt = st.prompt.trim().replace(/\s+/g, ' ');
+                prevEl.textContent = txt || t('클릭해서 이 단계에서 AI에게 시킬 일을 적어 주세요');
+                prevEl.classList.toggle('empty', !txt);
+              }
+            }
+          };
+        });
+        $$('[data-pick-tool]', v).forEach((b) => {
+          b.onclick = () => {
+            const val = b.dataset.pickTool;
+            if (val === st.tool) return;
             st.tool = val;
             st.model = '';
             st.effort = '';
@@ -912,134 +1415,114 @@ export function createRoutinesUI(ctx) {
             if (!allowedPerms.includes(st.perm)) st.perm = defaultPermOf(val);
             maybeResetAutoApprove(st);
             draw();
-          } else if (what === 'model') {
-            const { cat, model } = effectiveOpts(st.tool, { model: st.model, effort: st.effort });
-            const opts = cat.models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }));
-            if (st.model && !cat.models.some((m) => m.id === st.model)) opts.push({ value: st.model, label: st.model, desc: t('직접 입력한 모델') });
-            opts.push({ value: '__custom', icon: glyph('edit'), label: t('모델 ID 직접 입력'), desc: t('사내 게이트웨이·Bedrock·로컬 모델 등') });
-            let val = await pick(t('모델'), opts, model?.id || st.model);
-            if (val === undefined) return;
-            if (val === '__custom') {
-              val = await promptSheet(t('모델 ID'), st.model || '');
-              if (val === undefined || val === null) return;
-              val = val.trim();
+          };
+        });
+        $$('[data-perm-mode]', v).forEach((b) => {
+          b.onclick = () => {
+            const mode = b.dataset.permMode;
+            const allowed = permCatalog(st.tool).map((o) => o.id);
+            if (mode === 'plan') {
+              st.perm = allowed.includes('plan') ? 'plan' : defaultPermOf(st.tool);
+            } else {
+              st.perm = allowed.includes('auto') ? 'auto' : (allowed.find((p) => p !== 'plan') || defaultPermOf(st.tool));
             }
-            st.model = val;
             maybeResetAutoApprove(st);
             draw();
-          } else if (what === 'effort') {
-            const { cat, model, defEffort } = effectiveOpts(st.tool, { model: st.model, effort: st.effort });
-            const allowed = model?.efforts;
-            const list = cat.efforts.filter((e) => !e || !allowed || allowed.includes(e));
-            const val = await pick(t('추론 노력 (effort)'), list.map((e) => (e
-              ? { value: e, label: e, desc: EFFORT_DESC[e] }
-              : { value: '', label: `${t('기본값 ·')} ${defEffort || t('알 수 없음')}` })), st.effort);
-            if (val === undefined) return;
-            st.effort = val;
-            maybeResetAutoApprove(st);
-            draw();
-          } else if (what === 'perm') {
-            const val = await pickPermSheet(st.tool, st.perm, true);
-            if (val === undefined) return;
-            st.perm = val || defaultPermOf(st.tool);
-            maybeResetAutoApprove(st);
-            draw();
-          } else if (what === 'sessionMode') {
-            const val = await pick(t('세션 실행 방식'), SESSION_MODE_OPTS(), st.sessionMode);
-            if (!val) return;
-            st.sessionMode = val;
-            maybeResetAutoApprove(st);
-            draw();
-          }
-        }));
-      });
-
-      // Bind loop settings
-      $('#rt-loop-en', v).onchange = (e) => {
-        state.loop.enabled = e.target.checked;
-        if (state.loop.enabled && state.steps.length >= 2 && state.loop.toStep === 0) {
-          state.loop.toStep = Math.min(1, state.steps.length - 1);
-        }
-        draw();
-      };
-      $('#rt-loop-from', v)?.addEventListener('change', (e) => { state.loop.fromStep = Number(e.target.value); clampLoop(); draw(); });
-      $('#rt-loop-to', v)?.addEventListener('change', (e) => { state.loop.toStep = Number(e.target.value); clampLoop(); draw(); });
-      $('#rt-loop-check', v)?.addEventListener('change', (e) => { state.loop.checkStep = Number(e.target.value); clampLoop(); draw(); });
-      $('#rt-loop-max', v)?.addEventListener('change', (e) => { state.loop.maxRounds = Number(e.target.value); });
-      $('#rt-loop-fb', v)?.addEventListener('change', (e) => { state.loop.useAiFallback = e.target.checked; });
-      $('#rt-loop-guide', v)?.addEventListener('click', () => {
-        const target = state.steps[state.loop.checkStep];
-        if (!target) return;
-        const snippet = [
-          t('반드시 마지막 줄에 아래 판정 중 하나를 단독으로 적어 주세요:'),
-          '- VERDICT: PASS',
-          `- VERDICT: RETRY — <${t('수정이 필요한 항목 요약')}>`,
-          `- VERDICT: NEEDS_USER — <${t('사용자 판단이 필요한 사유')}>`,
-        ].join('\n');
-        if (!target.prompt.includes('VERDICT:')) {
-          target.prompt = target.prompt.trim() ? `${target.prompt.trimEnd()}\n\n${snippet}` : snippet;
-          maybeResetAutoApprove(target);
-          toast(t('{n}단계 프롬프트에 판정 지침을 추가했어요', { n: state.loop.checkStep + 1 }));
+          };
+        });
+        $('#rt-chk-cur', v)?.addEventListener('change', (e) => {
+          st.sessionMode = e.target.checked ? 'current' : (idx === 0 && !state.loop.enabled ? 'new' : 'reuse');
+          maybeResetAutoApprove(st);
           draw();
-        } else {
-          toast(t('이미 VERDICT 판정 지침이 들어가 있어요'));
-        }
-      });
+        });
+        $('#rt-chk-gate', v)?.addEventListener('change', (e) => {
+          st.approval = st.approval || { required: false, autoApprove: false, guardCommit: false, label: '' };
+          st.approval.required = e.target.checked;
+          if (!e.target.checked) { st.approval.autoApprove = false; st._confirmedSig = null; }
+          draw();
+        });
+        const promptEl = $('[data-sk="prompt"]', v);
+        $$('[data-ins]', v).forEach((b) => {
+          b.onclick = () => {
+            const tok = b.dataset.ins;
+            const start = promptEl.selectionStart ?? promptEl.value.length;
+            const end = promptEl.selectionEnd ?? promptEl.value.length;
+            promptEl.value = promptEl.value.slice(0, start) + tok + promptEl.value.slice(end);
+            st.prompt = promptEl.value;
+            maybeResetAutoApprove(st);
+            const prevEl = $(`[data-sel-step="${idx}"] .rt-node-preview`, v);
+            if (prevEl) {
+              const txt = st.prompt.trim().replace(/\s+/g, ' ');
+              prevEl.textContent = txt || t('클릭해서 이 단계에서 AI에게 시킬 일을 적어 주세요');
+              prevEl.classList.toggle('empty', !txt);
+            }
+            promptEl.focus();
+            promptEl.setSelectionRange(start + tok.length, start + tok.length);
+          };
+        });
+        $('.rt-adv', v)?.addEventListener('toggle', (e) => { advOpen = e.target.open; });
+        $('#rt-chk-handoff', v)?.addEventListener('change', (e) => {
+          st.autoHandoff = e.target.checked;
+          maybeResetAutoApprove(st);
+          draw();
+        });
+        const artSel = $('[data-sk-sel="expectArtifact"]', v);
+        if (artSel) artSel.onchange = () => { st.expectArtifact = artSel.value; draw(); };
+        $('#rt-make-check', v)?.addEventListener('click', () => { state.loop.checkStep = idx; draw(); });
+        $('#rt-loop-from', v)?.addEventListener('change', (e) => { state.loop.fromStep = Number(e.target.value); clampLoop(); draw(); });
+        $('#rt-loop-to', v)?.addEventListener('change', (e) => { state.loop.toStep = Number(e.target.value); clampLoop(); draw(); });
 
+        $$('[data-spick]', v).forEach((b) => {
+          b.onclick = async () => {
+            const what = b.dataset.spick;
+            if (what === 'model') {
+              if (await pickModelForStep(st)) { maybeResetAutoApprove(st); draw(); }
+            } else if (what === 'effort') {
+              const { cat, model, defEffort } = effectiveOpts(st.tool, { model: st.model, effort: st.effort });
+              const allowed = model?.efforts;
+              const list = cat.efforts.filter((e) => !e || !allowed || allowed.includes(e));
+              const val = await pick(t('추론 노력 (effort)'), list.map((e) => (e
+                ? { value: e, label: e, desc: EFFORT_DESC[e] }
+                : { value: '', label: `${t('기본값 ·')} ${defEffort || t('알 수 없음')}` })), st.effort);
+              if (val === undefined) return;
+              st.effort = val;
+              maybeResetAutoApprove(st);
+              draw();
+            } else if (what === 'perm') {
+              const val = await pickPermSheet(st.tool, st.perm, true);
+              if (val === undefined) return;
+              st.perm = val || defaultPermOf(st.tool);
+              maybeResetAutoApprove(st);
+              draw();
+            } else if (what === 'sessionMode') {
+              const val = await pick(t('세션 실행 방식'), SESSION_MODE_OPTS(), st.sessionMode);
+              if (!val) return;
+              st.sessionMode = val;
+              maybeResetAutoApprove(st);
+              draw();
+            }
+          };
+        });
+      }
+
+      // Save handler
       $('#rt-save', v).onclick = async () => {
         const saveBtn = $('#rt-save', v);
-        if (state.loop.enabled && state.loop.checkStep === null) {
-          toast(t('판정 단계를 선택해 주세요'), true);
-          $('#rt-loop-check', v)?.focus();
+        if (!state.name.trim()) {
+          toast(t('루틴 이름을 입력해 주세요'), true);
+          $('#rt-name', v)?.focus();
+          return;
+        }
+        const emptyIdx = state.steps.findIndex((s) => !String(s.prompt || '').trim());
+        if (emptyIdx >= 0) {
+          toast(t('{n}단계의 할 일(지시사항)을 입력해 주세요', { n: emptyIdx + 1 }), true);
+          sel = { kind: 'step', index: emptyIdx };
+          draw();
+          $('[data-sk="prompt"]', v)?.focus();
           return;
         }
         saveBtn.disabled = true;
-        const payload = {
-          name: state.name,
-          description: state.description,
-          actionLabel: state.actionLabel,
-          scope: state.scope,
-          project: state.scope === 'project' ? state.project : null,
-          inputs: state.inputs.map((inp) => ({
-            key: inp.key,
-            label: inp.label || inp.key,
-            kind: inp.kind,
-            required: Boolean(inp.required),
-            defaultValue: inp.defaultValue || '',
-            placeholder: inp.placeholder || '',
-            ...(inp.kind === 'select' ? { options: String(inp.optionsText || '').split(',').map((s) => s.trim()).filter(Boolean) } : {}),
-          })),
-          steps: state.steps.map((st) => ({
-            id: st.id,
-            name: st.name,
-            tool: st.tool,
-            model: st.model,
-            effort: st.effort,
-            perm: st.perm,
-            sessionMode: st.sessionMode,
-            expectArtifact: st.expectArtifact || '',
-            approval: st.approval?.required
-              ? {
-                  required: true,
-                  autoApprove: Boolean(st.approval.autoApprove),
-                  guardCommit: st.approval.guardCommit !== false,
-                  label: st.approval.label || '',
-                  ...(st._confirmedSig === stepSig(st) ? { reconfirmed: true } : {}),
-                }
-              : null,
-            prompt: st.prompt,
-          })),
-          loop: state.loop.enabled
-            ? {
-                enabled: true,
-                fromStep: state.loop.fromStep,
-                toStep: state.loop.toStep,
-                checkStep: state.loop.checkStep,
-                maxRounds: state.loop.maxRounds,
-                useAiFallback: Boolean(state.loop.useAiFallback),
-              }
-            : null,
-        };
+        const payload = buildPayload();
         try {
           if (isEdit) {
             const res = await api(`/api/routines/${encodeURIComponent(editId)}`, { method: 'PUT', body: payload });
@@ -1063,48 +1546,36 @@ export function createRoutinesUI(ctx) {
     draw();
   }
 
-  // ---------------- Routine Run Timeline & Recovery (#/routines/run/:id) ----------------
+  // ---------------- PC 2-Column Live Run View (#/routines/run/:id) ----------------
   async function viewRoutineRun(runId) {
     const v = shell({
       title: t('루틴 실행'),
       fab: false,
       right: `<a class="icon-btn" href="#/routines" aria-label="${t('목록')}">${ICON.back}</a>`,
     });
+    v.classList.add('rt-wide', 'rt-run-page');
 
     let timer = null;
     let dead = false;
-    let busy = false;        // an action request is in flight: buttons stay disabled
+    let busy = false;
     let lastSig = '';
-    const openFolds = new Set();
+    let selectedKey = null; // `${round}:${stepIndex}` manually selected by user
+    let inputsFoldOpen = false;
+    const openPromptFolds = new Set(); // stepRowId whose prompt fold is open
     const bodyCache = new Map(); // step row id -> { key, renderedPrompt, outputText }
-    let initializedDefaults = false;
     G.cleanup = () => { dead = true; clearTimeout(timer); };
     const sessHref = (key) => `#/s/${esc(key.split(':')[0])}/${encodeURIComponent(key.split(':').slice(1).join(':'))}`;
     const runUrl = (suffix = '') => `/api/routine-runs/${encodeURIComponent(runId)}${suffix}`;
 
-    // Full prompt/output bodies are fetched only when their fold is opened (polls stay small).
-    const fillFold = async (el) => {
-      const stepId = el.dataset.stepId;
-      const kind = el.dataset.kind;
-      const key = el.dataset.key;
-      const box = $('[data-body]', el);
-      if (!stepId || !box) return;
-      let cached = bodyCache.get(stepId);
-      if (!cached || cached.key !== key) {
-        box.innerHTML = `<div class="small muted">${t('불러오는 중…')}</div>`;
-        try {
-          const d = await api(runUrl(`/steps/${encodeURIComponent(stepId)}`));
-          cached = { key, renderedPrompt: d.step.renderedPrompt || '', outputText: d.step.outputText || '' };
-          bodyCache.set(stepId, cached);
-        } catch (e) {
-          box.innerHTML = `<div class="small muted">${esc(e.message)}</div>`;
-          return;
-        }
-      }
-      if (!el.isConnected) return;
-      box.innerHTML = kind === 'prompt'
-        ? `<pre class="rt-code-full">${esc(cached.renderedPrompt)}</pre>`
-        : `<div class="rt-out-body msg-ai">${md(cached.outputText)}</div>`;
+    const loadStepBody = async (stepRow) => {
+      if (!stepRow?.id) return null;
+      const cacheKey = `${stepRow.promptLength}:${stepRow.outputLength}:${stepRow.status}`;
+      const cached = bodyCache.get(stepRow.id);
+      if (cached && cached.key === cacheKey) return cached;
+      const d = await api(runUrl(`/steps/${encodeURIComponent(stepRow.id)}`));
+      const next = { key: cacheKey, renderedPrompt: d.step.renderedPrompt || '', outputText: d.step.outputText || '' };
+      bodyCache.set(stepRow.id, next);
+      return next;
     };
 
     const paint = async ({ force = false } = {}) => {
@@ -1124,29 +1595,15 @@ export function createRoutinesUI(ctx) {
         if (canAdvance && !dead) timer = setTimeout(() => paint(), 2500);
       };
 
-      // Skip the repaint when nothing changed, so text selection and scroll inside open folds survive polling.
-      const sig = JSON.stringify([run.status, run.pauseReason, run.pauseDetail, run.currentStep, run.currentRound, run.maxRounds, run.approvedSha, run.pauseRequested, run.error,
+      const sig = JSON.stringify([run.status, run.pauseReason, run.pauseDetail, run.currentStep, run.currentRound, run.maxRounds, run.approvedSha, run.pauseRequested, run.error, selectedKey,
         (run.steps || []).map((s) => [s.id, s.round, s.status, s.outputLength, s.promptLength, s.error, s.sessionKey, s.artifacts.length, s.verdict, s.verdictSource, s.approval?.sha, s.ended])]);
       if (!force && sig === lastSig) { schedule(); return; }
       lastSig = sig;
 
       const snapSteps = run.snapshot?.steps || [];
       const loop = run.snapshot?.loop?.enabled ? run.snapshot.loop : null;
-      $$('details[data-fold]', v).forEach((el) => {
-        if (el.open) openFolds.add(el.dataset.fold);
-        else openFolds.delete(el.dataset.fold);
-      });
-      const latestOverall = (run.steps || []).at(-1) || null;
-      if (!initializedDefaults && latestOverall && (
-        run.status === 'completed'
-        || ['verdict_unclear', 'loop_needs_user', 'loop_exhausted', 'missing_artifact'].includes(run.pauseReason)
-      )) {
-        openFolds.add(`s-${latestOverall.id}-out`);
-        initializedDefaults = true;
-      }
-
       const curRound = run.currentRound || 1;
-      const attemptsByKey = new Map(); // `${round}:${stepIndex}` -> attempts[]
+      const attemptsByKey = new Map();
       for (const st of run.steps || []) {
         const k = `${st.round || 1}:${st.stepIndex}`;
         if (!attemptsByKey.has(k)) attemptsByKey.set(k, []);
@@ -1155,7 +1612,22 @@ export function createRoutinesUI(ctx) {
       const curAttempts = attemptsByKey.get(`${curRound}:${run.currentStep}`) || [];
       const stepStarted = curAttempts.length > 0;
 
-      // What was still open when the user left the loop without a PASS (shown on every approval screen after it)
+      // Determine focused step (user selection, else active/latest step)
+      const latestOverall = (run.steps || []).at(-1) || null;
+      const autoKey = run.status === 'completed' && latestOverall
+        ? `${latestOverall.round || 1}:${latestOverall.stepIndex}`
+        : `${curRound}:${Math.min(run.currentStep, Math.max(0, snapSteps.length - 1))}`;
+      const focusKey = selectedKey || autoKey;
+      const [focusRoundStr, focusIdxStr] = focusKey.split(':');
+      const focusRound = Number(focusRoundStr) || curRound;
+      const focusIdx = Math.max(0, Math.min(Number(focusIdxStr) || 0, Math.max(0, snapSteps.length - 1)));
+      const focusDef = snapSteps[focusIdx] || null;
+      const focusAttempts = loop && focusIdx >= loop.fromStep && focusIdx <= loop.toStep
+        ? (attemptsByKey.get(`${focusRound}:${focusIdx}`) || [])
+        : (run.steps || []).filter((s) => s.stepIndex === focusIdx);
+      const focusRow = focusAttempts.at(-1) || null;
+
+      // Unresolved loop box helper
       const unresolvedBox = (d) => (d.loopBypassed && d.unresolved ? `<div class="rt-summary-box">
           <div class="small muted">${esc(t('{round}라운드 마지막 판정 · {verdict}', { round: d.unresolved.round, verdict: d.unresolved.verdict === 'NEEDS_USER' ? t('판단 필요') : t('수정 요청') }))}${d.unresolved.sessionKey ? ` · <a href="${sessHref(d.unresolved.sessionKey)}">${t('세션 열기')}</a>` : ''}</div>
           ${d.unresolved.summary ? `<pre class="rt-code-mini">${esc(d.unresolved.summary)}</pre>` : ''}
@@ -1362,67 +1834,46 @@ export function createRoutinesUI(ctx) {
         </div>`;
       }
 
-      // Render one step card for a given (stepIndex, attempts[])
-      const renderStepCard = (def, i, attempts, { overrideStatus = null } = {}) => {
+      // Render clickable flow node in the Left Progress Map
+      const renderMapNode = (def, i, r, attempts, { overrideStatus = null } = {}) => {
         const latest = attempts.at(-1) || null;
         const stStatus = latest ? latest.status : (overrideStatus || (run.status === 'canceled' ? 'canceled' : 'pending'));
+        const key = `${r}:${i}`;
+        const isSel = focusKey === key;
         const info = toolOf(def.tool);
         const dur = latest?.started && latest?.ended ? fmtDur(latest.ended - latest.started) : '';
-        const arts = latest?.artifacts || [];
-        const apprTag = latest?.approval
-          ? `<span class="rt-gate-tag${latest.approval.mode === 'auto' ? ' auto' : ''}">${glyph('lock', 'inl')}${esc(latest.approval.mode === 'auto' ? t('자동 승인') : t('승인됨'))}${latest.approval.short ? ` · ${esc(latest.approval.short)}` : ''}</span>`
-          : (def.approval?.required ? `<span class="rt-gate-tag${def.approval.autoApprove ? ' auto' : ''}">${glyph('lock', 'inl')}${esc(def.approval.autoApprove ? t('자동 승인') : t('승인 게이트'))}</span>` : '');
-        const fold = (kind, label) => {
-          const id = `s-${latest.id}-${kind === 'prompt' ? 'prompt' : 'out'}`;
-          return `<details class="rt-fold" data-fold="${id}" data-kind="${kind}" data-step-id="${esc(latest.id)}" data-key="${latest.promptLength}:${latest.outputLength}:${esc(latest.status)}"${openFolds.has(id) ? ' open' : ''}>
-            <summary>${label}</summary><div data-body></div></details>`;
-        };
-
-        return `<div class="card rt-step-card ${stStatus}">
-          <div class="rt-step-head">
-            <span class="rt-step-num">${i + 1}</span>
-            <div class="rt-step-meta">
-              <div class="rt-step-title">
-                <b>${esc(def.name)}</b>
-                ${statusPill(stStatus)}
-                ${latest?.verdict ? verdictPill(latest.verdict, latest.verdictSource) : ''}
-                ${apprTag}
-              </div>
-              <div class="m">
-                <span class="tool-badge ${esc(def.tool)}">${esc(info.name)}</span>
-                ${def.model ? `<span>${esc(def.model)}</span>` : ''}
-                <span class="rt-perm-tag ${permTierClass(def.tool, def.perm)}">${esc(permChipLabel(def.tool, def.perm))}</span>
-                ${dur ? `<span>· ${esc(dur)}</span>` : ''}
-                ${attempts.length > 1 ? `<span>· ${t('{n}회 시도', { n: attempts.length })}</span>` : ''}
-              </div>
+        return `<button type="button" class="rt-map-node ${stStatus}${isSel ? ' is-sel' : ''}" data-focus-key="${esc(key)}">
+          <span class="rt-step-num">${stStatus === 'completed' ? '✓' : (i + 1)}</span>
+          <div class="rt-map-body">
+            <div class="rt-map-t">
+              <b>${esc(def.name)}</b>
+              ${latest?.verdict ? verdictPill(latest.verdict, latest.verdictSource) : statusPill(stStatus)}
             </div>
-            ${latest?.sessionKey ? `<a class="btn sm ghost" href="${sessHref(latest.sessionKey)}">${t('세션 열기')}</a>` : ''}
+            <div class="rt-map-m">
+              <span class="tool-badge ${esc(def.tool)}">${esc(info.name)}</span>
+              ${def.approval?.required ? `<span class="rt-gate-tag${def.approval.autoApprove ? ' auto' : ''}">${glyph('lock', 'inl')}${esc(latest?.approval ? t('승인됨') : t('승인'))}</span>` : ''}
+              ${dur ? `<span class="muted">${esc(dur)}</span>` : ''}
+              ${attempts.length > 1 ? `<span class="muted">· ${t('{n}회 시도', { n: attempts.length })}</span>` : ''}
+            </div>
           </div>
-          ${latest?.error ? `<p class="small rt-step-err">${esc(latest.error)}</p>` : ''}
-          ${arts.length ? `<div class="rt-artifacts">${arts.map((a) => `<a class="rt-art" href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.label)} ↗</a>`).join('')}</div>` : ''}
-          ${latest?.promptLength ? fold('prompt', `${t('이 단계에 전달된 프롬프트 보기')} (${latest.promptLength.toLocaleString()}${t('자')})`) : ''}
-          ${latest?.outputLength ? fold('output', `${t('단계 결과 전체 보기')} (${latest.outputLength.toLocaleString()}${t('자')}${latest.outputClipped ? ` · ${t('저장 한도로 일부 생략')}` : ''})`) : ''}
-        </div>`;
+        </button>`;
       };
 
-      // Build timeline HTML: round-grouped when loop is enabled, flat otherwise
-      let timelineHtml = '';
+      let mapHtml = '';
       if (loop) {
         const preSteps = snapSteps.slice(0, loop.fromStep);
         const postSteps = snapSteps.slice(loop.toStep + 1);
         const maxSeenRound = Math.max(curRound, ...(run.steps || []).map((s) => s.round || 1));
         const parts = [];
-
         if (preSteps.length) {
-          parts.push(`<div class="rt-timeline">${preSteps.map((def, i) => renderStepCard(def, i, attemptsByKey.get(`1:${i}`) || [])).join('')}</div>`);
+          parts.push(`<div class="rt-map-list">${preSteps.map((def, i) => renderMapNode(def, i, 1, attemptsByKey.get(`1:${i}`) || [])).join('')}</div>`);
         }
-
         for (let r = 1; r <= maxSeenRound; r++) {
           const checkAttempts = attemptsByKey.get(`${r}:${loop.checkStep}`) || [];
           const checkVerdict = checkAttempts.at(-1)?.verdict || null;
           const checkSource = checkAttempts.at(-1)?.verdictSource || null;
           const isExhaustedRound = run.status === 'paused' && run.pauseReason === 'loop_exhausted' && r === curRound;
-          const roundCards = [];
+          const roundNodes = [];
           for (let i = loop.fromStep; i <= loop.toStep; i++) {
             const def = snapSteps[i];
             const atts = attemptsByKey.get(`${r}:${i}`) || [];
@@ -1431,38 +1882,71 @@ export function createRoutinesUI(ctx) {
               if (checkVerdict === 'PASS') overrideStatus = 'skipped';
               else if (isExhaustedRound) overrideStatus = 'unexecuted';
             } else if (!atts.length && i < loop.checkStep && checkAttempts.length) {
-              overrideStatus = 'skipped'; // "Review new commit" re-enters a round at its check step
+              overrideStatus = 'skipped';
             }
-            roundCards.push(renderStepCard(def, i, atts, { overrideStatus }));
+            roundNodes.push(renderMapNode(def, i, r, atts, { overrideStatus }));
           }
           parts.push(`<div class="rt-round-group">
             <div class="rt-round-h">
               <b>${glyph('refresh', 'inl')}${t('라운드 {r}', { r })} <span class="muted">/ ${run.maxRounds}</span></b>
               ${checkVerdict ? verdictPill(checkVerdict, checkSource) : (r === curRound && run.status === 'running' ? statusPill('running') : '')}
             </div>
-            <div class="rt-timeline">${roundCards.join('')}</div>
+            <div class="rt-map-list">${roundNodes.join('')}</div>
           </div>`);
         }
-
         if (postSteps.length) {
-          const postCards = postSteps.map((def, offset) => {
-            const i = loop.toStep + 1 + offset;
-            // Post-loop step runs under whichever round exited the loop; gather all attempts across rounds
-            const allAtts = (run.steps || []).filter((s) => s.stepIndex === i);
-            return renderStepCard(def, i, allAtts);
-          }).join('');
           parts.push(`<div class="rt-round-group post">
             <div class="rt-round-h"><b>${glyph('lock', 'inl')}${t('루프 이후 단계')}</b></div>
-            <div class="rt-timeline">${postCards}</div>
+            <div class="rt-map-list">${postSteps.map((def, offset) => {
+              const i = loop.toStep + 1 + offset;
+              const allAtts = (run.steps || []).filter((s) => s.stepIndex === i);
+              return renderMapNode(def, i, curRound, allAtts);
+            }).join('')}</div>
           </div>`);
         }
-
-        timelineHtml = parts.join('');
+        mapHtml = parts.join('');
       } else {
-        timelineHtml = `<div class="rt-timeline">${snapSteps.map((def, i) => {
+        mapHtml = `<div class="rt-map-list">${snapSteps.map((def, i) => {
           const allAtts = (run.steps || []).filter((s) => s.stepIndex === i);
-          return renderStepCard(def, i, allAtts);
+          return renderMapNode(def, i, 1, allAtts);
         }).join('')}</div>`;
+      }
+
+      // Render Right Focus Panel for the selected step
+      let detailHtml = '';
+      if (focusDef) {
+        const stStatus = focusRow ? focusRow.status : (run.status === 'canceled' ? 'canceled' : 'pending');
+        const info = toolOf(focusDef.tool);
+        const dur = focusRow?.started && focusRow?.ended ? fmtDur(focusRow.ended - focusRow.started) : '';
+        const arts = focusRow?.artifacts || [];
+        detailHtml = `<div class="card rt-detail-card">
+          <div class="rt-step-head">
+            <span class="rt-step-num">${focusIdx + 1}</span>
+            <div class="rt-step-meta">
+              <div class="rt-step-title">
+                <b>${esc(focusDef.name)}</b>
+                ${loop && focusIdx >= loop.fromStep && focusIdx <= loop.toStep ? `<span class="flag">${t('라운드 {r}', { r: focusRound })}</span>` : ''}
+                ${statusPill(stStatus)}
+                ${focusRow?.verdict ? verdictPill(focusRow.verdict, focusRow.verdictSource) : ''}
+              </div>
+              <div class="m">
+                <span class="tool-badge ${esc(focusDef.tool)}">${esc(info.name)}</span>
+                ${focusDef.model ? `<span>${esc(focusDef.model)}</span>` : ''}
+                <span class="rt-perm-tag ${permTierClass(focusDef.tool, focusDef.perm)}">${esc(permSimpleLabel(focusDef.tool, focusDef.perm))}</span>
+                ${dur ? `<span>· ${esc(dur)}</span>` : ''}
+              </div>
+            </div>
+            ${focusRow?.sessionKey ? `<a class="btn sm ghost" href="${sessHref(focusRow.sessionKey)}">${t('세션 열기')}</a>` : ''}
+          </div>
+          ${focusRow?.error ? `<p class="small rt-step-err">${esc(focusRow.error)}</p>` : ''}
+          ${arts.length ? `<div class="rt-artifacts">${arts.map((a) => `<a class="rt-art" href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.label)} ↗</a>`).join('')}</div>` : ''}
+          ${stStatus === 'running' ? `<div class="rt-live-box"><span class="live-dot busy"></span><span>${t('AI가 이 단계를 실행하고 있어요…')}</span>${focusRow?.sessionKey ? `<a class="btn sm ghost" href="${sessHref(focusRow.sessionKey)}">${t('실시간 대화 보기')}</a>` : ''}</div>` : ''}
+          ${focusRow?.outputLength ? `<div class="rt-detail-out">
+            <div class="rt-detail-sec-h">${t('단계 결과')} <span class="muted">(${focusRow.outputLength.toLocaleString()}${t('자')}${focusRow.outputClipped ? ` · ${t('일부 생략')}` : ''})</span></div>
+            <div class="rt-out-body msg-ai" data-detail-out><div class="small muted">${t('불러오는 중…')}</div></div>
+          </div>` : (stStatus === 'pending' ? `<p class="small muted" style="margin:6px 0 0">${t('아직 실행 전 단계예요. 앞 단계가 끝나면 순서대로 실행돼요.')}</p>` : '')}
+          ${focusRow?.promptLength ? `<details class="rt-fold" data-detail-prompt-fold${openPromptFolds.has(focusRow.id) ? ' open' : ''}><summary>${t('이 단계에 전달된 프롬프트 보기')} (${focusRow.promptLength.toLocaleString()}${t('자')})</summary><div data-detail-prompt></div></details>` : ''}
+        </div>`;
       }
 
       const inputsEntries = Object.entries(run.inputs || {}).filter(([, val]) => String(val || '').trim());
@@ -1485,20 +1969,64 @@ export function createRoutinesUI(ctx) {
               ${['completed', 'failed', 'canceled'].includes(run.status) ? `<button type="button" class="btn sm ghost" data-act="rerun">${glyph('refresh', 'inl')}${t('다시 실행')}</button>` : ''}
             </div>
           </div>
-          ${inputsEntries.length ? `<details class="rt-fold" data-fold="run-inputs"${openFolds.has('run-inputs') ? ' open' : ''}><summary>${t('실행 입력값')} (${inputsEntries.length})</summary><div class="rt-kv">${inputsEntries.map(([k, val]) => `<div><code>${esc(k)}</code><pre>${esc(val)}</pre></div>`).join('')}</div></details>` : ''}
+          ${inputsEntries.length ? `<details class="rt-fold" data-run-inputs-fold${inputsFoldOpen ? ' open' : ''}><summary>${t('실행 입력값')} (${inputsEntries.length})</summary><div class="rt-kv">${inputsEntries.map(([k, val]) => `<div><code>${esc(k)}</code><pre>${esc(val)}</pre></div>`).join('')}</div></details>` : ''}
         </div>
-        ${bannerHtml}
-        <div class="section">
-          <div class="section-h"><h2>${t('단계 타임라인')}</h2><span class="count">${snapSteps.length}</span></div>
-          ${timelineHtml}
+
+        <div class="rt-run-split">
+          <div class="rt-run-map">
+            <div class="rt-map-h">${t('실행 흐름')}</div>
+            ${mapHtml}
+          </div>
+          <div class="rt-run-detail">
+            ${bannerHtml}
+            ${detailHtml}
+          </div>
         </div>`;
 
-      $$('details[data-step-id]', v).forEach((el) => {
-        el.addEventListener('toggle', () => { if (el.open) fillFold(el); });
-        if (el.open) fillFold(el);
+      // Auto-load focused step's output into the right panel
+      if (focusRow?.id && (focusRow.outputLength || focusRow.promptLength)) {
+        const outEl = $('[data-detail-out]', v);
+        const promptFold = $('[data-detail-prompt-fold]', v);
+        const promptBox = $('[data-detail-prompt]', v);
+        if (outEl) {
+          loadStepBody(focusRow).then((body) => {
+            if (!outEl.isConnected || !body) return;
+            outEl.innerHTML = md(body.outputText || '');
+          }).catch((e) => {
+            if (outEl.isConnected) outEl.innerHTML = `<div class="small muted">${esc(e.message)}</div>`;
+          });
+        }
+        if (promptFold && promptBox) {
+          const fillPrompt = async () => {
+            if (promptBox.dataset.loaded) return;
+            promptBox.innerHTML = `<div class="small muted">${t('불러오는 중…')}</div>`;
+            try {
+              const body = await loadStepBody(focusRow);
+              if (!promptBox.isConnected || !body) return;
+              promptBox.innerHTML = `<pre class="rt-code-full">${esc(body.renderedPrompt)}</pre>`;
+              promptBox.dataset.loaded = '1';
+            } catch (e) {
+              if (promptBox.isConnected) promptBox.innerHTML = `<div class="small muted">${esc(e.message)}</div>`;
+            }
+          };
+          promptFold.addEventListener('toggle', () => {
+            if (promptFold.open) { openPromptFolds.add(focusRow.id); fillPrompt(); }
+            else openPromptFolds.delete(focusRow.id);
+          });
+          if (promptFold.open) fillPrompt();
+        }
+      }
+      $('[data-run-inputs-fold]', v)?.addEventListener('toggle', (e) => { inputsFoldOpen = e.target.open; });
+
+      // Click left map step -> focus it in right panel
+      $$('[data-focus-key]', v).forEach((b) => {
+        b.onclick = () => {
+          selectedKey = b.dataset.focusKey;
+          paint({ force: true });
+        };
       });
 
-      // Bind actions: one request at a time, buttons disabled until it returns (a double tap must not launch twice)
+      // Bind actions (serialized, disabled while in-flight)
       const actBtns = () => $$('[data-act]', v).filter((b) => b.dataset.act !== 'rerun');
       if (busy) actBtns().forEach((b) => { b.disabled = true; });
       const callAct = async (endpoint, body = {}, onDone = null) => {
@@ -1507,6 +2035,7 @@ export function createRoutinesUI(ctx) {
         actBtns().forEach((b) => { b.disabled = true; });
         try {
           const res = await api(endpoint, { method: 'POST', body });
+          selectedKey = null; // return focus to the newly advancing step
           if (onDone) onDone(res);
         } catch (e) { toast(e.message, true); }
         busy = false;
@@ -1522,7 +2051,6 @@ export function createRoutinesUI(ctx) {
       on('out_full', () => callAct(runUrl('/continue'), { mode: 'continue', outputMode: 'full' }));
       on('skip_as_done', () => callAct(runUrl('/continue'), { mode: 'skip_as_done', forceContinue: true }));
       on('retry', () => callAct(runUrl('/continue'), { mode: 'retry', forceContinue: true }));
-      // Approvals carry the step and round this screen showed, so a screen left open can't approve a later gate.
       const shown = { stepIndex: det.stepIndex ?? run.currentStep, round: det.round ?? curRound };
       on('approve', () => callAct(runUrl('/continue'), { mode: 'approve', expectedSha: det.commit?.sha || det.reviewedCommit?.sha || '', ...shown }, (res) => {
         if (res?.run?.pauseReason === 'approval_stale') toast(t('새 커밋이 감지되어 승인이 보류되었어요'), true);

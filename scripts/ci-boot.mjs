@@ -12,12 +12,11 @@ selfIsolate(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 7499;
 const BASE = `http://127.0.0.1:${PORT}`;
-// Routines are a beta (#184): off unless BATON_BETA_ROUTINES=1, so a normal boot must not serve their API.
-const BETA_OFF = ['/api/routines', '/api/routines/context?cwd=~', '/api/routine-runs'];
-const ENDPOINTS = ['/api/instance', '/api/state', '/api/home', '/api/sessions', '/api/projects', '/api/setup', '/api/ports', '/api/ports?again=1', '/api/servers', '/api/repos', '/api/skills', '/api/workspaces/inspect?cwd=~', '/api/workspaces/targets?cwd=~', '/api/mcp', '/api/mcp/effective?cwd=~', '/api/mcp/presets', '/api/mcp/targets?tools=codex,opencode', '/api/mention?tool=claude&cwd=~', '/api/usage', '/api/limits', '/api/settings', '/api/trash', '/api/cleanup', '/api/events/after/0', '/i18n.js', '/'];
+// Routines (#184) are open as a Beta feature by default (can still be disabled with BATON_BETA_ROUTINES=0).
+const ENDPOINTS = ['/api/instance', '/api/state', '/api/home', '/api/sessions', '/api/projects', '/api/setup', '/api/ports', '/api/ports?again=1', '/api/servers', '/api/repos', '/api/skills', '/api/workspaces/inspect?cwd=~', '/api/workspaces/targets?cwd=~', '/api/mcp', '/api/mcp/effective?cwd=~', '/api/mcp/presets', '/api/mcp/targets?tools=codex,opencode', '/api/mention?tool=claude&cwd=~', '/api/routines', '/api/routines/context?cwd=~', '/api/routine-runs', '/api/usage', '/api/limits', '/api/settings', '/api/trash', '/api/cleanup', '/api/events/after/0', '/i18n.js', '/'];
 
 const server = spawn(process.execPath, ['--no-warnings', 'server/index.js'], {
-  cwd: ROOT, env: { ...process.env, BATON_PORT: String(PORT), BATON_NO_SHELL_ENV: '1', BATON_BETA_ROUTINES: '' }, stdio: ['ignore', 'pipe', 'pipe'],
+  cwd: ROOT, env: { ...process.env, BATON_PORT: String(PORT), BATON_NO_SHELL_ENV: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
 });
 let log = '';
 server.stdout.on('data', (c) => { log += c; });
@@ -38,7 +37,7 @@ try {
     try {
       const response = await fetch(BASE + ep, { signal: AbortSignal.timeout(90_000) });
       status = response.status;
-      if (ep === '/api/state' && (await response.json()).features?.routines !== false) throw new Error('routines beta is on by default');
+      if (ep === '/api/state' && (await response.json()).features?.routines !== true) throw new Error('routines beta should be on by default');
       if (ep === '/api/setup' || ep === '/api/instance') {
         const body = await response.json();
         if (body.port !== PORT) throw new Error(`wrong runtime port: ${body.port}`);
@@ -47,13 +46,6 @@ try {
     const ok = status === 200;
     if (!ok) failed++;
     console.log(`${ok ? '✓' : '✗'} ${ep} ${status} ${Date.now() - t0}ms`);
-  }
-  for (const ep of BETA_OFF) {
-    let status = 0;
-    try { status = (await fetch(BASE + ep, { signal: AbortSignal.timeout(30_000) })).status; } catch (e) { status = `ERR ${e.message}`; }
-    const ok = status === 404;
-    if (!ok) failed++;
-    console.log(`${ok ? '✓' : '✗'} ${ep} ${status} (beta off → 404)`);
   }
 } catch (e) {
   failed++;
