@@ -652,18 +652,30 @@ function assertSafeConfigTarget(absPath, allowedDir, home, t) {
   if (fs.existsSync(allowedDir) && !isInsideDir(realHome, realAllowed) && realAllowed !== path.resolve(allowedDir)) {
     throw new Error(t('홈 디렉터리 밖을 가리키는 링크는 열 수 없어요'));
   }
+  let lst;
   try {
-    const lst = fs.lstatSync(absPath);
-    if (lst.isDirectory()) throw new Error(t('디렉터리는 편집할 수 없어요'));
-    if (lst.isSymbolicLink()) {
-      const real = fs.realpathSync(absPath);
-      if (!isInsideDir(realAllowed, real) && !isInsideDir(realHome, real)) {
+    lst = fs.lstatSync(absPath);
+  } catch (e) {
+    if (e?.code === 'ENOENT') return absPath;
+    throw e;
+  }
+  if (lst.isDirectory()) throw new Error(t('디렉터리는 편집할 수 없어요'));
+  if (lst.isSymbolicLink()) {
+    let real;
+    try {
+      real = fs.realpathSync(absPath);
+    } catch (e) {
+      if (e?.code !== 'ENOENT') throw e;
+      const linkTarget = path.resolve(path.dirname(absPath), fs.readlinkSync(absPath));
+      if (!isInsideDir(realAllowed, linkTarget) && !isInsideDir(realHome, linkTarget)) {
         throw new Error(t('홈 디렉터리 밖을 가리키는 링크는 열 수 없어요'));
       }
-      return real;
+      return linkTarget;
     }
-  } catch (e) {
-    if (e?.code !== 'ENOENT') throw e;
+    if (!isInsideDir(realAllowed, real) && !isInsideDir(realHome, real)) {
+      throw new Error(t('홈 디렉터리 밖을 가리키는 링크는 열 수 없어요'));
+    }
+    return real;
   }
   return absPath;
 }

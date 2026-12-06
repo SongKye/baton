@@ -309,7 +309,7 @@ assert.equal(store.updateSettings({ defaultPerm: 'native' }).defaultPerm, 'nativ
   assert.equal(ocSave.ok, true);
   assert.throws(() => perms.writeCliPermConfig('opencode', 'opencode.jsonc', '{ broken', { home: fakeHome, env: process.env }), /JSON/);
 
-  // Symlink pointing outside home is rejected
+  // Symlink (existing or dangling) pointing outside home is rejected
   const outsideFile = path.join(path.dirname(fakeHome), 'outside-secret.json');
   await fs.writeFile(outsideFile, '{"secret":true}');
   const agySettings = path.join(fakeHome, '.gemini', 'antigravity-cli', 'settings.json');
@@ -317,8 +317,19 @@ assert.equal(store.updateSettings({ defaultPerm: 'native' }).defaultPerm, 'nativ
   await fs.symlink(outsideFile, agySettings);
   assert.throws(() => perms.readCliPermConfig('agy', 'settings.json', { home: fakeHome, env: process.env }), /링크/);
   assert.throws(() => perms.writeCliPermConfig('agy', 'settings.json', '{}', { home: fakeHome, env: process.env }), /링크/);
+  await fs.unlink(outsideFile); // now a dangling symlink outside home
+  assert.throws(() => perms.readCliPermConfig('agy', 'settings.json', { home: fakeHome, env: process.env }), /링크/);
+  assert.throws(() => perms.writeCliPermConfig('agy', 'settings.json', '{}', { home: fakeHome, env: process.env }), /링크/);
   await fs.unlink(agySettings);
-  await fs.unlink(outsideFile);
+
+  // Valid dotfiles symlink inside home is preserved on write
+  const dotTarget = path.join(fakeHome, 'dotfiles-agy-settings.json');
+  await fs.writeFile(dotTarget, '{"permissions":{}}');
+  await fs.symlink(dotTarget, agySettings);
+  perms.writeCliPermConfig('agy', 'settings.json', '{"permissions":{"allow":[]}}', { home: fakeHome, env: process.env });
+  assert((await fs.lstat(agySettings)).isSymbolicLink(), 'in-home dotfiles symlink must be preserved');
+  assert((await fs.readFile(dotTarget, 'utf8')).includes('"allow"'), 'dotfiles symlink target must receive update');
+  await fs.unlink(agySettings);
 }
 
 console.log('PASS: permissions catalog, validation, Codex config respect, DNS filter, status summaries, settings, config file API');

@@ -5747,7 +5747,10 @@ async function viewSettings() {
     toast(t('저장했어요'));
     if (k === 'memoryTool' || k === 'defaultPerm') viewSettings();
   }));
-  $$('[data-perm-open]', v).forEach((b) => (b.onclick = () => openPermConfigSheet(b.dataset.permOpen, () => viewSettings())));
+  $$('[data-perm-open]', v).forEach((b) => (b.onclick = async () => {
+    const changed = await openPermConfigSheet(b.dataset.permOpen);
+    if (changed && v.isConnected) viewSettings();
+  }));
   $$('[data-perm-ai]', v).forEach((b) => (b.onclick = () => openPermAiHelp(b.dataset.permAi)));
   $('#clear-tool-perms', v) && ($('#clear-tool-perms', v).onclick = async () => {
     await api('/api/settings', { body: { toolPerms: {} } });
@@ -6416,24 +6419,25 @@ function openPermAiHelp(tool, fileMeta = null) {
   const cwd = G.state?.settings?.defaultCwd || G.state?.defaultCwd || '~';
   openPrefilledNewSession(cwd, prompt, tool);
 }
-async function openPermConfigSheet(tool, onSaved) {
+async function openPermConfigSheet(tool) {
   let data;
   try {
     data = await api(`/api/permissions/config/${encodeURIComponent(tool)}`);
   } catch (e) {
     toast(e.message || t('설정 파일을 불러오지 못했어요'));
-    return;
+    return false;
   }
   let curFile = data.file;
   let files = data.files || [curFile];
   let savedText = curFile.content || '';
+  let changed = false;
   const placeholderFor = (fmt) => {
     if (fmt === 'toml') return '# sandbox_mode = "workspace-write"\n# [sandbox_workspace_write]\n# network_access = false';
     if (fmt === 'rules') return '# prefix_rule(pattern=["git", "push"], decision="forbidden")';
     if (tool === 'opencode') return '{\n  "permission": {}\n}';
     return '{\n  "permissions": {\n    "allow": [],\n    "deny": []\n  }\n}';
   };
-  sheet({
+  await sheet({
     title: t('{name} 권한 설정 파일', { name: toolOf(tool).name }),
     className: 'perm-cfg-sheet',
     closable: true,
@@ -6505,6 +6509,7 @@ async function openPermConfigSheet(tool, onSaved) {
 
       saveBtn.onclick = async () => {
         saveBtn.disabled = true;
+        selEl.disabled = true;
         errEl.hidden = true;
         errEl.textContent = '';
         try {
@@ -6513,19 +6518,21 @@ async function openPermConfigSheet(tool, onSaved) {
           });
           curFile = { ...curFile, exists: true, content: taEl.value };
           savedText = taEl.value;
+          changed = true;
           noteEl.hidden = true;
           toast(res.backedUp ? t('저장했어요 (기존 파일은 .bak으로 백업됨)') : t('저장했어요'));
           await loadState();
-          onSaved?.();
         } catch (e) {
           errEl.textContent = e.message || t('저장하지 못했어요');
           errEl.hidden = false;
         } finally {
           saveBtn.disabled = false;
+          selEl.disabled = false;
         }
       };
     },
   });
+  return changed;
 }
 function openAddServerSheet(opts = '', onDone) {
   const cfg = typeof opts === 'string' ? { cwd: opts } : (opts || {});
