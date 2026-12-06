@@ -100,6 +100,8 @@ export function oneLine(s) {
 export function cleanPrompt(s) {
   if (!s) return '';
   return String(s)
+    // Claude wraps the user's text after a slash command in <command-args>.
+    .replace(/(<command-name>\/[^<>\s]+<\/command-name>)\s*<command-args>([\s\S]*?)<\/command-args>/g, '$1 $2')
     .replace(/<(system-reminder|environment_context|user_instructions|command-message|command-args|local-command-stdout|local-command-caveat|INSTRUCTIONS|ide_opened_file|ide_selection|baton-memory|baton-workspace)[^>]*>[\s\S]*?<\/\1>/g, '')
     .replace(/\s*<baton-(?:memory|workspace)[^>]*>[\s\S]*$/g, '')
     .replace(/<command-name>([\s\S]*?)<\/command-name>/g, '$1')

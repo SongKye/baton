@@ -13,6 +13,7 @@ selfIsolate(import.meta.url);
 const { mentionFiles } = await import('../server/mention.js');
 const { pickableSkills, invalidateSkills } = await import('../server/skills.js');
 const { CODEX_HOME } = await import('../server/env.js');
+const { readClaude } = await import('../server/sources/claude.js');
 
 const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'baton-mention-'));
 const w = async (rel, text = 'x') => { await fsp.mkdir(path.dirname(path.join(tmp, rel)), { recursive: true }); await fsp.writeFile(path.join(tmp, rel), text); };
@@ -145,6 +146,23 @@ try {
     const out = applyMentionInsert(v, tok, 'claude', { kind: 'skill', x: { name: 'review' } });
     assert.equal(out.value, '/review PR 봐줘', 'Claude start-of-prompt keeps /skill');
     assert.equal(out.value.slice(out.caret), 'PR 봐줘');
+  }
+  {
+    // Claude stores the skill invocation and its arguments in separate tags in the saved transcript.
+    const v = '@rev PR 봐줘\n테스트 결과도 확인해줘';
+    const { value } = applyMentionInsert(v, { start: 0, end: 4, q: 'rev' }, 'claude', { kind: 'skill', x: { name: 'review' } });
+    const saved = [
+      `<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>${value.slice('/review '.length)}\n\n<baton-memory>injected notes</baton-memory>\n\n<baton-workspace>workspace instructions</baton-workspace></command-args>`,
+      '<command-message>review</command-message>\n<command-name>/review</command-name>',
+      '「github」 MCP로 PR 봐줘',
+    ];
+    await w('claude.jsonl', saved.map((text) => JSON.stringify({ type: 'user', message: { content: text } })).join('\n'));
+    const messages = await readClaude(path.join(tmp, 'claude.jsonl'));
+    assert.deepEqual(messages.map(({ role, text }) => ({ role, text })), [
+      { role: 'user', text: value },
+      { role: 'user', text: '/review' },
+      { role: 'user', text: saved[2] },
+    ], 'reloaded chats preserve skill arguments and plain MCP mentions');
   }
   {
     const v = '이 PR을 @rev 로 점검해줘';
