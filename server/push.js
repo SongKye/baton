@@ -1,7 +1,11 @@
 // Web Push (VAPID) — works on iOS 16.4+ when Baton is added to the home screen.
-import { generateVAPIDKeys, sendNotification, setVapidDetails } from 'web-push';
+import * as webPushModule from 'web-push';
 import { getKV, setKV, listPushSubs, removePushSub, addEvent } from './store.js';
 import { tr } from './i18n.js';
+
+// web-push 4 is ESM with named exports; 3.x is CommonJS (exports live on `default`).
+// Supporting both keeps the server booting if code is updated before `npm ci` runs.
+const { generateVAPIDKeys, sendNotification, setVapidDetails } = webPushModule.default ?? webPushModule;
 
 let keys = getKV('vapid');
 if (!keys) {
