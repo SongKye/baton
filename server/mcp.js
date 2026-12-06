@@ -18,8 +18,8 @@ import { getKV, setKV } from './store.js';
 import { runCli, IS_WIN, IS_MAC } from './platform.js';
 import { binFor } from './tools.js';
 import { childEnv } from './runner.js';
+import { OPENCODE_CONFIG_DIR, opencodeConfigFiles, stripJsonc } from './opencode-config.js';
 
-const XDG_CONFIG = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
 export const CLAUDE_JSON = process.env.CLAUDE_CONFIG_DIR ? path.join(CLAUDE_HOME, '.claude.json') : path.join(HOME, '.claude.json');
 const MANAGED = IS_WIN ? 'C:\\Program Files\\ClaudeCode\\managed-mcp.json'
   : IS_MAC ? '/Library/Application Support/ClaudeCode/managed-mcp.json' : '/etc/claude-code/managed-mcp.json';
@@ -40,18 +40,6 @@ function cached(file, parse) {
 export const readJson = (f) => cached(f, (t) => JSON.parse(t));
 /** JSON with comments / trailing commas (opencode.jsonc, VS Code-style files). */
 export const readJsonc = (f) => cached(f, (t) => JSON.parse(stripJsonc(t)));
-export function stripJsonc(t) {
-  let out = '', i = 0, str = false;
-  while (i < t.length) {
-    const c = t[i];
-    if (str) { out += c; if (c === '\\') { out += t[i + 1] || ''; i += 2; continue; } if (c === '"') str = false; i++; continue; }
-    if (c === '"') { str = true; out += c; i++; continue; }
-    if (c === '/' && t[i + 1] === '/') { while (i < t.length && t[i] !== '\n') i++; continue; }
-    if (c === '/' && t[i + 1] === '*') { i = t.indexOf('*/', i + 2); i = i < 0 ? t.length : i + 2; continue; }
-    out += c; i++;
-  }
-  return out.replace(/,(\s*[}\]])/g, '$1');
-}
 const readToml = (f) => cached(f, parseToml);
 export const isServer = (v) => v && typeof v === 'object' && !Array.isArray(v) && Boolean(v.type || v.command || v.url || v.serverUrl || v.httpUrl);
 /** OpenCode keeps servers under "mcp" (until 2026) or "mcp.servers" (V2, next to "mcp.timeout"). */
@@ -323,8 +311,7 @@ function globalServers() {
   out.push(...entriesOf(serversOfMcpJson(readJson(ag)), { tool: 'agy', scope: 'user', scopeLabel: L.user(), file: ag }));
   out.push(...agyPlugins(path.join(AGY_CONFIG, 'plugins')));
   // ---- OpenCode
-  for (const f of ['opencode.json', 'opencode.jsonc', 'config.json']) {
-    const p = path.join(XDG_CONFIG, 'opencode', f);
+  for (const p of [...opencodeConfigFiles(), path.join(OPENCODE_CONFIG_DIR, 'config.json')]) {
     out.push(...entriesOf(opencodeServers(readJsonc(p)), { tool: 'opencode', scope: 'user', scopeLabel: L.user(), file: p }));
   }
   return out;
@@ -363,8 +350,7 @@ function folderServers(dir, label) {
   // ---- Antigravity (workspace plugins)
   for (const root of ['.agents', '.agent']) out.push(...agyPlugins(path.join(dir, root, 'plugins'), { scopeLabel: L.project(label), scope: 'project', project: dir }));
   // ---- OpenCode
-  for (const f of ['opencode.json', 'opencode.jsonc', path.join('.opencode', 'opencode.json')]) {
-    const p = path.join(dir, f);
+  for (const p of opencodeConfigFiles(dir)) {
     out.push(...entriesOf(opencodeServers(readJsonc(p)), { ...base, tool: 'opencode', file: p }));
   }
   // servers switched off with /mcp in this folder

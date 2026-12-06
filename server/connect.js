@@ -5,10 +5,9 @@
 //   Claude Code -> ~/.claude/settings.json  "env" block
 //   Codex       -> ~/.codex/config.toml      model_provider + [model_providers.baton] (Responses API)
 //                  or `codex login --with-api-key` for a plain OpenAI key
-//   OpenCode    -> ~/.config/opencode/opencode.json  provider via @ai-sdk/openai-compatible (chat API)
+//   OpenCode    -> ~/.config/opencode/opencode.json(c)  provider via @ai-sdk/openai-compatible (chat API)
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { CLAUDE_HOME, CODEX_HOME } from './env.js';
 import { getKV, setKV } from './store.js';
@@ -17,6 +16,7 @@ import { runCli } from './platform.js';
 import { oneShot } from './runner.js';
 import { resetProviderCache } from './providers.js';
 import { tr } from './i18n.js';
+import { opencodeConfigFile, writeOpencodeConfig } from './opencode-config.js';
 
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 async function backup(file) {
@@ -113,28 +113,24 @@ async function connectCodex(kind, f) {
   return { file, envKey: f.apiKey ? envKey : null };
 }
 
-async function connectOpencode(kind, f) {
+function connectOpencode(kind, f) {
   if (kind !== 'server') throw new Error('unknown kind');
-  const dir = process.platform === 'win32' ? path.join(os.homedir(), '.config', 'opencode') : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'opencode');
-  const file = path.join(dir, 'opencode.json');
-  const cur = readJson(file) || { $schema: 'https://opencode.ai/config.json' };
+  const file = opencodeConfigFile();
   const model = need(f.model, 'Model');
   const id = 'baton';
-  cur.provider = { ...(cur.provider || {}), [id]: {
+  const provider = {
     npm: '@ai-sdk/openai-compatible', name: f.name?.trim() || 'Custom server',
     options: { baseURL: need(f.baseUrl, 'Base URL').replace(/\/+$/, ''), ...(f.apiKey ? { apiKey: f.apiKey.trim() } : {}) },
     models: { [model]: { name: model } },
-  } };
-  cur.model = `${id}/${model}`;
-  await fsp.mkdir(dir, { recursive: true });
-  await backup(file);
-  await fsp.writeFile(file, JSON.stringify(cur, null, 2) + '\n');
+  };
+  const suffix = `.baton-backup-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
+  writeOpencodeConfig(file, () => [[['provider', id], provider], [['model'], `${id}/${model}`]], suffix);
   return { file };
 }
 
 export async function connect(tool, kind, fields = {}) {
   const r = tool === 'claude' ? await connectClaude(kind, fields) : tool === 'codex' ? await connectCodex(kind, fields)
-    : tool === 'opencode' ? await connectOpencode(kind, fields) : (() => { throw new Error('unsupported tool'); })();
+    : tool === 'opencode' ? connectOpencode(kind, fields) : (() => { throw new Error('unsupported tool'); })();
   resetProviderCache();
   return r;
 }
