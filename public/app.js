@@ -1,6 +1,7 @@
 // Baton — mobile-first PWA front-end (no build step).
 import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=5';
 import { createRoutinesUI } from './routines.js?v=7';
+import { createTerminalDock } from './terminal.js?v=1';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
 const $ = (s, el = document) => el.querySelector(s);
@@ -8,6 +9,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const app = $('#app');
 let WS = null;
 let ROUTINES = null;
+let TERM = null; // web terminal dock (#164)
 app.addEventListener('error', (event) => {
   if (event.target.matches?.('.uimgs a img')) event.target.closest('a').hidden = true;
 }, true);
@@ -120,6 +122,7 @@ const GLYPH = {
   brain: '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/>',
   clipboard: '<rect x="6" y="4.5" width="12" height="16" rx="2"/><path d="M9.5 4.5V3.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1"/>',
   code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
+  terminal: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15H17"/>',
   sliders: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/>',
   layers: '<path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/>',
   eye: '<path d="M2.5 12c1.7-3.6 5.2-6 9.5-6s7.8 2.4 9.5 6c-1.7 3.6-5.2 6-9.5 6s-7.8-2.4-9.5-6z"/><circle cx="12" cy="12" r="2.6"/>',
@@ -2950,6 +2953,7 @@ async function viewProject([id]) {
         { value: 'rename', icon: glyph('edit'), label: t('이름 바꾸기') },
         { value: 'note', icon: glyph('doc'), label: p.note ? t('메모 고치기') : t('메모 남기기'), desc: t('다음에 돌아왔을 때 볼 메모 (메모를 눌러도 고칠 수 있어요)') },
         ...(p.missing ? [] : [{ value: 'server', icon: glyph('server'), label: t('개발 서버 띄우기'), desc: t('AI에게 실행 요청을 작성하거나 직접 등록해요') }]),
+        ...(p.missing ? [] : [{ value: 'terminal', icon: glyph('terminal'), label: t('이 폴더에서 터미널 열기'), desc: shortPath(p.path) }]),
         { value: 'mute', icon: glyph(p.muted ? 'bell' : 'bellOff'), label: p.muted ? t('이 프로젝트 알림 다시 켜기') : t('이 프로젝트 알림 끄기'), desc: p.muted ? t('세션 응답이 끝날 때마다 다시 알려줘요') : t('이 프로젝트의 모든 세션은 끝나도 알리지 않아요 (알림함에는 남아요)') },
         { value: 'archive', icon: ICON.box, label: p.archived ? t('목록에 다시 보이기') : t('목록에서 숨기기 (보관)'), desc: p.archived ? t('프로젝트 목록과 홈에 다시 표시해요') : t('프로젝트 목록 「보관」에서 언제든 다시 꺼낼 수 있어요') },
       ]);
@@ -2957,6 +2961,7 @@ async function viewProject([id]) {
       else if (act === 'rename') { const n = await promptSheet(t('프로젝트 이름'), p.name); if (n !== undefined) await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { name: n } }); }
       else if (act === 'note') { if (!matchMedia('(min-width: 1100px)').matches) setMtab('work'); $('#pnote').scrollIntoView({ behavior: 'smooth', block: 'center' }); return editNote(); }
       else if (act === 'server') { openAddServerSheet({ cwd: p.path, runningPorts: runningServers.map((x) => x.port) }, () => load()); return; }
+      else if (act === 'terminal') { await TERM.open(p.path); return; }
       else if (act === 'mute') { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { muted: !p.muted } }); toast(p.muted ? t('알림을 다시 켰어요') : t('이 프로젝트 알림을 껐어요')); }
       else if (act === 'archive') { await api(`/api/projects/${encodeURIComponent(id)}/meta`, { body: { archived: !p.archived } }); toast(p.archived ? t('목록에 다시 보이게 했어요') : t('목록에서 숨겼어요 (프로젝트 목록 「보관」에서 다시 꺼낼 수 있어요)')); }
       else return;
@@ -3379,6 +3384,7 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
       label: s.workspace ? t('VS Code로 작업 공간 열기') : t('VS Code로 프로젝트 열기'),
       desc: s.workspace ? `${s.workspace.current || s.workspace.branch} · ${s.cwd}` : (s.cwd || s.project),
     }] : []),
+    ...(!readOnly && (s.cwd || s.project) ? [{ value: 'terminal', icon: glyph('terminal'), label: t('이 폴더에서 터미널 열기'), desc: s.cwd || s.project }] : []),
     { value: 'mcp', icon: glyph('plug'), label: t('MCP 서버 보기'), desc: t('이 세션이 불러오는 MCP와 실제로 호출한 도구') },
     { value: 'move', icon: glyph('folder'), label: t('작업 폴더 옮기기'), desc: s.moved ? t('지금: {p}', { p: s.cwd }) : t('실제 작업하는 프로젝트 폴더로 이 세션을 옮겨요') },
     ...(!readOnly && !s.workspace && s.cwd && s.inGit !== false ? [{ value: 'wsSplit', icon: glyph('branch'), label: t('새 작업 공간으로 분리'), desc: t('이 대화를 별도 폴더·브랜치로 옮겨서 다른 AI와 섞이지 않게 이어가요') }] : []),
@@ -3410,6 +3416,7 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
   else if (act === 'schedule') { if (await scheduleSheet(s)) after?.(); return; }
   else if (act === 'mcp') { await mcpSessionSheet(s); return; }
   else if (act === 'vscode') { await openInVscode(s.cwd || s.project); return; }
+  else if (act === 'terminal') { await TERM.open(s.cwd || s.project); return; }
   else if (act === 'move') { if (await moveSessionSheet(s)) after?.(); return; }
   else if (act === 'wsSplit') { splitWorkspaceSheet(s, () => after?.()); return; }
   else if (act === 'wsRemove') { removeWorkspaceSheet(s.workspace, () => after?.()); return; }
@@ -6895,8 +6902,10 @@ async function viewSkills(_, params) {
     if (fd) fd.ontoggle = () => { if (!q.trim() && !f.used) store.set('fold:sk-sys', fd.open); };
   };
   v.innerHTML = `<a class="card tool-card sk-new" href="#/skills/new"><div class="ti">${glyph('spark')}</div><div class="tb"><b>${t('새 스킬 만들기')}</b><span>${t('하고 싶은 일을 말로 설명하면 AI가 스킬을 써서 등록해줘요')}</span></div><span class="muted">›</span></a>
+    <a class="card tool-card sk-new sk-term" href="#/skills" id="skterm"><div class="ti">${glyph('terminal')}</div><div class="tb"><b>${t('터미널에서 스킬 설치')}</b><span>${t('외부 스킬의 설치 명령(npx skills add …, claude plugin install …)을 그대로 입력해요. 설치한 스킬은 이 목록에 바로 나타나요')}</span></div><span class="muted">›</span></a>
     ${searchBox('skq', q, t('스킬 이름·설명·위치 검색'))}<div class="chips" id="skf"></div><div id="sklist"></div>`;
   $('#skq').oninput = (e) => { q = e.target.value; sessionStorage.setItem('skq', q); draw(); };
+  $('#skterm').onclick = (e) => { e.preventDefault(); TERM.open(G.state?.defaultCwd || '~'); };
   const chips = () => {
     const has = new Set(d.skills.map((s) => s.tool));
     $('#skf').innerHTML = [['', t('전체')], ...TOOL_IDS().filter((k) => k === f.tool || has.has(k) || INSTALLED().includes(k)).map((k) => [k, TOOL[k].name])].map(([k, l]) => `<button class="chip ${f.tool === k ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')
@@ -9129,6 +9138,12 @@ WS = createDesktopWorkspace({
   app, G, TOOL, ICON, glyph, t, esc, ago, projectName, api, toast, sheet, pick, searchPick, folderPicker, store,
   mountChatPane, mountNewChatPane, mountProjectDrawer, drawRunPill, render, isKeyboardField,
 });
+TERM = createTerminalDock({
+  $, esc, t, api, toast, pick,
+  defaultCwd: () => G.state?.defaultCwd || '~',
+  // skills installed from the terminal show up as soon as it closes
+  onClosed: () => { if (/^#\/skills$/.test((location.hash || '').split('?')[0])) render(); },
+});
 ROUTINES = createRoutinesUI({
   G, $, $$, esc, t, api, toast, shell, sheet, pick, promptSheet, folderPicker,
   TOOL, toolOf, INSTALLED, TOOL_IDS, ICON, glyph, md, ago, fmtDur, shortPath, projectName,
@@ -9163,4 +9178,5 @@ pushStatus().then((p) => { desk.pushOn = Boolean(p.sub); }).catch(() => {});
   if (G.state && !G.state.settings?.setupDone && !(G.state.tools || []).some((x) => x.installed) && !location.hash.startsWith('#/setup')) location.hash = '#/setup';
   await render();
   settleViewport({ force: true });
+  TERM.restore().catch(() => {});
 })();

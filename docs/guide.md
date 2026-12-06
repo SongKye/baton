@@ -6,7 +6,7 @@
 
 - [Install and reopen Baton](#quick-start) · [Windows / WSL](#windows-install-in-wsl-step-by-step)
 - [Supported CLIs](#supported-clis) · [Models and company accounts](#bring-your-own-model)
-- [MCP servers](#mcp-servers) · [Phone access](#use-it-from-your-phone)
+- [MCP servers](#mcp-servers) · [Terminal](#terminal) · [Phone access](#use-it-from-your-phone)
 - [Agent questions](#questions-from-the-agent) · [Working folders](#working-folders) · [Appearance](#look-and-feel)
 - [Updates](#updates) · [How it works](#how-it-works) · [Troubleshooting](#troubleshooting)
 
@@ -151,6 +151,17 @@ On a server's page, **Test connection** checks an existing server the same way, 
 - **What did it actually use?** Calls are read from Claude Code and Codex transcripts: count, tools, last used, and which sessions used them. Servers nobody calls just cost context.
 - **Is it connected?** ↻ / *Check connections* runs `claude mcp list` in that folder. Sessions started from Baton also record each server's status, and a failed or unauthenticated server is flagged while the reply streams.
 - Environment variables and header values are never shown in the browser, and token-looking arguments and URL parameters are masked.
+
+## Terminal
+
+Open a real terminal along the bottom of Baton. Run a skill or plugin install command (`npx skills add …`, `claude plugin install …`, `codex plugin add …`) or a quick check without going to a terminal on the PC.
+
+- **Where** — **Tools → Skills → Install skills from a terminal** (your default folder), **⋯ → Open a terminal in this folder** in a chat, or the same item in a project's **⋯** menu. Baton asks to confirm only the first time.
+- It works like a terminal on the PC: arrow-key menus, answering prompts, Ctrl+C and sign-in screens. On a phone, the buttons on top send Esc, Tab, Ctrl+C and the arrow keys.
+- Terminals keep running when you go to another page or reload, and come back folded at the bottom. `+` opens another terminal in the same folder, and `×` on a tab ends that terminal and anything running in it. Drag the top edge to change the height.
+- Skills and MCP servers you install show up in Tools right away.
+- It runs on the computer running Baton, with your account's permissions. It also works from devices connected remotely, such as your phone, so only run commands from sources you trust. Requests another website tries to send through your browser are refused. Restarting Baton ends open terminals.
+- Works on Linux, WSL and macOS (with `python3` the terminal follows the panel size; without it, Baton uses the `script` command). Not available yet when Baton runs on Windows without WSL.
 
 ## Use it from your phone
 

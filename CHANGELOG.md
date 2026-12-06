@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **A terminal inside Baton.** Open a real terminal along the bottom of the page from **Tools → Skills → Install skills from a terminal**, or **⋯ → Open a terminal in this folder** in a chat or project, and run skill or plugin install commands (`npx skills add …`, `claude plugin install …`) without leaving Baton. Arrow-key menus, prompts and Ctrl+C work as in a normal terminal, phones get Esc, Tab, Ctrl+C and arrow-key buttons, and terminals keep running across pages and reloads. Installed skills and MCP servers show up in Tools right away. Baton asks to confirm the first time. Works on Linux, WSL and macOS.
+
 ## [0.17.0] - 2026-12-06
 
 ### Added

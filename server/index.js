@@ -22,6 +22,7 @@ import { listPorts, listPortsCached, invalidatePorts, shareToPhone, unshare, sto
 import { listServers, startServer, stopServer, removeServer, addServer, pinServer, serverLogs, serverStatus, validateProposal, launchProposal, prepareServerPhone, observe as observeServers, startServerWatch } from './servers.js';
 import { projectServices, reposReport, addLink, removeLink } from './links.js';
 import { skillsReport, skillDetail, pickableSkills, projectSkills } from './skills.js';
+import { terminalBackend, listTerminals, getTerminal, openTerminal, writeTerminal, resizeTerminal, closeTerminal, publicTerminal, outputSince } from './terminal.js';
 import { targetsPreview, startDraft, draftStatus, cancelDraft, saveSkill, skillSource, copySkill, deleteSkill } from './skill-create.js';
 import { mentionFiles } from './mention.js';
 import { mcpReport, mcpDetail, mcpEffective, checkMcp, invalidateMcp, mcpForPicker } from './mcp.js';
@@ -60,6 +61,10 @@ const PUBLIC = path.join(ROOT, 'public');
 const VENDOR = {
   '/vendor/marked.js': path.join(ROOT, 'node_modules/marked/lib/marked.umd.js'),
   '/vendor/purify.js': path.join(ROOT, 'node_modules/dompurify/dist/purify.min.js'),
+  // web terminal (#164), loaded only when a terminal opens
+  '/vendor/xterm.js': path.join(ROOT, 'node_modules/@xterm/xterm/lib/xterm.js'),
+  '/vendor/xterm.css': path.join(ROOT, 'node_modules/@xterm/xterm/css/xterm.css'),
+  '/vendor/xterm-fit.js': path.join(ROOT, 'node_modules/@xterm/addon-fit/lib/addon-fit.js'),
 };
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 
@@ -185,6 +190,55 @@ route('POST', '/api/setup/jobs', async (req) => {
   catch (e) { return [400, { error: e.message }]; }
 });
 route('GET', '/api/setup/jobs', async () => ({ jobs: runningJobs() }));
+
+// ---------- web terminal (#164): a real shell on this PC, shown in the browser ----------
+/**
+ * The terminal runs whatever it is sent, so on top of the usual login check it refuses what another website could
+ * make the browser send: a JSON body forces a CORS preflight (Baton never answers those), and a page that rebinds its
+ * own domain to 127.0.0.1 still sends its own Host. Requests through Tailscale serve already carry a checked login.
+ */
+function sameSiteHost(req) {
+  if (req.headers['tailscale-user-login']) return true;
+  const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1').toLowerCase();
+  if (!['localhost', '127.0.0.1', '::1'].includes(host)) return false;
+  if (req.headers.origin) { try { if (new URL(req.headers.origin).host !== req.headers.host) return false; } catch { return false; } }
+  return true;
+}
+const sameSiteJson = (req) => /^application\/json\b/i.test(String(req.headers['content-type'] || '')) && sameSiteHost(req);
+const FORBIDDEN = [403, { error: 'forbidden' }];
+
+route('GET', '/api/terminals', async () => {
+  const be = terminalBackend();
+  return { supported: Boolean(be.kind), reason: be.reason || null, ack: store.getSettings().terminalAck === true, defaultCwd: defaultCwd(), terminals: listTerminals() };
+});
+route('POST', '/api/terminals', async (req) => {
+  if (!sameSiteJson(req)) return FORBIDDEN;
+  const b = await body(req);
+  // the first terminal ever asks once (what it can do, that it also works from the phone); later ones just open
+  if (store.getSettings().terminalAck !== true) {
+    if (b.ack !== true) return [409, { error: 'confirm first', needAck: true }];
+    store.updateSettings({ terminalAck: true });
+  }
+  let cwd;
+  try { cwd = resolveCwd(String(b.cwd || defaultCwd())); } catch (e) { return [400, { error: e.message }]; }
+  try { return { terminal: publicTerminal(openTerminal(cwd, { rows: b.rows, cols: b.cols })) }; }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('POST', '/api/terminals/:id/input', async (req, url, { id }) => {
+  if (!sameSiteJson(req)) return FORBIDDEN;
+  const data = (await body(req)).data;
+  if (typeof data !== 'string' || data.length > 1_000_000) return [400, { error: 'bad input' }];
+  return { ok: writeTerminal(id, data) };
+});
+route('POST', '/api/terminals/:id/resize', async (req, url, { id }) => {
+  if (!sameSiteJson(req)) return FORBIDDEN;
+  const b = await body(req);
+  return { ok: resizeTerminal(id, b.rows, b.cols) };
+});
+route('POST', '/api/terminals/:id/close', async (req, url, { id }) => {
+  if (!sameSiteJson(req)) return FORBIDDEN;
+  return { ok: closeTerminal(id) };
+});
 route('POST', '/api/setup/jobs/:id/input', async (req, url, { id }) => ({ ok: jobInput(id, (await body(req)).text || '') }));
 route('POST', '/api/setup/jobs/:id/stop', async (req, url, { id }) => ({ ok: stopJob(id) }));
 
@@ -1327,6 +1381,7 @@ route('GET', '/api/limits', async (req, url) => allLimits({ force: url.searchPar
 route('GET', '/api/settings', async () => store.getSettings());
 route('POST', '/api/settings', async (req) => {
   const patch = await body(req);
+  delete patch.terminalAck; // only the terminal's own confirmation sets it
   if (patch.defaultCwd !== undefined && patch.defaultCwd !== '') {
     try {
       if (typeof patch.defaultCwd !== 'string') throw new Error();
@@ -1353,6 +1408,21 @@ function streamJob(req, res, id, from) {
   job.listeners.add(listener);
   const ping = setInterval(() => res.write(': ping\n\n'), 15000);
   req.on('close', () => { clearInterval(ping); job.listeners.delete(listener); });
+}
+
+function streamTerminal(req, res, id, from) {
+  if (!sameSiteHost(req)) { send(res, ...FORBIDDEN); return; }
+  const term = getTerminal(id);
+  if (!term) { send(res, 404, { error: 'terminal not found' }); return; }
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+  const write = (ev) => res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  const first = outputSince(term, from);
+  write({ o: first.text, n: first.n, reset: first.reset });
+  if (term.exited) { write({ exit: true, code: term.code }); res.end(); return; }
+  const listener = (ev) => { write(ev); if (ev.exit) res.end(); };
+  term.listeners.add(listener);
+  const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+  req.on('close', () => { clearInterval(ping); term.listeners.delete(listener); });
 }
 
 function streamRun(req, res, id, from) {
@@ -1507,6 +1577,8 @@ const server = http.createServer(async (req, res) => {
     }
     const m = url.pathname.match(/^\/api\/runs\/([^/]+)\/stream$/);
     if (m && req.method === 'GET') return streamRun(req, res, m[1], Number(url.searchParams.get('from') || 0));
+    const mt = url.pathname.match(/^\/api\/terminals\/([^/]+)\/stream$/);
+    if (mt && req.method === 'GET') return streamTerminal(req, res, mt[1], Number(url.searchParams.get('from') || 0));
     const mj = url.pathname.match(/^\/api\/setup\/jobs\/([^/]+)\/stream$/);
     if (mj && req.method === 'GET') return streamJob(req, res, mj[1], Number(url.searchParams.get('from') || 0));
     if (url.pathname.startsWith('/api/')) {
