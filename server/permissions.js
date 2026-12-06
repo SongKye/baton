@@ -22,8 +22,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stripJsonc } from './opencode-config.js';
 
-export const PERMS = ['plan', 'auto', 'full'];
+export const PERMS = ['plan', 'auto', 'native', 'full'];
 export const PERM_UI_MODES = ['simple', 'developer'];
 
 /**
@@ -52,6 +53,8 @@ export const AGY_AUTO_COMMANDS = [
 const expandHome = (p, home) => String(p).replace(/^~(?=$|[\\/])/, home);
 const claudeHomeDir = (home = os.homedir(), env = process.env) => (env.CLAUDE_CONFIG_DIR ? path.resolve(expandHome(env.CLAUDE_CONFIG_DIR, home)) : path.join(home, '.claude'));
 const codexHomeDir = (home = os.homedir(), env = process.env) => (env.CODEX_HOME ? path.resolve(expandHome(env.CODEX_HOME, home)) : path.join(home, '.codex'));
+const agyHomeDir = (home = os.homedir()) => path.join(home, '.gemini', 'antigravity-cli');
+const opencodeConfigDir = (home = os.homedir(), env = process.env) => path.join(env.XDG_CONFIG_HOME ? path.resolve(expandHome(env.XDG_CONFIG_HOME, home)) : path.join(home, '.config'), 'opencode');
 
 /** The git folder(s) of the repository containing `cwd`: `.git` itself, or for a worktree its own and the shared one. */
 export function gitDirsFor(cwd) {
@@ -444,10 +447,10 @@ export function permissionCatalog(tool, { t = defaultT } = {}) {
         desc: t('Claude 분류기가 안전한 작업만 자동 승인해요. 사용자 settings.json의 deny 규칙은 유지돼요'),
       },
       {
-        id: 'native', tier: 'native', simple: false,
-        simpleLabel: t('CLI 설정'), label: t('내 settings.json 그대로'),
+        id: 'native', tier: 'native', simple: true,
+        simpleLabel: t('내 CLI 설정 그대로'), label: t('내 CLI 설정 그대로'),
         native: '~/.claude/settings.json', boundary: t('CLI 설정'),
-        desc: t('Baton이 권한 모드를 덮어쓰지 않고 사용자 settings.json 설정을 그대로 써요. 승인이 필요한 도구는 비대화형 실행에서 거절돼요'),
+        desc: t('Baton이 덮어쓰지 않고 내 설정 파일 규칙만 써요'),
       },
       {
         id: 'full', tier: 'full', simple: true, danger: true,
@@ -478,10 +481,10 @@ export function permissionCatalog(tool, { t = defaultT } = {}) {
         desc: t('프로젝트·git·패키지 캐시에만 쓰고 외부 네트워크를 OS 샌드박스에서 차단해요'),
       },
       {
-        id: 'native', tier: 'native', simple: false,
-        simpleLabel: t('CLI 설정'), label: t('내 config.toml 그대로'),
+        id: 'native', tier: 'native', simple: true,
+        simpleLabel: t('내 CLI 설정 그대로'), label: t('내 CLI 설정 그대로'),
         native: '~/.codex/config.toml', boundary: t('CLI 설정'),
-        desc: t('Baton이 샌드박스 플래그를 추가하지 않고 사용자 config.toml과 .rules 설정만 그대로 써요'),
+        desc: t('Baton이 덮어쓰지 않고 내 설정 파일 규칙만 써요'),
       },
       {
         id: 'full', tier: 'full', simple: true, danger: true,
@@ -506,10 +509,10 @@ export function permissionCatalog(tool, { t = defaultT } = {}) {
         desc: t('파일 편집과 git·npm·node·python 등 개발 명령을 허용해요. 편의용 목록이며 OS 샌드박스는 아니에요'),
       },
       {
-        id: 'native', tier: 'native', simple: false,
-        simpleLabel: t('CLI 설정'), label: t('내 settings.json 그대로'),
+        id: 'native', tier: 'native', simple: true,
+        simpleLabel: t('내 CLI 설정 그대로'), label: t('내 CLI 설정 그대로'),
         native: '~/.gemini/antigravity-cli/settings.json', boundary: t('CLI 설정'),
-        desc: t('Baton의 개발 명령 목록을 덧붙이지 않고 사용자 settings.json 규칙만 써요'),
+        desc: t('Baton이 덮어쓰지 않고 내 설정 파일 규칙만 써요'),
       },
       {
         id: 'full', tier: 'full', simple: true, danger: true,
@@ -611,9 +614,10 @@ export function permissionStatus(tool, { home = os.homedir(), env = process.env,
     };
   }
   if (tool === 'opencode') {
+    const dir = opencodeConfigDir(home, env);
     const candidates = [
-      path.join(home, '.config', 'opencode', 'opencode.json'),
-      path.join(home, '.config', 'opencode', 'opencode.jsonc'),
+      path.join(dir, 'opencode.jsonc'),
+      path.join(dir, 'opencode.json'),
     ];
     const found = candidates.find((f) => fs.existsSync(f)) || null;
     let hasRules = false;
@@ -633,11 +637,188 @@ export function permissionStatus(tool, { home = os.homedir(), env = process.env,
   return { file: null, summary: '' };
 }
 
+const MAX_PERM_CONFIG_BYTES = 512 * 1024;
+const SAFE_RULES_NAME = /^[A-Za-z0-9._-]+\.rules$/;
+
+function isInsideDir(base, target) {
+  const rel = path.relative(path.resolve(base), path.resolve(target));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function assertSafeConfigTarget(absPath, allowedDir, home, t) {
+  if (!isInsideDir(allowedDir, absPath)) throw new Error(t('허용된 설정 파일 경로가 아니에요'));
+  const realHome = fs.existsSync(home) ? fs.realpathSync(home) : path.resolve(home);
+  const realAllowed = fs.existsSync(allowedDir) ? fs.realpathSync(allowedDir) : path.resolve(allowedDir);
+  if (fs.existsSync(allowedDir) && !isInsideDir(realHome, realAllowed) && realAllowed !== path.resolve(allowedDir)) {
+    throw new Error(t('홈 디렉터리 밖을 가리키는 링크는 열 수 없어요'));
+  }
+  try {
+    const lst = fs.lstatSync(absPath);
+    if (lst.isDirectory()) throw new Error(t('디렉터리는 편집할 수 없어요'));
+    if (lst.isSymbolicLink()) {
+      const real = fs.realpathSync(absPath);
+      if (!isInsideDir(realAllowed, real) && !isInsideDir(realHome, real)) {
+        throw new Error(t('홈 디렉터리 밖을 가리키는 링크는 열 수 없어요'));
+      }
+      return real;
+    }
+  } catch (e) {
+    if (e?.code !== 'ENOENT') throw e;
+  }
+  return absPath;
+}
+
+/** Strict allowlist of editable user permission config files for a CLI. */
+export function cliPermConfigFiles(tool, { home = os.homedir(), env = process.env } = {}) {
+  const mk = (id, name, absPath, allowedDir, format) => {
+    let exists = false;
+    try { exists = fs.statSync(absPath).isFile(); } catch { /* missing */ }
+    return { id, name, absPath, allowedDir, displayPath: shortPath(absPath, home), format, exists };
+  };
+  if (tool === 'claude') {
+    const dir = claudeHomeDir(home, env);
+    return { files: [mk('settings.json', 'settings.json', path.join(dir, 'settings.json'), dir, 'json')], rulesDir: null };
+  }
+  if (tool === 'codex') {
+    const dir = codexHomeDir(home, env);
+    const rulesDir = path.join(dir, 'rules');
+    const files = [mk('config.toml', 'config.toml', path.join(dir, 'config.toml'), dir, 'toml')];
+    try {
+      const names = fs.readdirSync(rulesDir).filter((f) => SAFE_RULES_NAME.test(f)).sort();
+      for (const f of names) {
+        const full = path.join(rulesDir, f);
+        try {
+          if (fs.statSync(full).isFile()) files.push(mk(`rules/${f}`, `rules/${f}`, full, rulesDir, 'rules'));
+        } catch { /* skip unreadable */ }
+      }
+    } catch { /* no rules dir */ }
+    return { files, rulesDir: shortPath(rulesDir, home) };
+  }
+  if (tool === 'agy') {
+    const dir = agyHomeDir(home);
+    return { files: [mk('settings.json', 'settings.json', path.join(dir, 'settings.json'), dir, 'json')], rulesDir: null };
+  }
+  if (tool === 'opencode') {
+    const dir = opencodeConfigDir(home, env);
+    const jsonc = path.join(dir, 'opencode.jsonc');
+    const json = path.join(dir, 'opencode.json');
+    const useJsonc = fs.existsSync(jsonc);
+    const target = useJsonc ? jsonc : json;
+    const name = useJsonc ? 'opencode.jsonc' : 'opencode.json';
+    return { files: [mk(name, name, target, dir, useJsonc ? 'jsonc' : 'json')], rulesDir: null };
+  }
+  return null;
+}
+
+/** Public summary of a CLI's config files for `/api/state`. */
+export function cliPermConfigMeta(tool, opts = {}) {
+  const res = cliPermConfigFiles(tool, opts);
+  if (!res) return null;
+  const primary = res.files[0];
+  return {
+    primaryPath: primary?.displayPath || '',
+    exists: Boolean(primary?.exists),
+    extraCount: Math.max(0, res.files.length - 1),
+    rulesDir: res.rulesDir,
+    files: res.files.map(({ id, name, displayPath, format, exists }) => ({ id, name, displayPath, format, exists })),
+  };
+}
+
+/** Read one allowlisted permission config file for a CLI. */
+export function readCliPermConfig(tool, fileId = '', { home = os.homedir(), env = process.env, t = defaultT } = {}) {
+  const res = cliPermConfigFiles(tool, { home, env });
+  if (!res) throw new Error(t('지원하지 않는 도구예요'));
+  const target = fileId ? res.files.find((f) => f.id === fileId) : res.files[0];
+  if (!target) throw new Error(t('설정 파일을 찾을 수 없어요'));
+  assertSafeConfigTarget(target.absPath, target.allowedDir, home, t);
+  let content = '';
+  let exists = false;
+  try {
+    const st = fs.statSync(target.absPath);
+    if (st.size > MAX_PERM_CONFIG_BYTES) throw new Error(t('설정 파일이 너무 커서 여기서 열 수 없어요'));
+    content = fs.readFileSync(target.absPath, 'utf8');
+    exists = true;
+  } catch (e) {
+    if (e?.code !== 'ENOENT') throw e;
+  }
+  return {
+    tool,
+    file: { id: target.id, name: target.name, displayPath: target.displayPath, format: target.format, exists, content },
+    files: res.files.map(({ id, name, displayPath, format, exists: ex }) => ({ id, name, displayPath, format, exists: ex })),
+    rulesDir: res.rulesDir,
+  };
+}
+
+function validatePermConfigContent(format, content, t) {
+  const trimmed = content.trim();
+  if (format === 'json') {
+    if (!trimmed) throw new Error(t('JSON 내용이 비어 있어요. 최소 `{}` 형태로 입력해 주세요'));
+    let parsed;
+    try { parsed = JSON.parse(content); } catch (e) { throw new Error(t('JSON 문법 오류: {msg}', { msg: e.message })); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(t('JSON 최상위는 객체({ ... })여야 해요'));
+    }
+  } else if (format === 'jsonc') {
+    if (!trimmed) throw new Error(t('JSON 내용이 비어 있어요. 최소 `{}` 형태로 입력해 주세요'));
+    let parsed;
+    try { parsed = JSON.parse(stripJsonc(content)); } catch (e) { throw new Error(t('JSON 문법 오류: {msg}', { msg: e.message })); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(t('JSON 최상위는 객체({ ... })여야 해요'));
+    }
+  } else if (format === 'toml') {
+    if (trimmed && !parseToml(content).ok) {
+      throw new Error(t('TOML 문법을 확인해 주세요 (닫히지 않은 따옴표·괄호나 잘못된 헤더가 있어요)'));
+    }
+  }
+}
+
+/** Validate, back up (.bak), and atomically save an allowlisted CLI permission config file. */
+export function writeCliPermConfig(tool, fileId, content, { home = os.homedir(), env = process.env, t = defaultT } = {}) {
+  if (typeof content !== 'string') throw new Error(t('내용이 올바르지 않아요'));
+  if (Buffer.byteLength(content, 'utf8') > MAX_PERM_CONFIG_BYTES) throw new Error(t('설정 파일이 너무 커서 저장할 수 없어요'));
+  const res = cliPermConfigFiles(tool, { home, env });
+  if (!res) throw new Error(t('지원하지 않는 도구예요'));
+  const target = fileId ? res.files.find((f) => f.id === fileId) : res.files[0];
+  if (!target) throw new Error(t('허용된 설정 파일이 아니에요'));
+  const writePath = assertSafeConfigTarget(target.absPath, target.allowedDir, home, t);
+  validatePermConfigContent(target.format, content, t);
+
+  fs.mkdirSync(path.dirname(writePath), { recursive: true });
+  let backedUp = false;
+  try {
+    if (fs.existsSync(writePath)) {
+      fs.copyFileSync(writePath, `${writePath}.bak`);
+      backedUp = true;
+    }
+  } catch { /* best-effort backup */ }
+
+  const tmp = `${writePath}.baton.tmp-${process.pid}-${Date.now()}`;
+  try {
+    fs.writeFileSync(tmp, content, 'utf8');
+    fs.renameSync(tmp, writePath);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+  return {
+    ok: true,
+    tool,
+    file: { id: target.id, name: target.name, displayPath: target.displayPath, format: target.format, exists: true },
+    backedUp,
+    status: permissionStatus(tool, { home, env, t }),
+    config: cliPermConfigMeta(tool, { home, env }),
+  };
+}
+
 /** Full per-CLI permission catalog + detected config status for `/api/state`. */
 export function permissionCatalogs(opts = {}) {
   const out = {};
   for (const tool of ['claude', 'codex', 'agy', 'opencode']) {
-    out[tool] = { options: permissionCatalog(tool, opts), status: permissionStatus(tool, opts) };
+    out[tool] = {
+      options: permissionCatalog(tool, opts),
+      status: permissionStatus(tool, opts),
+      config: cliPermConfigMeta(tool, opts),
+    };
   }
   return out;
 }

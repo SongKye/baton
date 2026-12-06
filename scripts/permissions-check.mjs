@@ -261,4 +261,64 @@ const indexSrc = await fs.readFile(path.join(root, 'server', 'index.js'), 'utf8'
 const svBody = indexSrc.slice(indexSrc.indexOf('function sessionView('), indexSrc.indexOf('function folderMissing('));
 assert(svBody.includes('lastPerm:'), 'sessionView() must include lastPerm in API responses');
 
-console.log('PASS: permissions catalog, validation, Codex config respect, DNS filter, status summaries, settings');
+// 8. Simplified simple-tier exposure (plan/auto/native/full for claude/codex/agy; 3 for opencode) + defaultPerm='native'
+for (const tool of ['claude', 'codex', 'agy']) {
+  const simpleIds = perms.permissionCatalog(tool).filter((o) => o.simple).map((o) => o.id);
+  assert.deepEqual(simpleIds, ['plan', 'auto', 'native', 'full'], `${tool} simple options`);
+}
+assert.deepEqual(perms.permissionCatalog('opencode').filter((o) => o.simple).map((o) => o.id), ['plan', 'auto', 'full']);
+assert.equal(store.updateSettings({ defaultPerm: 'native' }).defaultPerm, 'native');
+
+// 9. CLI permission config file read/write API (allowlist, validation, .bak backup, symlink rejection)
+{
+  const claudeRead = perms.readCliPermConfig('claude', '', { home: fakeHome, env: process.env });
+  assert.equal(claudeRead.file.id, 'settings.json');
+  assert.equal(claudeRead.file.exists, true);
+  assert(claudeRead.file.content.includes('defaultMode'));
+
+  // Reject invalid JSON & non-object JSON
+  assert.throws(() => perms.writeCliPermConfig('claude', 'settings.json', '{ bad json', { home: fakeHome, env: process.env }), /JSON/);
+  assert.throws(() => perms.writeCliPermConfig('claude', 'settings.json', '[]', { home: fakeHome, env: process.env }), /객체/);
+  assert.throws(() => perms.writeCliPermConfig('claude', '../other.json', '{}', { home: fakeHome, env: process.env }), /허용된 설정 파일/);
+  assert.throws(() => perms.readCliPermConfig('unknown', '', { home: fakeHome, env: process.env }), /지원하지 않는 도구/);
+
+  // Valid JSON write creates .bak backup and persists content
+  const updated = JSON.stringify({ permissions: { allow: ['Bash(npm test)'], deny: ['Bash(rm -rf *)'] } }, null, 2);
+  const res = perms.writeCliPermConfig('claude', 'settings.json', updated, { home: fakeHome, env: process.env });
+  assert.equal(res.ok, true);
+  assert.equal(res.backedUp, true);
+  const bak = await fs.readFile(path.join(fakeHome, '.claude', 'settings.json.bak'), 'utf8');
+  assert(bak.includes('defaultMode'), 'backup must contain previous file content');
+  assert.equal(perms.readCliPermConfig('claude', 'settings.json', { home: fakeHome, env: process.env }).file.content, updated);
+
+  // Codex lists config.toml and rules/*.rules, validates TOML, and rejects path traversal
+  const codexRead = perms.readCliPermConfig('codex', '', { home: fakeHome, env: process.env });
+  assert.equal(codexRead.file.id, 'config.toml');
+  assert(codexRead.files.some((f) => f.id === 'rules/deny-push.rules'), JSON.stringify(codexRead.files));
+  const ruleRead = perms.readCliPermConfig('codex', 'rules/deny-push.rules', { home: fakeHome, env: process.env });
+  assert(ruleRead.file.content.includes('git'));
+  assert.throws(() => perms.writeCliPermConfig('codex', 'config.toml', '[sandbox_workspace_write\nbroken = "unclosed', { home: fakeHome, env: process.env }), /TOML/);
+  assert.throws(() => perms.readCliPermConfig('codex', 'rules/../config.toml', { home: fakeHome, env: process.env }), /찾을 수 없어요/);
+
+  // OpenCode supports JSONC with comments
+  await fs.writeFile(path.join(fakeHome, '.config', 'opencode', 'opencode.jsonc'), '// comment\n{\n  "permission": { "bash": "allow" },\n}\n');
+  const ocRead = perms.readCliPermConfig('opencode', '', { home: fakeHome, env: process.env });
+  assert.equal(ocRead.file.id, 'opencode.jsonc');
+  assert.equal(ocRead.file.format, 'jsonc');
+  const ocSave = perms.writeCliPermConfig('opencode', 'opencode.jsonc', '// keep comment\n{\n  "permission": { "external_directory": "deny" },\n}\n', { home: fakeHome, env: process.env });
+  assert.equal(ocSave.ok, true);
+  assert.throws(() => perms.writeCliPermConfig('opencode', 'opencode.jsonc', '{ broken', { home: fakeHome, env: process.env }), /JSON/);
+
+  // Symlink pointing outside home is rejected
+  const outsideFile = path.join(path.dirname(fakeHome), 'outside-secret.json');
+  await fs.writeFile(outsideFile, '{"secret":true}');
+  const agySettings = path.join(fakeHome, '.gemini', 'antigravity-cli', 'settings.json');
+  await fs.unlink(agySettings);
+  await fs.symlink(outsideFile, agySettings);
+  assert.throws(() => perms.readCliPermConfig('agy', 'settings.json', { home: fakeHome, env: process.env }), /링크/);
+  assert.throws(() => perms.writeCliPermConfig('agy', 'settings.json', '{}', { home: fakeHome, env: process.env }), /링크/);
+  await fs.unlink(agySettings);
+  await fs.unlink(outsideFile);
+}
+
+console.log('PASS: permissions catalog, validation, Codex config respect, DNS filter, status summaries, settings, config file API');
