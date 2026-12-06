@@ -29,8 +29,9 @@ import { mcpReport, mcpDetail, mcpEffective, checkMcp, invalidateMcp, mcpForPick
 import { setupStatus, startJob, getJob, jobInput, stopJob, publicJob, runningJobs } from './setup.js';
 import { handoff, linksOf, buildHandoffNote } from './handoff.js';
 import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, TERMINAL_MOVE } from './move.js';
-import { isLocal, authorized } from './auth.js';
-import { toolsMeta, binFor, TOOL_IDS } from './tools.js';
+import { isLocal, isLoopback, authorized } from './auth.js';
+import { toolsMeta, binFor, TOOL_IDS, overrideTool, registerTool } from './tools.js';
+import { loadExtensions, hasAuthHooks, checkExtensionAuth, matchExtensionRoute, runPrepareHooks, emitExtensionEvent, extensionConnectPresets, extensionSkillCatalog, resolveExtensionAsset, clientExtensionManifest, isAllowedExtensionHost } from './extensions.js';
 import { IS_WIN, OS_NAME, openBrowser, isInside } from './platform.js';
 import { expandHome, vscodeUrl, vscodeStatus, VSCODE_OS } from './vscode.js';
 import { tr, lang } from './i18n.js';
@@ -130,7 +131,7 @@ const defaultPermFor = (tool, s = store.getSettings()) => {
   return tp && isValidPerm(tool, tp) ? tp : (s.defaultPerm || 'auto');
 };
 
-route('GET', '/api/state', async () => ({
+route('GET', '/api/state', async (req) => ({
   attention: await attentionSummary(), // { count, sig } — same items as Home's "Needs you" list
   settings: store.getSettings(),
   catalogs: catalogs(),
@@ -147,6 +148,7 @@ route('GET', '/api/state', async () => ({
   update: updateCached(),
   os: OS_NAME,
   features: { routines: ROUTINES_ENABLED },
+  extensions: clientExtensionManifest(req.batonUser),
 }));
 
 // "Open in VS Code" (#179): the vscode:// link for a folder plus whether VS Code looks installed (setup guide if not).
@@ -169,7 +171,7 @@ route('POST', '/api/setup/test', async (req) => {
 });
 
 // ---------- setup / onboarding ----------
-route('GET', '/api/setup', async (req, url) => ({ ...(await setupStatus({ fresh: url.searchParams.get('fresh') === '1' })), local: isLocal(req) }));
+route('GET', '/api/setup', async (req, url) => ({ ...(await setupStatus({ fresh: url.searchParams.get('fresh') === '1' })), connectPresets: extensionConnectPresets(), local: isLocal(req) }));
 route('POST', '/api/setup/probe', async (req) => {
   const b = await body(req);
   try { return await probeModels(b.baseUrl, b.apiKey); } catch (e) { return [400, { error: e.message }]; }
@@ -201,7 +203,7 @@ route('GET', '/api/setup/jobs', async () => ({ jobs: runningJobs() }));
  */
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 const hostnameOf = (h) => String(h || '').replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1').toLowerCase();
-const okHost = (h) => LOCAL_HOSTS.has(h) || h.endsWith('.ts.net');
+const okHost = (h) => LOCAL_HOSTS.has(h) || h.endsWith('.ts.net') || isAllowedExtensionHost(h);
 function sameSiteHost(req) {
   if (!okHost(hostnameOf(req.headers.host))) return false;
   if (!req.headers.origin) return true; // same-origin GETs (the output stream) send none
@@ -515,10 +517,18 @@ route('POST', '/api/run', async (req) => {
     const wsNote = (!b.sessionId || splitMeta)
       ? workspaceNote(cwd, { ...(created || splitMeta || {}), existing: joiningExisting, readOnly })
       : '';
+    let prep;
+    try {
+      prep = await runPrepareHooks({
+        tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0,
+        wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
+        model: b.model || null, effort: b.effort || null, perm: runPerm, user: req.batonUser || null, env: {},
+      });
+    } catch (e) { return [400, { error: e.message }]; }
     const run = startRun({
-      tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
-      model: b.model || null, effort: b.effort || null, perm: runPerm,
-      title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null,
+      tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prep.prompt, wirePrompt: prep.wirePrompt,
+      model: prep.model, effort: b.effort || null, perm: runPerm,
+      title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null, extraEnv: prep.env, user: req.batonUser || null,
     });
     // Consume pending_ask and split note only after the new run is accepted and spawned (4xx failures preserve them).
     if (sessionKey) {
@@ -1333,6 +1343,7 @@ route('POST', '/api/ports/:port/share', async (req, url, { port }) => shareToPho
 route('POST', '/api/ports/:port/unshare', async (req, url, { port }) => { await unshare(port); return { ok: true }; });
 route('POST', '/api/pids/:pid/stop', async (req, url, { pid }) => stopPort(pid));
 route('GET', '/api/skills', async () => skillsReport());
+route('GET', '/api/skills/catalog', async () => ({ items: await extensionSkillCatalog() }));
 // new skill: preview where it goes -> AI draft (background job, polled) -> save. Plus edit/copy/delete your own.
 const skillErr = (e) => [e.code === 'EXISTS' ? 409 : 400, { error: e.message, code: e.code || null }];
 route('GET', '/api/skills/targets', async (req, url) => { try { return targetsPreview(Object.fromEntries(url.searchParams)); } catch (e) { return skillErr(e); } });
@@ -1547,7 +1558,7 @@ async function serveStatic(req, res, pathname) {
 }
 
 const server = http.createServer(async (req, res) => {
-  if (!authorized(req, ALLOWED)) { res.writeHead(403, { 'content-type': 'text/plain' }); res.end('forbidden'); return; }
+  if (!hasAuthHooks() && !authorized(req, ALLOWED)) { res.writeHead(403, { 'content-type': 'text/plain' }); res.end('forbidden'); return; }
   // Retire cookies issued by the removed password/device login.
   if (/(?:^|;\s*)baton_device=/.test(req.headers.cookie || '')) {
     res.setHeader('set-cookie', 'baton_device=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
@@ -1570,6 +1581,25 @@ const server = http.createServer(async (req, res) => {
       return send(res, 400, { ok: false, error: e.message });
     }
   }
+  const extMatch = url.pathname.startsWith('/api/ext/') ? matchExtensionRoute(req.method, url.pathname) : null;
+  if (hasAuthHooks() && !(extMatch?.route.public && (extMatch.route.allowRemote || isLoopback(req)))) {
+    const decision = await checkExtensionAuth(req, {
+      url, isLocal: () => isLocal(req), isLoopback: () => isLoopback(req),
+      defaultAuthorized: () => authorized(req, ALLOWED), allowed: ALLOWED,
+    });
+    if (decision === null || decision === undefined) {
+      if (!authorized(req, ALLOWED)) { res.writeHead(403, { 'content-type': 'text/plain' }); res.end('forbidden'); return; }
+    } else if (!decision.ok) {
+      if (decision.headers) for (const [k, v] of Object.entries(decision.headers)) res.setHeader(k, v);
+      if (decision.redirect) { res.writeHead(decision.status || 302, { location: decision.redirect, 'cache-control': 'no-store' }); res.end(); return; }
+      if (decision.body && typeof decision.body === 'object') return send(res, decision.status || 401, decision.body);
+      res.writeHead(decision.status || 401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(String(decision.body || 'unauthorized'));
+      return;
+    } else {
+      req.batonUser = decision.user || null;
+    }
+  }
   try {
     const image = url.pathname.match(/^\/api\/sessions\/claude\/([^/]+)\/images\/([^/]+)$/);
     if (image && req.method === 'GET') {
@@ -1587,6 +1617,20 @@ const server = http.createServer(async (req, res) => {
     if (mt && req.method === 'GET') return streamTerminal(req, res, mt[1], Number(url.searchParams.get('from') || 0));
     const mj = url.pathname.match(/^\/api\/setup\/jobs\/([^/]+)\/stream$/);
     if (mj && req.method === 'GET') return streamJob(req, res, mj[1], Number(url.searchParams.get('from') || 0));
+    if (extMatch) {
+      const out = await extMatch.route.fn(req, url, extMatch.params, { res, body: () => body(req), send: (code, obj) => send(res, code, obj), user: req.batonUser || null });
+      if (res.headersSent || res.writableEnded) return;
+      if (Array.isArray(out)) { if (out[2]) for (const [k, v] of Object.entries(out[2])) res.setHeader(k, v); return send(res, out[0], out[1]); }
+      return send(res, 200, out ?? { ok: true });
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/ext/')) {
+      const asset = await resolveExtensionAsset(url.pathname);
+      if (!asset) { res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); res.end('not found'); return; }
+      const data = await fsp.readFile(asset);
+      const ext = path.extname(asset).toLowerCase();
+      res.writeHead(200, { 'content-type': MIME[ext] || 'application/octet-stream', 'cache-control': 'no-cache' });
+      return res.end(data);
+    }
     if (url.pathname.startsWith('/api/')) {
       for (const r of routes) {
         if (r.method !== req.method) continue;
@@ -1610,6 +1654,8 @@ const server = http.createServer(async (req, res) => {
 // detached CLI runs and archived run events behind. Exit normally so those hooks clean up.
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, () => process.exit(128 + os.constants.signals[sig]));
 
+await loadExtensions({ toolRegistry: { overrideTool, registerTool } });
+
 let listening;
 try {
   listening = await listen(server, listener, HOST);
@@ -1626,6 +1672,7 @@ if (listening.existing) {
   if (process.argv.includes('--open')) openBrowser(`http://localhost:${PORT}`);
   process.exit(0);
 }
+emitExtensionEvent('server_ready', { port: PORT, host: HOST });
 await (async () => {
   console.log(`[baton] listening on http://${HOST}:${PORT}`);
   console.log(`[baton] open  →  http://localhost:${PORT}`);

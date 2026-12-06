@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { which, runCli, IS_WIN } from './platform.js';
 import { CLAUDE_HOME, CODEX_HOME } from './env.js';
+import { isOffline } from './extensions.js';
 
 const HOME = os.homedir();
 const exists = (p) => { try { fs.statSync(p); return true; } catch { return false; } };
@@ -15,6 +16,7 @@ const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); }
 // and then Codex runs and the limits call fail with 401 while `codex login status` still says
 // "Logged in". Ask the same usage endpoint the limits panel uses; network trouble counts as signed in.
 async function codexTokenOk(tokens) {
+  if (isOffline()) return true;
   try {
     const r = await fetch('https://chatgpt.com/backend-api/wham/usage', {
       headers: { Authorization: `Bearer ${tokens.access_token}`, 'ChatGPT-Account-Id': tokens.account_id || '', 'User-Agent': 'baton/1.0' },
@@ -33,6 +35,7 @@ async function codexTokenOk(tokens) {
 const CLAUDE_STALE_MS = 7 * 24 * 3600 * 1000;
 async function claudeTokenState(cred) {
   if (cred.expiresAt && cred.expiresAt < Date.now()) return Date.now() - cred.expiresAt > CLAUDE_STALE_MS ? 'expired' : true;
+  if (isOffline()) return true;
   try {
     const r = await fetch('https://api.anthropic.com/api/oauth/usage', {
       headers: { Authorization: `Bearer ${cred.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20', 'User-Agent': 'baton/1.0' },
@@ -122,4 +125,37 @@ export function installPlan(id) {
 /** Public metadata for the UI. */
 export function toolsMeta() {
   return TOOL_IDS.map((id) => ({ id, name: TOOLS[id].name, short: TOOLS[id].short, vendor: TOOLS[id].vendor, docs: TOOLS[id].docs }));
+}
+
+/** Extension hook: patch fields of an existing tool (e.g. custom on-prem bins, loggedIn, install, note). */
+export function overrideTool(id, patch) {
+  const cur = TOOLS[id];
+  if (!cur) throw new Error(`unknown tool: ${id}`);
+  const merged = { ...cur, ...patch, id };
+  if (patch.install && cur.install) merged.install = { ...cur.install, ...patch.install };
+  if (patch.login && cur.login) merged.login = { ...cur.login, ...patch.login };
+  if (patch.note && cur.note && typeof patch.note === 'object') merged.note = { ...cur.note, ...patch.note };
+  TOOLS[id] = merged;
+  return TOOLS[id];
+}
+
+/** Extension hook: register an additional CLI tool definition. */
+export function registerTool(def) {
+  const id = String(def?.id || '').trim();
+  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)) throw new Error(`invalid tool id: ${id}`);
+  TOOLS[id] = {
+    id,
+    name: def.name || id,
+    short: def.short || id[0].toUpperCase(),
+    vendor: def.vendor || 'Custom',
+    bins: Array.isArray(def.bins) && def.bins.length ? def.bins : [id],
+    docs: def.docs || '',
+    install: def.install || {},
+    login: def.login || { args: [], kind: 'terminal' },
+    loggedIn: typeof def.loggedIn === 'function' ? def.loggedIn : async () => true,
+    optionalLogin: Boolean(def.optionalLogin),
+    note: def.note || { ko: '', en: '' },
+  };
+  if (!TOOL_IDS.includes(id)) TOOL_IDS.push(id);
+  return TOOLS[id];
 }

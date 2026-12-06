@@ -27,6 +27,7 @@ import { createRunEvents } from './run-events.js';
 import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlock, codexNetworkBlocked, codexSandboxDisabled, normalizePerm, tomlString } from './permissions.js';
 import { normalizeAskQuestions } from './mcp-ask.js';
 import { assertWorkspaceUsable } from './worktrees.js';
+import { runBeforeRunHooks, emitExtensionEvent } from './extensions.js';
 
 const runs = new Map();         // runId -> run
 const activeByKey = new Map();  // "<tool>:<sessionId>" -> runId
@@ -399,7 +400,7 @@ const BUILDERS = { claude: claudeCmd, codex: codexCmd, agy: agyCmd, opencode: op
 const PARSERS = { claude: claudeParser, codex: codexParser, agy: agyParser, opencode: opencodeParser };
 
 // ---------- run lifecycle ----------
-export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, model, effort, perm, title, images, initialEvents = null }) {
+export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, model, effort, perm, title, images, initialEvents = null, extraEnv = null, user = null }) {
   if (!TOOL_IDS.includes(tool)) throw new Error('unknown tool');
   if (!prompt || !prompt.trim()) throw new Error('empty prompt');
   if (!binFor(tool)) throw new Error(tr('{name}가 설치되어 있지 않아요. 설정 → 시작하기에서 설치할 수 있어요', { name: tool }));
@@ -439,7 +440,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
   const run = {
     id: runId, tool, sessionId: sessionId || null, cwd, prompt, model: model || null, reqModel: model || null, effort: effort || null, images: images?.length || 0, perm: validPerm,
     title: title || null, status: 'running', startedAt: Date.now(), endedAt: null, events: eventLog.events, eventLog, result: null, error: null,
-    stderr: '', listeners: new Set(), child: null, lastText: '', askToken, askTokenFile, askMcp: Boolean(askMcp), structuredAsk: false, deferredAsk: null,
+    stderr: '', listeners: new Set(), child: null, lastText: '', askToken, askTokenFile, askMcp: Boolean(askMcp), structuredAsk: false, deferredAsk: null, user: user || null,
   };
   if (askToken) runByAskToken.set(askToken, run);
   run.emit = (ev) => {
@@ -459,10 +460,23 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
   };
 
   const parse = PARSERS[tool](run);
-  const child = spawnCli(binFor(tool) || cmd.bin, cmd.args, {
+  let spawnBin = binFor(tool) || cmd.bin;
+  let spawnArgs = cmd.args;
+  let spawnEnv = childEnv({ BATON_RUN: run.id, ...(cmd.env || {}), ...(extraEnv || {}) });
+  try {
+    const hooked = runBeforeRunHooks({ tool, sessionId: run.sessionId, cwd, prompt, model: run.model, effort: run.effort, perm: validPerm, user: run.user, bin: spawnBin, args: spawnArgs, env: spawnEnv });
+    spawnBin = hooked.bin;
+    spawnArgs = hooked.args;
+    spawnEnv = hooked.env;
+  } catch (e) {
+    if (askToken) runByAskToken.delete(askToken);
+    if (askTokenFile) fs.unlink(askTokenFile, () => {});
+    throw e;
+  }
+  const child = spawnCli(spawnBin, spawnArgs, {
     cwd,
     detached: !IS_WIN, // its shell/tool descendants share a process group for Stop
-    env: childEnv({ BATON_RUN: run.id, ...(cmd.env || {}) }),
+    env: spawnEnv,
     stdio: [cmd.stdin != null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   });
   run.child = child;
@@ -535,6 +549,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
       rememberRunSpan(`${tool}:${run.sessionId}`, run.startedAt, run.endedAt);
     }
     bus.emit('run_end', run);
+    emitExtensionEvent('run_end', { run: publicRun(run), user: run.user, result: run.result, cwd: run.cwd });
     setTimeout(() => { run.listeners.clear(); runs.delete(run.id); eventLog.dispose(); }, 45 * 60 * 1000).unref();
   };
   child.on('error', (err) => finish(null, null, err));
@@ -542,6 +557,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
 
   runs.set(run.id, run);
   if (run.sessionId) activeByKey.set(`${tool}:${run.sessionId}`, run.id);
+  emitExtensionEvent('run_start', { run: publicRun(run), user: run.user, cwd: run.cwd });
   return run;
 }
 

@@ -20,6 +20,7 @@ import { childEnv } from './runner.js';
 import { tr, lang } from './i18n.js';
 import { invalidateMcp, rawServer, serverLocation, parseToml, CLAUDE_JSON, readJson, readJsonc, serversOfMcpJson, opencodeServers, opencodeV2, redactArg, redactUrl, mcpReport } from './mcp.js';
 import { checkRoot } from './skill-create.js';
+import { mergeMcpPresets } from './extensions.js';
 
 const XDG_CONFIG = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
 const FILES = {
@@ -158,11 +159,13 @@ export function resolveTemplate(tpl, values = {}, { preview = false } = {}) {
   return { name: tpl.name, spec: { transport: tpl.transport === 'sse' ? 'sse' : 'http', url, headers }, secrets };
 }
 
+const pickLang = (v, L) => (typeof v === 'string' ? v : (v?.[L] || v?.en || v?.ko || ''));
+
 /** A preset as the same template the AI writes (fields become inputs). */
 function presetTemplate(p) {
   const L = lang();
-  const t = p.url ? { name: p.id, transport: 'http', url: p.url, headers: {} } : { name: p.id, transport: 'stdio', command: p.command, args: [...p.args], env: {} };
-  t.inputs = (p.fields || []).map((f) => ({ key: f.k, label: f.label[L] || f.label.en, secret: Boolean(f.secret), required: !f.optional, default: f.value || '', ph: f.ph || '' }));
+  const t = p.url ? { name: p.id, transport: 'http', url: p.url, headers: { ...(p.headers || {}) } } : { name: p.id, transport: 'stdio', command: p.command, args: [...(p.args || [])], env: { ...(p.env || {}) } };
+  t.inputs = (p.fields || []).map((f) => ({ key: f.k, label: pickLang(f.label, L) || f.k, secret: Boolean(f.secret), required: !f.optional, default: f.value || '', ph: f.ph || '' }));
   for (const f of p.fields || []) {
     const [kind, name, prefix = ''] = f.to.split(':');
     if (kind === 'env') t.env[name] = `{{${f.k}}}`;
@@ -173,19 +176,21 @@ function presetTemplate(p) {
   return t;
 }
 
+const allPresets = () => mergeMcpPresets(PRESETS);
+
 export function presets() {
   const L = lang();
   const has = { npx: Boolean(which('npx')), uvx: Boolean(which('uvx')) };
-  return PRESETS.map((p) => ({
-    id: p.id, name: p.name, icon: p.icon, cat: p.cat || 'util', docs: p.docs, oauth: Boolean(p.oauth), transport: p.url ? 'http' : 'stdio',
-    target: p.url || [p.command, ...p.args].join(' '), desc: p.desc[L] || p.desc.en,
+  return allPresets().map((p) => ({
+    id: p.id, name: p.name, icon: p.icon || 'wrench', cat: p.cat || 'util', docs: p.docs || '', oauth: Boolean(p.oauth), transport: p.url ? 'http' : 'stdio',
+    target: p.url || [p.command, ...(p.args || [])].join(' '), desc: pickLang(p.desc, L),
     needs: p.needs || null, missing: p.needs && !has[p.needs] ? p.needs : null,
-    fields: (p.fields || []).map((f) => ({ k: f.k, label: f.label[L] || f.label.en, secret: Boolean(f.secret), optional: Boolean(f.optional), ph: f.ph || '', value: f.value || '' })),
+    fields: (p.fields || []).map((f) => ({ k: f.k, label: pickLang(f.label, L) || f.k, secret: Boolean(f.secret), optional: Boolean(f.optional), ph: f.ph || '', value: f.value || '' })),
     form: toForm(presetTemplate(p)),
   }));
 }
 /** id -> target strings, for the AI prompt (known-good servers). */
-export const presetCatalog = () => PRESETS.map((p) => `${p.id}: ${p.url || [p.command, ...p.args].join(' ')}`).join('\n');
+export const presetCatalog = () => allPresets().map((p) => `${p.id}: ${p.url || [p.command, ...(p.args || [])].join(' ')}`).join('\n');
 
 // ---------------------------------------------------------------- where it goes
 /** body -> { scope: 'global' } | { scope: 'project', root, share } (share: Claude Code's team-shared .mcp.json). */
@@ -439,7 +444,7 @@ export async function writeServer(name, spec, tools, w, opts = {}) {
 export async function addMcp(b = {}) {
   let tpl;
   if (b.preset) {
-    const p = PRESETS.find((x) => x.id === b.preset);
+    const p = allPresets().find((x) => x.id === b.preset);
     if (!p) throw fail('unknown preset');
     tpl = presetTemplate(p);
   } else tpl = formToTemplate({ name: b.custom?.name, target: b.custom?.target, pairs: b.custom?.env || b.custom?.headers });
