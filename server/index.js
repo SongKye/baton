@@ -10,7 +10,7 @@ import * as store from './store.js';
 import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, getSessionLiveState, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
 import { gitInfo, gitDirtyCount, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
 import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, runTitle, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
-import { permissionCatalogs, isValidPerm, normalizePerm, permTier } from './permissions.js';
+import { permissionCatalogs, isValidPerm, normalizePerm, permTier, readCliPermConfig, writeCliPermConfig } from './permissions.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
 import { listRoutines, getRoutine, createRoutine, updateRoutine, deleteRoutine, cloneRoutine, inspectRoutineContext, listRoutineRuns, getRoutineRun, getRoutineRunStep, startRoutineRun, continueRoutineRun, pauseRoutineRun, stopRoutineRun, initRoutines } from './routines.js';
@@ -129,7 +129,9 @@ const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' 
 
 const defaultPermFor = (tool, s = store.getSettings()) => {
   const tp = s.toolPerms?.[tool];
-  return tp && isValidPerm(tool, tp) ? tp : (s.defaultPerm || 'auto');
+  if (tp && isValidPerm(tool, tp)) return tp;
+  const def = s.defaultPerm || 'auto';
+  return isValidPerm(tool, def) ? def : 'auto';
 };
 
 route('GET', '/api/state', async () => ({
@@ -1363,6 +1365,15 @@ route('POST', '/api/mcp/remove', async (req) => {
 route('GET', '/api/mcp/:id/source', async (req, url, { id }) => (await mcpSource(id)) || [404, { error: tr('이 서버는 여기서 편집할 수 없어요') }]);
 route('GET', '/api/mcp/:id', async (req, url, { id }) => (await mcpDetail(id)) || [404, { error: tr('MCP 서버를 찾을 수 없어요') }]);
 route('GET', '/api/limits', async (req, url) => allLimits({ force: url.searchParams.get('force') === '1' }));
+route('GET', '/api/permissions/config/:tool', async (req, url, { tool }) => {
+  try { return readCliPermConfig(tool, url.searchParams.get('file') || '', { home: HOME, env: process.env, t: tr }); }
+  catch (e) { return [400, { error: e.message }]; }
+});
+route('POST', '/api/permissions/config/:tool', async (req, url, { tool }) => {
+  const b = await body(req);
+  try { return writeCliPermConfig(tool, String(b.file || ''), b.content, { home: HOME, env: process.env, t: tr }); }
+  catch (e) { return [400, { error: e.message }]; }
+});
 route('GET', '/api/settings', async () => store.getSettings());
 route('POST', '/api/settings', async (req) => {
   const patch = await body(req);

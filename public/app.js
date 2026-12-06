@@ -27,19 +27,13 @@ const INSTALLED = () => { const l = (G.state?.tools || []).filter((x) => x.insta
 const PERM = {
   plan: { label: t('읽기 전용'), desc: t('파일을 바꾸지 않고 읽기·분석·계획만 해요') },
   auto: { label: t('자동'), desc: t('일상적인 개발 작업을 자동으로 진행해요') },
+  native: { label: t('내 CLI 설정 그대로'), desc: t('Baton이 덮어쓰지 않고 내 설정 파일 규칙만 써요') },
   full: { label: t('전체 허용'), desc: t('제한 없이 모든 명령과 수정을 승인해요. 주의!') },
 };
-const PERM_TIER_TITLE = {
-  plan: () => t('읽기 전용'),
-  auto: () => t('자동'),
-  native: () => t('CLI 설정'),
-  full: () => t('전체 허용'),
-};
-const isDevPermUi = () => G.state?.settings?.permUiMode === 'developer';
 const permCatalog = (tool) => G.state?.permissions?.[tool]?.options || Object.entries(PERM).map(([id, p]) => ({
   id, tier: id, simple: true, simpleLabel: p.label, label: p.label, native: '', boundary: '', desc: p.desc, danger: id === 'full',
 }));
-const permStatusOf = (tool) => G.state?.permissions?.[tool]?.status || null;
+const permConfigOf = (tool) => G.state?.permissions?.[tool]?.config || null;
 const defaultPermOf = (tool) => {
   const s = G.state?.settings;
   const opts = permCatalog(tool);
@@ -55,7 +49,7 @@ const permOptionOf = (tool, id) => {
 const permChipLabel = (tool, id) => {
   const opt = permOptionOf(tool, id);
   if (!opt) return t('자동');
-  if (isDevPermUi()) return opt.label;
+  if (opt.id === 'native') return t('CLI 설정');
   return opt.simple ? opt.simpleLabel : opt.label;
 };
 const permTierClass = (tool, id) => `perm-${permOptionOf(tool, id)?.tier || 'auto'}`;
@@ -3552,52 +3546,20 @@ function pickPermSheet(tool, currentPerm, isPinned) {
   const opts = permCatalog(tool);
   const defId = defaultPermOf(tool);
   const defOpt = permOptionOf(tool, defId);
-  const dev = isDevPermUi();
-  if (!dev) {
-    const list = opts.filter((o) => o.simple || o.id === currentPerm);
-    const items = [];
-    if (isPinned) {
-      items.push({ value: '', label: t('기본값 따르기 · {label}', { label: defOpt?.simpleLabel || defOpt?.label || t('자동') }), desc: t('설정의 기본 권한을 자동으로 따라가요') });
-    }
-    for (const o of list) {
-      items.push({ value: o.id, label: o.simple ? o.simpleLabel : o.label, desc: o.desc, danger: Boolean(o.danger) });
-    }
-    return pick(t('권한'), items, isPinned ? currentPerm : '');
-  }
-  const st = permStatusOf(tool);
-  const tiers = ['plan', 'auto', 'native', 'full'];
-  let idx = 0;
-  const rows = [];
-  const parts = [];
+  const list = opts.filter((o) => o.simple || o.id === currentPerm);
+  const items = [];
   if (isPinned) {
-    rows.push('');
-    parts.push(`<button class="opt-row" data-i="${idx++}"><div class="l"><b>${esc(t('기본값 따르기 · {label}', { label: defOpt?.label || t('자동') }))}</b><span>${esc(t('설정의 기본 권한을 자동으로 따라가요'))}</span></div></button>`);
+    items.push({ value: '', label: t('기본값 따르기 · {label}', { label: defOpt?.simpleLabel || defOpt?.label || t('자동') }), desc: t('설정의 기본 권한을 자동으로 따라가요') });
   }
-  for (const tier of tiers) {
-    const group = opts.filter((o) => o.tier === tier);
-    if (!group.length) continue;
-    parts.push(`<div class="perm-group-h">${esc(PERM_TIER_TITLE[tier]?.() || tier)}</div>`);
-    for (const o of group) {
-      rows.push(o.id);
-      const active = (isPinned ? currentPerm : defId) === o.id;
-      parts.push(`<button class="opt-row ${o.danger ? 'danger' : ''}" data-i="${idx++}">
-        <div class="l">
-          <b class="perm-row-head"><span>${esc(o.label)}</span>${o.boundary ? `<em class="perm-badge perm-b-${esc(o.tier)}">${esc(o.boundary)}</em>` : ''}</b>
-          ${o.native ? `<code class="perm-native-cmd">${esc(o.native)}</code>` : ''}
-          <span>${esc(o.desc)}</span>
-        </div>
-        ${active ? `<span class="check">${ICON.check}</span>` : ''}
-      </button>`);
-    }
+  for (const o of list) {
+    items.push({
+      value: o.id,
+      label: o.simple ? o.simpleLabel : o.label,
+      desc: PERM[o.id]?.desc || o.desc,
+      danger: Boolean(o.danger),
+    });
   }
-  if (st) {
-    parts.push(`<div class="perm-status-box"><b>${esc(t('감지된 {name} 설정', { name: toolOf(tool).name }))}</b>${st.file ? `<code>${esc(st.file)}</code>` : ''}<span>${esc(st.summary)}</span></div>`);
-  }
-  return sheet({
-    title: t('{name} 권한 (개발자 모드)', { name: toolOf(tool).name }),
-    body: parts.join(''),
-    onMount: (el, close) => $$('.opt-row', el).forEach((b) => (b.onclick = () => close(rows[+b.dataset.i]))),
-  });
+  return pick(t('권한'), items, isPinned ? currentPerm : '');
 }
 // Mouse + keyboard machine: Enter sends, Shift+Enter breaks the line. Touch keeps Enter as a newline.
 const DESK_KEYS = matchMedia('(hover: hover) and (pointer: fine)');
@@ -5640,7 +5602,7 @@ function organizeSettings(view) {
   sections.general.remove();
   const groups = [
     ['appearance', t('화면 · 언어'), t('색상 테마와 화면 밝기, 표시 언어'), ICON.image, ['appearance']],
-    ['workspace', t('작업 · 세션'), t('기본 폴더, 실행 권한과 세션 관리'), ICON.folder, ['workspace', 'sessions']],
+    ['workspace', t('작업 · 세션'), t('기본 폴더, 실행 권한과 CLI 설정 파일'), ICON.folder, ['workspace', 'sessions', 'cli-perms']],
     ['notifications', t('알림'), t('세션 응답 완료 푸시 알림'), ICON.bell, ['notifications']],
     ['memory', t('프로젝트 공유 메모리'), t('공유 메모리 사용 여부와 정리에 쓸 도구·모델'), ICON.send, ['memory']],
     ['clis', t('AI 도구 지원 버전'), t('Baton이 검증한 CLI 버전과 설치된 버전'), ICON.check, ['clis']],
@@ -5730,26 +5692,11 @@ async function viewSettings() {
       <div class="setting"><div class="l"><b>${t('모델')}</b></div><select data-k="memoryModel">${memoryModels}</select></div>
     </div></div>
     <div class="section" data-settings="sessions"><div class="section-h"><h2>${t('세션')}</h2></div><div class="card">
-      <div class="setting"><div class="l"><b>${t('권한 UI')}</b><span>${t('간편 모드는 3단계로 단순하게, 개발자 모드는 CLI별 세부 권한과 사용자 설정 현황을 함께 보여줘요')}</span></div>
-        <select data-k="permUiMode">
-          <option value="simple" ${(s.permUiMode || 'simple') === 'simple' ? 'selected' : ''}>${t('간편 (바이브 코딩)')}</option>
-          <option value="developer" ${s.permUiMode === 'developer' ? 'selected' : ''}>${t('개발자 (CLI별 상세)')}</option>
-        </select>
-      </div>
-      <div class="setting"><div class="l"><b>${t('기본 권한')}</b><span>${t('도구별로 따로 고르지 않은 모든 CLI에 적용돼요')}</span></div><select data-k="defaultPerm">${Object.entries(PERM).map(([k, p]) => `<option value="${k}" ${s.defaultPerm === k ? 'selected' : ''}>${p.label}</option>`).join('')}</select></div>
-      ${s.permUiMode === 'developer' ? INSTALLED().map((tid) => {
-        const opts = permCatalog(tid);
-        const cur = s.toolPerms?.[tid] || '';
-        const st = permStatusOf(tid);
-        return `<div class="setting perm-tool-row"><div class="l"><b>${esc(toolOf(tid).name)} ${t('기본 권한')}</b><span>${st ? `${st.file ? `${esc(st.file)} · ` : ''}${esc(st.summary)}` : ''}</span></div>
-          <select data-tool-perm="${esc(tid)}">
-            <option value="" ${!cur ? 'selected' : ''}>${t('전역 기본값 따르기')}</option>
-            ${opts.map((o) => `<option value="${esc(o.id)}" ${cur === o.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
-          </select></div>`;
-      }).join('') : (() => {
+      <div class="setting"><div class="l"><b>${t('기본 권한')}</b><span>${t('새 세션에 기본으로 적용되는 실행 권한이에요')}</span></div><select data-k="defaultPerm">${Object.entries(PERM).map(([k, p]) => `<option value="${k}" ${s.defaultPerm === k ? 'selected' : ''}>${p.label}</option>`).join('')}</select></div>
+      ${(() => {
         const overrides = Object.entries(s.toolPerms || {}).filter(([tid, pid]) => pid && permCatalog(tid).some((o) => o.id === pid));
         if (!overrides.length) return '';
-        const summary = overrides.map(([tid, pid]) => `${toolOf(tid).name}: ${permOptionOf(tid, pid)?.label || pid}`).join(' · ');
+        const summary = overrides.map(([tid, pid]) => `${toolOf(tid).name}: ${permOptionOf(tid, pid)?.simpleLabel || permOptionOf(tid, pid)?.label || pid}`).join(' · ');
         return `<div class="setting perm-tool-row"><div class="l"><b>${t('CLI별 별도 기본 권한 적용 중')}</b><span>${esc(summary)}</span></div><button class="btn sm" id="clear-tool-perms">${t('초기화')}</button></div>`;
       })()}
       ${(() => {
@@ -5763,6 +5710,18 @@ async function viewSettings() {
       })()}
       <a class="setting" href="#/usage"><div class="l"><b>${t('사용량 · 한도')}</b><span>${t('CLI별 남은 한도와 토큰 사용량')}</span></div><span class="muted">›</span></a>
       <div class="setting"><div class="l"><b>${t('목록 새로고침')}</b><span>${t('세션 파일을 다시 읽어요')}</span></div><button class="btn sm" id="reindex">${ICON.refresh}</button></div>
+    </div></div>
+    <div class="section" data-settings="cli-perms"><div class="section-h"><h2>${t('CLI 권한 설정 파일')}</h2></div><div class="card">
+      ${INSTALLED().map((tid) => {
+        const cfg = permConfigOf(tid);
+        const pathLabel = cfg?.primaryPath || '';
+        const extra = cfg?.extraCount ? ` (+ .rules)` : '';
+        return `<div class="setting perm-cfg-row"><div class="l"><b>${esc(toolOf(tid).name)}</b><span class="perm-cfg-path">${pathLabel ? `<code>${esc(pathLabel)}</code>${esc(extra)}` : ''}</span></div>
+          <div class="perm-cfg-acts">
+            <button type="button" class="btn sm" data-perm-open="${esc(tid)}">${t('열기')}</button>
+            <button type="button" class="btn sm" data-perm-ai="${esc(tid)}">${t('AI로 설정')}</button>
+          </div></div>`;
+      }).join('')}
     </div></div>
     <div class="section" data-settings="clis"><div class="section-h"><h2>${t('AI 도구 지원 버전')}</h2></div><div class="card" id="compatbox"></div></div>
     <div class="section" data-settings="version"><div class="section-h"><h2>${t('Baton 버전 · 업데이트')}</h2></div><div class="card" id="verbox"></div></div>
@@ -5786,20 +5745,13 @@ async function viewSettings() {
     if (el.dataset.reload !== undefined) { location.reload(); return; }
     await loadState();
     toast(t('저장했어요'));
-    if (k === 'memoryTool' || k === 'permUiMode' || k === 'defaultPerm') viewSettings();
+    if (k === 'memoryTool' || k === 'defaultPerm') viewSettings();
   }));
-  $$('[data-tool-perm]', v).forEach((el) => (el.onchange = async () => {
-    const tid = el.dataset.toolPerm;
-    const next = { ...(G.state?.settings?.toolPerms || {}) };
-    if (el.value) next[tid] = el.value;
-    else delete next[tid];
-    await api('/api/settings', { body: { toolPerms: next } });
-    const target = el.value || G.state?.settings?.defaultPerm || 'auto';
-    releaseLegacyPermIfNarrower(tid, target);
-    await loadState();
-    toast(t('저장했어요'));
-    viewSettings();
+  $$('[data-perm-open]', v).forEach((b) => (b.onclick = async () => {
+    const changed = await openPermConfigSheet(b.dataset.permOpen);
+    if (changed && v.isConnected) viewSettings();
   }));
+  $$('[data-perm-ai]', v).forEach((b) => (b.onclick = () => openPermAiHelp(b.dataset.permAi)));
   $('#clear-tool-perms', v) && ($('#clear-tool-perms', v).onclick = async () => {
     await api('/api/settings', { body: { toolPerms: {} } });
     await loadState();
@@ -6443,10 +6395,144 @@ function mountServerCard(card, parsed, ctx = {}) {
   refreshExisting();
 }
 
-function openPrefilledNewSession(cwd, prompt) {
+function openPrefilledNewSession(cwd, prompt, tool) {
   const key = Math.random().toString(36).slice(2, 10);
   sessionStorage.setItem(`baton.prefill.${key}`, prompt);
-  location.hash = `#/new?cwd=${encodeURIComponent(cwd || '~')}&prefill=${key}`;
+  const q = new URLSearchParams({ cwd: cwd || '~', prefill: key });
+  if (tool) q.set('tool', tool);
+  location.hash = `#/new?${q.toString()}`;
+}
+function openPermAiHelp(tool, fileMeta = null) {
+  const cfg = permConfigOf(tool);
+  const paths = [];
+  if (fileMeta?.displayPath) paths.push(fileMeta.displayPath);
+  else if (cfg?.primaryPath) paths.push(cfg.primaryPath);
+  if (tool === 'codex' && cfg?.rulesDir && !paths.some((p) => p.includes('/rules'))) {
+    paths.push(`${cfg.rulesDir}/`);
+  }
+  const pathDesc = paths.join(', ') || toolOf(tool).name;
+  const prompt = [
+    t('내 {name} 권한 설정 파일({path})을 확인해 주세요.', { name: toolOf(tool).name, path: pathDesc }),
+    t('1. 지금 어떤 권한과 제한이 걸려 있는지 쉬운 말로 설명해 주세요.'),
+    t('2. 그다음 제가 원하는 규칙을 말씀드리면 설정을 안전하게 수정해 주세요.'),
+  ].join('\n');
+  const cwd = G.state?.settings?.defaultCwd || G.state?.defaultCwd || '~';
+  openPrefilledNewSession(cwd, prompt, tool);
+}
+async function openPermConfigSheet(tool) {
+  let data;
+  try {
+    data = await api(`/api/permissions/config/${encodeURIComponent(tool)}`);
+  } catch (e) {
+    toast(e.message || t('설정 파일을 불러오지 못했어요'));
+    return false;
+  }
+  let curFile = data.file;
+  let files = data.files || [curFile];
+  let savedText = curFile.content || '';
+  let changed = false;
+  const placeholderFor = (fmt) => {
+    if (fmt === 'toml') return '# sandbox_mode = "workspace-write"\n# [sandbox_workspace_write]\n# network_access = false';
+    if (fmt === 'rules') return '# prefix_rule(pattern=["git", "push"], decision="forbidden")';
+    if (tool === 'opencode') return '{\n  "permission": {}\n}';
+    return '{\n  "permissions": {\n    "allow": [],\n    "deny": []\n  }\n}';
+  };
+  await sheet({
+    title: t('{name} 권한 설정 파일', { name: toolOf(tool).name }),
+    className: 'perm-cfg-sheet',
+    closable: true,
+    body: `
+      <div class="perm-cfg-bar">
+        <div class="perm-cfg-meta" data-cfg-meta></div>
+        <select class="perm-cfg-select" data-cfg-select hidden></select>
+      </div>
+      <div class="perm-cfg-note" data-cfg-note hidden>${t('아직 파일이 없어요. 아래에 입력하고 저장하면 새로 만들어요.')}</div>
+      <textarea class="sk-text mono perm-cfg-editor" data-cfg-text rows="14" spellcheck="false"></textarea>
+      <div class="perm-cfg-err" data-cfg-err hidden></div>
+    `,
+    footer: `
+      <button type="button" class="btn" data-cfg-ai>${glyph('spark')}${t('AI에게 설명·수정 맡기기')}</button>
+      <button type="button" class="btn primary" data-cfg-save>${t('저장')}</button>
+    `,
+    onMount(el, close) {
+      const metaEl = $('[data-cfg-meta]', el);
+      const selEl = $('[data-cfg-select]', el);
+      const noteEl = $('[data-cfg-note]', el);
+      const taEl = $('[data-cfg-text]', el);
+      const errEl = $('[data-cfg-err]', el);
+      const aiBtn = $('[data-cfg-ai]', el);
+      const saveBtn = $('[data-cfg-save]', el);
+
+      const syncUi = () => {
+        metaEl.innerHTML = `<code>${esc(curFile.displayPath)}</code>`;
+        if (files.length > 1) {
+          selEl.hidden = false;
+          selEl.innerHTML = files.map((f) => `<option value="${esc(f.id)}" ${f.id === curFile.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
+        } else {
+          selEl.hidden = true;
+        }
+        noteEl.hidden = Boolean(curFile.exists);
+        taEl.value = curFile.content || '';
+        taEl.placeholder = placeholderFor(curFile.format);
+        savedText = taEl.value;
+        errEl.hidden = true;
+        errEl.textContent = '';
+      };
+
+      syncUi();
+
+      selEl.onchange = async () => {
+        const nextId = selEl.value;
+        if (taEl.value !== savedText && !confirm(t('저장하지 않은 변경 사항이 사라져요. 다른 파일로 옮길까요?'))) {
+          selEl.value = curFile.id;
+          return;
+        }
+        try {
+          const next = await api(`/api/permissions/config/${encodeURIComponent(tool)}?file=${encodeURIComponent(nextId)}`);
+          curFile = next.file;
+          files = next.files || files;
+          syncUi();
+        } catch (e) {
+          toast(e.message || t('설정 파일을 불러오지 못했어요'));
+          selEl.value = curFile.id;
+        }
+      };
+
+      taEl.oninput = () => {
+        if (!errEl.hidden) { errEl.hidden = true; errEl.textContent = ''; }
+      };
+
+      aiBtn.onclick = () => {
+        close();
+        openPermAiHelp(tool, curFile);
+      };
+
+      saveBtn.onclick = async () => {
+        saveBtn.disabled = true;
+        selEl.disabled = true;
+        errEl.hidden = true;
+        errEl.textContent = '';
+        try {
+          const res = await api(`/api/permissions/config/${encodeURIComponent(tool)}`, {
+            body: { file: curFile.id, content: taEl.value },
+          });
+          curFile = { ...curFile, exists: true, content: taEl.value };
+          savedText = taEl.value;
+          changed = true;
+          noteEl.hidden = true;
+          toast(res.backedUp ? t('저장했어요 (기존 파일은 .bak으로 백업됨)') : t('저장했어요'));
+          await loadState();
+        } catch (e) {
+          errEl.textContent = e.message || t('저장하지 못했어요');
+          errEl.hidden = false;
+        } finally {
+          saveBtn.disabled = false;
+          selEl.disabled = false;
+        }
+      };
+    },
+  });
+  return changed;
 }
 function openAddServerSheet(opts = '', onDone) {
   const cfg = typeof opts === 'string' ? { cwd: opts } : (opts || {});
