@@ -4,7 +4,7 @@
 //   Claude Code   `claude mcp add-json -s user`                 `-s local` (private, ~/.claude.json) or `-s project` (.mcp.json, shared)
 //   Codex         ~/.codex/config.toml [mcp_servers.<name>]     <project>/.codex/config.toml (Codex reads it only in trusted folders)
 //   Antigravity   ~/.gemini/config/mcp_config.json              <project>/.agents/plugins/baton-mcp/{plugin.json,mcp_config.json}
-//   OpenCode      ~/.config/opencode/opencode.json "mcp"        <project>/opencode.json "mcp"
+//   OpenCode      ~/.config/opencode/opencode.json(c) "mcp"     <project>/opencode.json(c) "mcp"
 // Every file is backed up (<file>.baton-backup) before it is changed.
 // A server is described by a template: { name, transport, command, args, url, env, headers, inputs } where
 // values may hold {{KEY}} placeholders that the user's answers (inputs) fill in — presets, the AI and
@@ -20,12 +20,11 @@ import { childEnv } from './runner.js';
 import { tr, lang } from './i18n.js';
 import { invalidateMcp, rawServer, serverLocation, parseToml, CLAUDE_JSON, readJson, readJsonc, serversOfMcpJson, opencodeServers, opencodeV2, redactArg, redactUrl, mcpReport } from './mcp.js';
 import { checkRoot } from './skill-create.js';
+import { opencodeConfigFile, writeOpencodeConfig } from './opencode-config.js';
 
-const XDG_CONFIG = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
 const FILES = {
   codex: path.join(CODEX_HOME, 'config.toml'),
   agy: path.join(HOME, '.gemini', 'config', 'mcp_config.json'),
-  opencode: path.join(XDG_CONFIG, 'opencode', 'opencode.json'),
 };
 export const MCP_TOOLS = ['claude', 'codex', 'agy', 'opencode'];
 export const AGY_PLUGIN = 'baton-mcp'; // the workspace plugin Baton keeps a project's Antigravity servers in
@@ -197,10 +196,10 @@ export function parseWhere(b = {}) {
 function targetFile(tool, w) {
   const g = w.scope === 'global';
   if (tool === 'claude') return g || !w.share ? CLAUDE_JSON : path.join(w.root, '.mcp.json');
+  if (tool === 'opencode') return opencodeConfigFile(g ? null : w.root);
   if (g) return FILES[tool];
   if (tool === 'codex') return path.join(w.root, '.codex', 'config.toml');
   if (tool === 'agy') return path.join(w.root, '.agents', 'plugins', AGY_PLUGIN, 'mcp_config.json');
-  if (tool === 'opencode') return path.join(w.root, 'opencode.json');
   throw fail('unsupported tool');
 }
 
@@ -275,7 +274,6 @@ export async function planInstall(q = {}) {
     const t = { tool, file: shortHome(file), how: tool === 'claude' ? 'cli' : 'file', note: '', replaces: false, git: null, trusted: null, error: null };
     if (tool === 'claude') t.note = w.scope === 'global' ? tr('모든 폴더 (user)') : w.share ? SHARE_NOTE() : tr('이 프로젝트에서만, 나에게만 (local · git에 안 올라가요)');
     if (tool === 'claude' && !binFor('claude')) t.error = tr('Claude Code가 설치되어 있지 않아요');
-    if (tool === 'opencode' && !fs.existsSync(file) && fs.existsSync(`${file}c`)) t.error = tr('opencode.jsonc를 쓰고 있어서 자동으로 바꾸지 않았어요. 직접 추가해주세요');
     if (tool === 'codex' && w.scope === 'project') {
       t.trusted = codexTrusted(w.root);
       if (!t.trusted) t.note = tr('Codex는 신뢰한 폴더에서만 프로젝트 설정을 읽어요');
@@ -332,25 +330,32 @@ export function entryFor(tool, spec, w = { scope: 'global' }) {
     if (spec.transport === 'sse') throw fail(tr('Codex는 예전 SSE 방식 서버를 지원하지 않아요 (HTTP만 돼요)'));
     return http ? { url: spec.url, ...(headers ? { http_headers: headers } : {}) } : { command: spec.command, args: spec.args || [], ...(env ? { env } : {}) };
   }
-  if (tool === 'opencode') {
-    // V2 files ("mcp": { "servers": … }) switch servers off with "disabled"; the older layout used "enabled".
-    // Remote servers try OAuth unless told not to, which a header / key server must say.
-    const v2 = opencodeV2(readJsonc(targetFile('opencode', w)));
-    const on = v2 ? {} : { enabled: true };
-    return http ? { type: 'remote', url: spec.url, ...on, ...(headers ? { headers, oauth: false } : {}) } : { type: 'local', command: [spec.command, ...(spec.args || [])], ...on, ...(env ? { environment: env } : {}) };
-  }
+  if (tool === 'opencode') return opencodeEntry(spec, opencodeV2(readJsonc(targetFile(tool, w))));
   if (tool === 'agy') return http ? { serverUrl: spec.url, ...(headers ? { headers } : {}) } : { command: spec.command, args: spec.args || [], ...(env ? { env } : {}) };
   throw fail('unsupported tool');
 }
+function opencodeEntry(spec, v2) {
+  // V2 servers are enabled by default. Remote servers with explicit headers should skip OAuth.
+  const on = v2 ? {} : { enabled: true };
+  const env = nonEmpty(spec.env), headers = nonEmpty(spec.headers);
+  return spec.transport !== 'stdio' ? { type: 'remote', url: spec.url, ...on, ...(headers ? { headers, oauth: false } : {}) }
+    : { type: 'local', command: [spec.command, ...(spec.args || [])], ...on, ...(env ? { environment: env } : {}) };
+}
+const opencodeEntryPath = (cfg, name) => opencodeV2(cfg) ? ['mcp', 'servers', name] : ['mcp', name];
+const opencodeSnippet = (name, entry, v2) => JSON.stringify({ mcp: v2 ? { servers: { [name]: entry } } : { [name]: entry } }, null, 2);
 const tomlSection = (name, e) => [`[mcp_servers.${tKey(name)}]`, ...Object.entries(e).map(([k, v]) => `${k} = ${Array.isArray(v) ? `[${v.map(tStr).join(', ')}]` : typeof v === 'object' ? tInline(v) : tStr(v)}`)].join('\n');
 
 /** What adding `name` writes for `tool`: { file, lang: 'json'|'toml', text, command? } (text is the part Baton adds). */
 export function renderFor(tool, name, spec, w = { scope: 'global' }) {
+  const target = targetFile(tool, w);
+  const file = shortHome(target);
+  if (tool === 'opencode') {
+    const v2 = opencodeV2(readJsonc(target));
+    return { file, lang: 'json', text: opencodeSnippet(name, opencodeEntry(spec, v2), v2) };
+  }
   const e = entryFor(tool, spec, w);
-  const file = shortHome(targetFile(tool, w));
   if (tool === 'claude') return { file, lang: 'json', text: JSON.stringify({ [name]: e }, null, 2), command: `claude mcp add-json -s ${claudeScope(w)} ${name} '${JSON.stringify(e)}'` };
   if (tool === 'codex') return { file, lang: 'toml', text: tomlSection(name, e) };
-  if (tool === 'opencode') return { file, lang: 'json', text: JSON.stringify({ mcp: opencodeV2(readJsonc(targetFile('opencode', w))) ? { servers: { [name]: e } } : { [name]: e } }, null, 2) };
   return { file, lang: 'json', text: JSON.stringify({ mcpServers: { [name]: e } }, null, 2) };
 }
 
@@ -378,11 +383,28 @@ export function checkRendered(tool, r) {
   return bad.map((x) => `${tool}: ${x}`);
 }
 
+function checkConfig(tool, rendered) {
+  const problems = checkRendered(tool, rendered);
+  if (problems.length) throw fail(tr('만든 설정이 이 CLI 형식에 맞지 않아요: {list}', { list: problems.join(', ') }));
+}
+
+function writeOpencodeServer(file, name, spec, oldName = name) {
+  writeOpencodeConfig(file, (cfg) => {
+    const v2 = opencodeV2(cfg);
+    const entry = opencodeEntry(spec, v2);
+    checkConfig('opencode', { lang: 'json', text: opencodeSnippet(name, entry, v2) });
+    const edits = [[opencodeEntryPath(cfg, name), entry]];
+    if (oldName !== name) edits.push([opencodeEntryPath(cfg, oldName), undefined]);
+    return edits;
+  });
+  return file;
+}
+
 async function addOne(tool, name, spec, w, { trustCodex = false } = {}) {
   const file = targetFile(tool, w);
+  if (tool === 'opencode') return writeOpencodeServer(file, name, spec);
   const e = entryFor(tool, spec, w);
-  const problems = checkRendered(tool, renderFor(tool, name, spec, w));
-  if (problems.length) throw fail(tr('만든 설정이 이 CLI 형식에 맞지 않아요: {list}', { list: problems.join(', ') }));
+  checkConfig(tool, renderFor(tool, name, spec, w));
   if (tool === 'claude') {
     const scope = claudeScope(w);
     const cwd = w.root || HOME;
@@ -399,14 +421,6 @@ async function addOne(tool, name, spec, w, { trustCodex = false } = {}) {
     await backup(file);
     await fsp.writeFile(file, next);
     if (w.scope === 'project' && trustCodex && !codexTrusted(w.root)) await setCodexTrust(w.root);
-    return file;
-  }
-  if (tool === 'opencode') {
-    if (!fs.existsSync(file) && fs.existsSync(`${file}c`)) throw fail(tr('opencode.jsonc를 쓰고 있어서 자동으로 바꾸지 않았어요. 직접 추가해주세요'));
-    const cur = readJsonFile(file) || { $schema: 'https://opencode.ai/config.json' };
-    if (opencodeV2(cur)) cur.mcp.servers[name] = e;
-    else cur.mcp = { ...(cur.mcp || {}), [name]: e };
-    await writeJson(file, cur);
     return file;
   }
   if (tool === 'agy' && w.scope === 'project') {
@@ -475,10 +489,11 @@ export async function removeMcp(id) {
     const toml = await fsp.readFile(s.file, 'utf8');
     await backup(s.file);
     await fsp.writeFile(s.file, dropTomlServer(toml, s.name));
-  } else if (mine && ['agy', 'opencode'].includes(s.tool) && /\.json$/.test(s.file)) {
+  } else if (mine && s.tool === 'opencode' && /\.jsonc?$/.test(s.file)) {
+    writeOpencodeConfig(s.file, (cfg) => [[opencodeEntryPath(cfg, s.name), undefined]]);
+  } else if (mine && s.tool === 'agy' && /\.json$/.test(s.file)) {
     const cur = readJsonFile(s.file) || {};
-    if (s.tool === 'opencode' && opencodeV2(cur)) delete cur.mcp.servers[s.name];
-    else { const key = s.tool === 'opencode' ? 'mcp' : 'mcpServers'; if (cur[key]) delete cur[key][s.name]; }
+    if (cur.mcpServers) delete cur.mcpServers[s.name];
     await writeJson(s.file, cur);
   } else throw fail(tr('이 위치의 서버는 여기서 지울 수 없어요. 설정 파일에서 직접 지워주세요'));
   invalidateMcp();
@@ -581,16 +596,21 @@ export async function updateMcp(id, b = {}) {
   const w = inProject
     ? { scope: 'project', root: raw.project, share: raw.tool === 'claude' && raw.scope === 'project' }
     : { scope: 'global', root: null, share: false };
-  const results = await writeServer(resolved.name, spec, [raw.tool], w);
-  const first = results[0];
-  if (!first?.ok) throw fail(first?.error || tr('설정을 저장하지 못했어요'));
-  if (resolved.name !== raw.name) {
-    await removeMcp(id).catch(() => {});
+  let file;
+  if (raw.tool === 'opencode') {
+    const loc = await serverLocation(String(id));
+    if (!loc?.file) throw fail(tr('MCP 서버를 찾을 수 없어요'));
+    file = shortHome(writeOpencodeServer(loc.file, resolved.name, spec, raw.name));
+  } else {
+    const [result] = await writeServer(resolved.name, spec, [raw.tool], w);
+    if (!result?.ok) throw fail(result?.error || tr('설정을 저장하지 못했어요'));
+    file = result.file;
+    if (resolved.name !== raw.name) await removeMcp(id).catch(() => {});
   }
   invalidateMcp();
   const rep = await mcpReport();
-  const updated = rep.servers.find((x) => x.tool === raw.tool && x.scope === raw.scope && (x.project || null) === (raw.project || null) && x.name === resolved.name);
-  return { ok: true, name: resolved.name, id: updated?.id || String(id), file: first.file, tool: raw.tool, scope: raw.scope };
+  const updated = rep.servers.find((x) => x.tool === raw.tool && x.scope === raw.scope && x.fileShort === file && (x.project || null) === (raw.project || null) && x.name === resolved.name);
+  return { ok: true, name: resolved.name, id: updated?.id || String(id), file, tool: raw.tool, scope: raw.scope };
 }
 
 /** body: { form, values, tools, scope, project, share } -> { name, items: [{ tool, file, lang, text, command?, problems, error }] } (secrets masked) */
