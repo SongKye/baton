@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-07
+
+### Changed
+- **Unified extension API wrapper (`api.interceptApi`).** Extensions can now wrap any core `/api/*` JSON endpoint (for example `/api/limits`, `/api/mcp/presets`, `/api/settings`, or `/api/runs`) with a single `api.interceptApi(method, pattern, handler)` primitive—supporting request body inspection/rewriting, response overrides, and policy blocking—while removing redundant feature-specific hooks (`registerMcpPresets`, `registerConnectPresets`, `registerSkillCatalog`, `prepareRun`). Core behavior with no extensions installed is unchanged. See `docs/extensions.md`.
+
 ## [0.18.0] - 2026-12-06
 
 ### Added
