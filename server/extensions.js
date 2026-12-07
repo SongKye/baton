@@ -17,6 +17,7 @@ const state = {
   loaded: [],        // [{ id, name, version, dir, status: 'loaded'|'error', error? }]
   authHandlers: [],  // [{ extId, fn }]
   routes: [],        // [{ extId, method, pattern, re, fn, public, allowRemote }]
+  apiInterceptors: [], // [{ extId, method, pattern, re, fn }]
   prepareRuns: [],   // [{ extId, fn }]
   beforeRuns: [],    // [{ extId, fn }]
   eventListeners: [],// [{ extId, event, fn }]
@@ -55,6 +56,20 @@ function compileRoute(extId, subpath) {
   const full = norm ? `/api/ext/${extId}/${norm}` : `/api/ext/${extId}`;
   const escaped = full.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/:(\w+)/g, '(?<$1>[^/]+)');
   return { pattern: full, re: new RegExp(`^${escaped}$`) };
+}
+
+function compileApiPattern(pattern) {
+  if (pattern instanceof RegExp) return { pattern: pattern.source, re: pattern };
+  const raw = String(pattern || '').trim();
+  const norm = (raw.startsWith('/') ? raw : `/${raw}`).replace(/\/+$/, '');
+  if (!norm.startsWith('/api/')) throw new Error(`interceptApi pattern must start with "/api/": ${pattern}`);
+  if (norm === '/api/instance' || norm === '/api/internal' || norm.startsWith('/api/internal/')) {
+    throw new Error(`interceptApi cannot intercept local-only internal endpoint: ${norm}`);
+  }
+  const hasWildcard = norm.endsWith('/*');
+  const base = hasWildcard ? norm.slice(0, -2) : norm;
+  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/:(\w+)/g, '(?<$1>[^/]+)');
+  return { pattern: norm, re: new RegExp(`^${escaped}${hasWildcard ? '(?:\\/.*)?' : ''}$`) };
 }
 
 function registerStaticAsset(extId, extDir, relPath, kind) {
@@ -112,6 +127,15 @@ function createExtensionApi(extId, extDir, rootDir, toolRegistry, kvStore) {
       const m = String(method || 'GET').toUpperCase();
       const { pattern, re } = compileRoute(extId, subpath);
       state.routes.push({ extId, method: m, pattern, re, fn, public: Boolean(opts?.public), allowRemote: Boolean(opts?.allowRemote) });
+    },
+
+    // Generic wrapper around core /api/* JSON endpoints: (ctx, next) => modifiedResult.
+    // Lets downstream customize responses (e.g. /api/limits, /api/state) without adding feature-specific core hooks.
+    interceptApi(method, pattern, fn) {
+      if (typeof fn !== 'function') throw new Error('interceptApi expects (method, pattern, handler)');
+      const m = String(method || '*').trim().toUpperCase() || '*';
+      const { pattern: norm, re } = compileApiPattern(pattern);
+      state.apiInterceptors.push({ extId, method: m, pattern: norm, re, fn });
     },
 
     // Async hook executed before startRun() in POST /api/runs (e.g. SSO / Bedrock credential refresh).
@@ -300,6 +324,35 @@ export function matchExtensionRoute(method, pathname) {
   return null;
 }
 
+export function hasApiInterceptors() {
+  return state.apiInterceptors.length > 0;
+}
+
+/** Run matching interceptApi wrappers around a core /api/* handler in registration order. */
+export async function runApiInterceptors(req, url, ctxBase, coreNext) {
+  if (!state.apiInterceptors.length) return coreNext();
+  const matched = [];
+  for (const item of state.apiInterceptors) {
+    if (item.method !== '*' && item.method !== req.method) continue;
+    const m = url.pathname.match(item.re);
+    if (m) matched.push({ item, params: m.groups || {} });
+  }
+  if (!matched.length) return coreNext();
+
+  const dispatch = async (idx) => {
+    if (idx >= matched.length) return coreNext();
+    const { item, params } = matched[idx];
+    let called = false;
+    const next = () => {
+      if (called) throw new Error(`[ext:${item.extId}] interceptApi next() called more than once`);
+      called = true;
+      return dispatch(idx + 1);
+    };
+    return item.fn({ ...ctxBase, params }, next);
+  };
+  return dispatch(0);
+}
+
 /** Evaluate extension auth hooks. Returns null to fall back to core authorized(). */
 export async function checkExtensionAuth(req, ctx) {
   if (!state.authHandlers.length) return null;
@@ -439,6 +492,7 @@ export function resetExtensions() {
   state.loaded = [];
   state.authHandlers = [];
   state.routes = [];
+  state.apiInterceptors = [];
   state.prepareRuns = [];
   state.beforeRuns = [];
   state.eventListeners = [];

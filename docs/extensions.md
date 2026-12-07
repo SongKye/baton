@@ -80,6 +80,36 @@ export default async function register(api) {
   - `opts = { public: true }`: 로그인 전에도 접근 가능한 공개 경로(예: SSO 로그인/콜백). 기본값으로 로컬/프록시(`isLoopback`) 요청만 허용하며, 원격 직접 접속을 허용하려면 `{ public: true, allowRemote: true }`를 명시합니다.
 - **`api.allowHost(matcher)`**
   - 사내 도메인(예: `'.corp.local'` 또는 `'baton.corp.internal'`)을 same-site 검사(웹 터미널 등)에서 허용합니다.
+- **`api.interceptApi(method, pattern, handler)`** ⭐ *(Wrapper 우선 확장)*
+  - 기존 코어 `/api/*` JSON 엔드포인트를 감싸(wrap) 요청 본문 검사·변환, 응답 데이터 가공·교체, 또는 요청 차단을 수행합니다.
+  - `method`: `'GET'`, `'POST'`, `'DELETE'`, `'PUT'`, `'PATCH'` 또는 `'*'` (모든 메서드)
+  - `pattern`: `'/api/limits'`(정확 일치), `'/api/sessions/:tool/:id'`(파라미터), `'/api/limits/*'`(접두사 와일드카드), 또는 `RegExp`. (`/api/instance`, `/api/internal/*`는 보안상 가로챌 수 없습니다.)
+  - `handler(ctx, next)`
+    - `ctx = { req, url, method, pathname, params, user, body, setBody }`
+    - `await ctx.body()`로 JSON 요청 본문을 읽어도 내부 캐시되므로 `await next()` 뒤 코어 핸들러가 그대로 읽을 수 있습니다. 본문을 수정해 코어에 넘기려면 `ctx.setBody(newObj)`를 호출합니다.
+    - `await next()`는 코어(또는 다음 래퍼)의 결과(일반 객체 `200` 또는 `[status, obj, headers?]` 튜플)를 반환합니다. `next()`를 호출하지 않고 바로 반환하면 코어 실행을 건너뛰고 응답을 완전히 대체할 수 있습니다.
+  - **권장**: 사내 전용 데이터 교체(예: `/api/limits`의 Bedrock/게이트웨이 한도, `/api/state`·`/api/usage` 가공)는 사외 코어에 기능별 훅을 새로 추가하지 말고 `interceptApi`로 사내 확장에서 직접 감싸서 구현하세요.
+
+```js
+// 예 1) GET /api/limits 응답에서 claude 한도만 사내 게이트웨이 값으로 교체 (장애 시 원래 값 유지)
+api.interceptApi('GET', '/api/limits', async (ctx, next) => {
+  const data = await next();
+  if (Array.isArray(data)) return data; // 4xx/5xx 튜플은 그대로 통과
+  try {
+    const custom = await fetchCustomClaudeLimit(ctx.user);
+    if (custom) return { ...data, claude: custom };
+  } catch { /* 사내 API 일시 장애 시 코어 기본 응답으로 폴백 */ }
+  return data;
+});
+
+// 예 2) POST /api/runs 요청 본문 검사 또는 기본 모델 보정
+api.interceptApi('POST', '/api/runs', async (ctx, next) => {
+  const b = await ctx.body();
+  if (b?.model === 'blocked-model') return [403, { error: 'This model is disabled by policy.' }];
+  if (!b?.model) ctx.setBody({ ...b, model: 'corp-default-model' });
+  return next();
+});
+```
 
 #### ② CLI 실행 전·후 훅 & 이벤트 수집 (토큰 주입 · 데이터 수집 · 정책 검사)
 - **`api.prepareRun(async (ctx) => ...)`**
@@ -277,14 +307,16 @@ git push -u origin HEAD
 
 ### 5-3. 사내 레포용 AI 가드레일 (`AGENTS.md` / `CLAUDE.md` 템플릿)
 
-사내 레포의 `main` 브랜치에 아래 규칙을 추가해 두면 AI 코딩 에이전트가 실수로 코어를 오염시키는 사고를 막을 수 있습니다.
+사내 레포의 `main` 브랜치에 아래 규칙을 추가해 두면 AI 코딩 에이전트가 실수로 코어를 오염시키거나 불필요하게 사외 훅을 요청하는 일을 막을 수 있습니다.
 
 ```markdown
 ## Downstream Rules (사내 레포 작업 규칙)
 1. `server/` 및 `public/` 코어 파일은 직접 수정하지 마세요.
-2. 사내 전용 기능(On-prem CLI, 사내 LLM, 내장 MCP/Skill, DS AD SSO, 사내 UI)은 모두 `extensions/<name>/` 안에 작성하세요.
+2. 사내 전용 기능(On-prem CLI, 사내 LLM, 내장 MCP/Skill, 사내 SSO, 사내 UI)은 모두 `extensions/<name>/` 안에 작성하세요.
 3. 확장 작성 방법은 `docs/extensions.md`를 따르세요.
-4. 코어에 없는 범용 훅이 꼭 필요하다면, 코어를 임의로 고치지 말고 사외 Upstream(`SongKye/baton`)에 추가할 범용 훅 명세만 먼저 제안하세요.
+4. 기존 `/api/*` 응답 가공·교체나 요청 정책 검사는 사외에 전용 훅을 요청하지 말고 `api.interceptApi(...)`로 `extensions/` 안에서 직접 감싸서 구현하세요.
+5. `interceptApi` 안에서 사내 외부 API를 호출할 때는 반드시 `try/catch`로 감싸 장애 시 코어 기본 응답으로 폴백되게 작성하세요.
+6. 사외 Upstream(`SongKye/baton`)에 이슈를 제안해야 하는 경우는 (a) Baton 자체의 범용 버그, (b) HTTP API 바깥 영역(CLI 스트림 파싱 등)이라 `interceptApi`·기존 훅으로 불가능한 경우로 한정하며, 반드시 회사명·내부 주소·사내 수치를 제거한 뒤 작성하세요.
 ```
 
 ### 5-4. 사내 레포용 코어 수정 방지 CI (`.github/workflows/downstream-guard.yml` 예시)
@@ -308,3 +340,23 @@ jobs:
             exit 1
           fi
 ```
+
+### 5-5. 기존 훅 중심 셋업에서 Wrapper(`interceptApi`) 방식으로 운영 전환 시 주의사항
+
+이미 사내 레포에 `extensions/` 훅 방식으로 초기 셋업을 해 두셨다면, 아래 사항만 점검하시면 됩니다.
+
+1. **기존에 작성한 사내 확장 코드는 수정하지 않아도 그대로 동작합니다**
+   - `registerAuth`, `registerRoute`, `beforeRun`, `prepareRun`, `overrideTool`, `registerMcpPresets`, `registerClientAssets` 등 기존 훅은 그대로 유지됩니다.
+   - 특히 CLI 프로세스 실행(`beforeRun` / `overrideTool`)은 HTTP API 바깥에서 동작하므로 계속 기존 훅을 사용합니다.
+2. **역할 분담 기준**
+   - `/api/*` 데이터 교체·가공·차단 (한도, 상태, 사용량, 설정 등) → **`api.interceptApi`**
+   - CLI 실행 바이너리·인자·환경변수 주입 → **`overrideTool`, `beforeRun`, `prepareRun`**
+   - 로그인 인증·사내 전용 API·화면 추가 → **`registerAuth`, `registerRoute`, `window.BatonExt`**
+   - Baton 자체의 범용 UI/로직 버그 → **사외 Upstream에 버그 수정 PR**
+3. **업스트림 동기화 시 스모크 테스트가 더 중요해집니다 (필수 주의)**
+   - `interceptApi`는 사외 Baton의 `/api/*` 응답 JSON 모양에 직접 의존합니다.
+   - 사외 새 버전(`upstream-main`)을 머지할 때, 사내에서 래핑한 핵심 엔드포인트(예: `GET /api/limits`, `GET /api/state`)의 응답 필드 구조가 바뀌었는지 확인하는 **사내 스모크 테스트**를 사내 CI에 꼭 두세요. 구조가 바뀌면 사내 `extensions/`의 해당 래퍼 함수만 새 버전에 맞춰 수정하면 됩니다.
+4. **사내 `AGENTS.md` 규칙 업데이트**
+   - 위 `5-3`의 최신 템플릿으로 사내 `AGENTS.md`를 갱신해, 사내 AI가 새 기능을 붙일 때 사외에 기능별 훅을 요청하지 않고 `api.interceptApi`를 먼저 쓰도록 안내하세요.
+5. **래퍼 내부 장애 격리(Fail-open)**
+   - `interceptApi` 안에서 사내 게이트웨이/DB 호출이 실패해 예외를 그대로 던지면 해당 코어 API 전체가 `500`이 됩니다. 반드시 `try/catch`로 감싸 사내 연동이 일시 실패해도 `await next()`로 받은 원래 코어 응답이 정상 표시되도록 작성하세요.

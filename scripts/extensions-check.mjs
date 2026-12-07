@@ -14,8 +14,8 @@ selfIsolate(import.meta.url);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const {
-  loadExtensions, resetExtensions, isOffline, hasAuthHooks,
-  runBeforeRunHooks, runPrepareHooks, clientExtensionManifest, mergeMcpPresets,
+  loadExtensions, resetExtensions, isOffline, hasAuthHooks, hasApiInterceptors,
+  runApiInterceptors, runBeforeRunHooks, runPrepareHooks, clientExtensionManifest, mergeMcpPresets,
 } = await import('../server/extensions.js');
 
 const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'baton-ext-test-'));
@@ -28,6 +28,7 @@ try {
   const none = await loadExtensions({ rootDir: emptyRoot, force: true });
   assert.deepEqual(none, []);
   assert.equal(hasAuthHooks(), false);
+  assert.equal(hasApiInterceptors(), false);
   assert.equal(isOffline(), false);
   const manifest0 = clientExtensionManifest();
   assert.deepEqual(manifest0.loaded, []);
@@ -52,6 +53,23 @@ try {
         if (ctx.prompt === 'ABORT_SYNC') return { abort: 'sync policy abort' };
         return { args: [...ctx.args, '--corp-flag'], env: { ...ctx.env, CORP_FLAG: '1' } };
       });
+      api.interceptApi('GET', '/api/limits', async (ctx, next) => {
+        const res = await next();
+        return { ...res, wrappedBy: [...(res.wrappedBy || []), 'alpha-1'] };
+      });
+      api.interceptApi('GET', '/api/limits/*', async (ctx, next) => {
+        const res = await next();
+        return { ...res, wrappedBy: [...(res.wrappedBy || []), 'alpha-2'] };
+      });
+      api.interceptApi('*', '/api/items/:id', async (ctx, next) => {
+        if (ctx.params.id === 'deny') return [403, { error: 'denied' }];
+        const res = await next();
+        return { ...res, id: ctx.params.id };
+      });
+      api.interceptApi('GET', '/api/double-next', async (ctx, next) => {
+        await next();
+        return next();
+      });
     }
   `);
   process.env.BATON_EXTENSIONS = '0';
@@ -69,6 +87,30 @@ try {
   assert.deepEqual(hooked.args, ['run', '--corp-flag']);
   assert.equal(hooked.env.CORP_FLAG, '1');
   assert.throws(() => runBeforeRunHooks({ prompt: 'ABORT_SYNC', bin: 'opencode', args: [], env: {} }), /sync policy abort/);
+
+  // interceptApi unit checks: chaining order, wildcard, :param, short-circuit, double-next guard, forbidden internal paths.
+  assert.equal(hasApiInterceptors(), true);
+  const chained = await runApiInterceptors({ method: 'GET' }, new URL('http://x/api/limits'), { method: 'GET', pathname: '/api/limits' }, async () => ({ core: true }));
+  assert.deepEqual(chained, { core: true, wrappedBy: ['alpha-2', 'alpha-1'] });
+  const paramHit = await runApiInterceptors({ method: 'POST' }, new URL('http://x/api/items/42'), { method: 'POST', pathname: '/api/items/42' }, async () => ({ ok: true }));
+  assert.deepEqual(paramHit, { ok: true, id: '42' });
+  let coreCalled = false;
+  const blocked = await runApiInterceptors({ method: 'GET' }, new URL('http://x/api/items/deny'), { method: 'GET', pathname: '/api/items/deny' }, async () => { coreCalled = true; return { ok: true }; });
+  assert.equal(coreCalled, false);
+  assert.deepEqual(blocked, [403, { error: 'denied' }]);
+  await assert.rejects(
+    () => runApiInterceptors({ method: 'GET' }, new URL('http://x/api/double-next'), { method: 'GET', pathname: '/api/double-next' }, async () => ({ ok: true })),
+    /called more than once/,
+  );
+
+  // Reject intercepting internal/non-api endpoints at registration time.
+  const badExtDir = path.join(tmp, 'bad-intercept');
+  await fsp.mkdir(path.join(badExtDir, 'bad1'), { recursive: true });
+  await fsp.mkdir(path.join(badExtDir, 'bad2'), { recursive: true });
+  await fsp.writeFile(path.join(badExtDir, 'bad1', 'index.js'), 'export default (api) => api.interceptApi("POST", "/api/internal/ask", () => ({}));');
+  await fsp.writeFile(path.join(badExtDir, 'bad2', 'index.js'), 'export default (api) => api.interceptApi("GET", "/not-api", () => ({}));');
+  const badRes = await loadExtensions({ rootDir: emptyRoot, extDir: badExtDir, force: true });
+  assert.equal(badRes.every((x) => x.status === 'error'), true);
   resetExtensions();
 
   // 3) Full live HTTP server integration test with a real temporary extension.
@@ -108,6 +150,17 @@ try {
         user,
         payload: await body(),
       }));
+      api.interceptApi('GET', '/api/limits', async (ctx, next) => {
+        const data = await next();
+        if (Array.isArray(data)) return data;
+        return { ...data, claude: { source: 'corp-wrapper', userId: ctx.user?.id || null, windows: [{ label: 'Monthly', usedPct: 42 }] } };
+      });
+      api.interceptApi('POST', '/api/settings', async (ctx, next) => {
+        const b = await ctx.body();
+        if (b?.forbiddenFlag === true) return [403, { error: 'blocked_by_wrapper' }];
+        if (b?.defaultPerm === 'full') ctx.setBody({ ...b, defaultPerm: 'plan' });
+        return next();
+      });
       api.on('server_ready', ({ port }) => { readyPort = port; });
     }
   `);
@@ -209,6 +262,32 @@ try {
     assert.equal(secretRes.status, 404);
     const travRes = await fetch(`${base}/ext/corp/%2e%2e/corp/index.js`, { headers: authHeaders });
     assert.equal(travRes.status, 404);
+
+    // interceptApi wraps core GET /api/limits without any feature-specific hook.
+    const limitsRes = await fetch(`${base}/api/limits`, { headers: authHeaders });
+    assert.equal(limitsRes.status, 200);
+    const limitsJson = await limitsRes.json();
+    assert.equal(limitsJson.claude?.source, 'corp-wrapper');
+    assert.equal(limitsJson.claude?.userId, 'alice');
+    assert.equal(limitsJson.claude?.windows?.[0]?.usedPct, 42);
+
+    // interceptApi can inspect/rewrite JSON body before core handler and short-circuit blocked calls.
+    const setRes = await fetch(`${base}/api/settings`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ defaultPerm: 'full' }),
+    });
+    assert.equal(setRes.status, 200);
+    const setJson = await setRes.json();
+    assert.equal(setJson.defaultPerm, 'plan');
+
+    const blockRes = await fetch(`${base}/api/settings`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ forbiddenFlag: true }),
+    });
+    assert.equal(blockRes.status, 403);
+    assert.equal((await blockRes.json()).error, 'blocked_by_wrapper');
   } finally {
     if (child.exitCode === null && !child.killed) {
       const exited = new Promise((r) => child.once('exit', r));

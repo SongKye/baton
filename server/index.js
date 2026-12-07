@@ -31,7 +31,7 @@ import { handoff, linksOf, buildHandoffNote } from './handoff.js';
 import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, TERMINAL_MOVE } from './move.js';
 import { isLocal, isLoopback, authorized, sameSiteHost, jsonOrReadOnly, hostnameOf } from './auth.js';
 import { toolsMeta, binFor, TOOL_IDS, overrideTool, registerTool } from './tools.js';
-import { loadExtensions, hasAuthHooks, checkExtensionAuth, matchExtensionRoute, runPrepareHooks, emitExtensionEvent, extensionConnectPresets, extensionSkillCatalog, resolveExtensionAsset, clientExtensionManifest, isAllowedExtensionHost } from './extensions.js';
+import { loadExtensions, hasAuthHooks, checkExtensionAuth, matchExtensionRoute, hasApiInterceptors, runApiInterceptors, runPrepareHooks, emitExtensionEvent, extensionConnectPresets, extensionSkillCatalog, resolveExtensionAsset, clientExtensionManifest, isAllowedExtensionHost } from './extensions.js';
 import { IS_WIN, OS_NAME, openBrowser, isInside } from './platform.js';
 import { expandHome, vscodeUrl, vscodeStatus, VSCODE_OS } from './vscode.js';
 import { tr, lang } from './i18n.js';
@@ -78,11 +78,13 @@ function send(res, code, obj) {
   res.end(body);
 }
 async function body(req) {
+  if ('_batonBody' in req) return req._batonBody;
   const chunks = [];
   let n = 0;
   for await (const c of req) { n += c.length; if (n > 40e6) throw new Error('too large'); chunks.push(c); }
-  if (!chunks.length) return {};
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const parsed = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+  req._batonBody = parsed;
+  return parsed;
 }
 function sessionView(s) {
   return {
@@ -1640,15 +1642,24 @@ const server = http.createServer(async (req, res) => {
       return res.end(data);
     }
     if (url.pathname.startsWith('/api/')) {
-      for (const r of routes) {
-        if (r.method !== req.method) continue;
-        const mm = url.pathname.match(r.re);
-        if (!mm) continue;
-        const out = await r.fn(req, url, mm.groups || {});
-        if (Array.isArray(out)) { if (out[2]) for (const [k, v] of Object.entries(out[2])) res.setHeader(k, v); return send(res, out[0], out[1]); }
-        return send(res, 200, out);
-      }
-      return send(res, 404, { error: 'not found' });
+      const dispatchCore = async () => {
+        for (const r of routes) {
+          if (r.method !== req.method) continue;
+          const mm = url.pathname.match(r.re);
+          if (!mm) continue;
+          return r.fn(req, url, mm.groups || {});
+        }
+        return [404, { error: 'not found' }];
+      };
+      const out = hasApiInterceptors()
+        ? await runApiInterceptors(req, url, {
+            req, url, method: req.method, pathname: url.pathname, user: req.batonUser || null,
+            body: () => body(req), setBody: (v) => { req._batonBody = v; },
+          }, dispatchCore)
+        : await dispatchCore();
+      if (res.headersSent || res.writableEnded) return;
+      if (Array.isArray(out)) { if (out[2]) for (const [k, v] of Object.entries(out[2])) res.setHeader(k, v); return send(res, out[0], out[1]); }
+      return send(res, 200, out);
     }
     return serveStatic(req, res, url.pathname);
   } catch (e) {
