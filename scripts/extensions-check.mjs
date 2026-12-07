@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Offline verification for Baton's optional extension loader and hook registry (#187).
+// Offline verification for Baton's optional extension loader and unified wrapper/socket API (#187).
 // Tests both zero-extension default behavior and a live server with a temporary extension.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,7 +15,7 @@ selfIsolate(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const {
   loadExtensions, resetExtensions, isOffline, hasAuthHooks, hasApiInterceptors,
-  runApiInterceptors, runBeforeRunHooks, runPrepareHooks, clientExtensionManifest, mergeMcpPresets,
+  runApiInterceptors, runBeforeRunHooks, clientExtensionManifest,
 } = await import('../server/extensions.js');
 
 const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'baton-ext-test-'));
@@ -33,11 +33,8 @@ try {
   const manifest0 = clientExtensionManifest();
   assert.deepEqual(manifest0.loaded, []);
   assert.deepEqual(manifest0.assets, { js: [], css: [] });
-  assert.deepEqual(manifest0.connectPresets, []);
-  const sampleBuiltin = [{ id: 'a' }, { id: 'b' }];
-  assert.deepEqual(mergeMcpPresets(sampleBuiltin), sampleBuiltin);
 
-  // 2) Unit check: beforeRun, prepareRun, abort, BATON_EXTENSIONS=0, and _ignored folder.
+  // 2) Unit check: beforeRun, interceptApi, abort, BATON_EXTENSIONS=0, and _ignored folder.
   const unitExtDir = path.join(tmp, 'unit-ext');
   await fsp.mkdir(path.join(unitExtDir, 'alpha'), { recursive: true });
   await fsp.mkdir(path.join(unitExtDir, '_ignored'), { recursive: true });
@@ -45,10 +42,6 @@ try {
   await fsp.writeFile(path.join(unitExtDir, 'alpha', 'index.js'), `
     export const meta = { id: 'alpha', name: 'Alpha', version: '1.2.3', apiVersion: 1 };
     export default function register(api) {
-      api.prepareRun(async (ctx) => {
-        if (ctx.prompt === 'BLOCK_ME') return { abort: 'blocked by policy' };
-        return { env: { PREP_TOKEN: 'tok-123' } };
-      });
       api.beforeRun((ctx) => {
         if (ctx.prompt === 'ABORT_SYNC') return { abort: 'sync policy abort' };
         return { args: [...ctx.args, '--corp-flag'], env: { ...ctx.env, CORP_FLAG: '1' } };
@@ -80,9 +73,6 @@ try {
   assert.equal(loadedUnit.length, 1);
   assert.equal(loadedUnit[0].id, 'alpha');
   assert.equal(loadedUnit[0].status, 'loaded');
-  const prepOk = await runPrepareHooks({ prompt: 'hello', env: {} });
-  assert.equal(prepOk.env.PREP_TOKEN, 'tok-123');
-  await assert.rejects(() => runPrepareHooks({ prompt: 'BLOCK_ME', env: {} }), /blocked by policy/);
   const hooked = runBeforeRunHooks({ prompt: 'hello', bin: 'opencode', args: ['run'], env: {} });
   assert.deepEqual(hooked.args, ['run', '--corp-flag']);
   assert.equal(hooked.env.CORP_FLAG, '1');
@@ -128,15 +118,6 @@ try {
       api.store.set('installed_tag', 'corp-v1');
       api.overrideTool('opencode', { bins: ['opencode-onprem', 'opencode'], note: { ko: '사내 OpenCode', en: 'Corp OpenCode' } });
       api.registerTool({ id: 'corpcli', name: 'Corp CLI', short: 'Z', vendor: 'Corp', bins: ['corpcli-nonexistent'] });
-      api.registerMcpPresets([
-        { id: 'corp-wiki', name: 'Corp Wiki', url: 'https://wiki.corp.local/mcp', desc: 'Internal wiki MCP' },
-      ], { prepend: true });
-      api.registerConnectPresets([
-        { id: 'corp-gw', tool: 'opencode', name: 'Corp Gateway', kind: 'gateway', baseUrl: 'https://llm.corp.local/v1', model: 'corp-m1' },
-      ]);
-      api.registerSkillCatalog(async () => [
-        { id: 'corp-review', name: 'corp-review', description: 'Internal review skill' },
-      ]);
       api.registerClientAssets({ js: ['ui/corp.js'], css: ['ui/corp.css'] });
 
       api.registerAuth((req) => {
@@ -150,10 +131,18 @@ try {
         user,
         payload: await body(),
       }));
+
+      // Unified interceptApi wrappers for core endpoints (limits, MCP presets, settings).
       api.interceptApi('GET', '/api/limits', async (ctx, next) => {
         const data = await next();
         if (Array.isArray(data)) return data;
         return { ...data, claude: { source: 'corp-wrapper', userId: ctx.user?.id || null, windows: [{ label: 'Monthly', usedPct: 42 }] } };
+      });
+      api.interceptApi('GET', '/api/mcp/presets', async (ctx, next) => {
+        const data = await next();
+        if (Array.isArray(data)) return data;
+        const corpWiki = { id: 'corp-wiki', name: 'Corp Wiki', target: 'https://wiki.corp.local/mcp', desc: 'Internal wiki MCP' };
+        return { ...data, presets: [corpWiki, ...(data.presets || [])] };
       });
       api.interceptApi('POST', '/api/settings', async (ctx, next) => {
         const b = await ctx.body();
@@ -214,7 +203,7 @@ try {
     assert.equal(unauth.status, 401);
     assert.equal((await unauth.json()).error, 'sso_required');
 
-    // Authenticated request gets user context, manifest, overridden/registered tools, and presets.
+    // Authenticated request gets user context, manifest, and registered tools.
     const authHeaders = { 'x-test-user': 'alice' };
     const stateRes = await fetch(`${base}/api/state`, { headers: authHeaders });
     assert.equal(stateRes.status, 200);
@@ -222,8 +211,6 @@ try {
     assert.equal(st.extensions.offline, true);
     assert.deepEqual(st.extensions.user, { id: 'alice', name: 'ALICE' });
     assert.deepEqual(st.extensions.assets, { js: ['/ext/corp/ui/corp.js'], css: ['/ext/corp/ui/corp.css'] });
-    assert.equal(st.extensions.connectPresets.length, 1);
-    assert.equal(st.extensions.connectPresets[0].id, 'corp-gw');
     assert(st.tools.some((x) => x.id === 'corpcli' && x.name === 'Corp CLI'), 'registered custom tool should appear in state.tools');
 
     // Custom POST extension route receives params, JSON body, and req user.
@@ -238,20 +225,6 @@ try {
     assert.equal(echoJson.user.id, 'alice');
     assert.deepEqual(echoJson.payload, { hello: 'corp' });
 
-    // Extension MCP preset is prepended to /api/mcp/presets.
-    const mcpRes = await fetch(`${base}/api/mcp/presets`, { headers: authHeaders });
-    assert.equal(mcpRes.status, 200);
-    const mcpJson = await mcpRes.json();
-    assert.equal(mcpJson.presets[0].id, 'corp-wiki');
-    assert.equal(mcpJson.presets[0].desc, 'Internal wiki MCP');
-
-    // Extension skill catalog is served at /api/skills/catalog.
-    const skillCatRes = await fetch(`${base}/api/skills/catalog`, { headers: authHeaders });
-    assert.equal(skillCatRes.status, 200);
-    const skillCat = await skillCatRes.json();
-    assert.equal(skillCat.items.length, 1);
-    assert.equal(skillCat.items[0].id, 'corp-review');
-
     // Registered client assets serve cleanly, while unregistered files and traversal paths 404.
     const jsRes = await fetch(`${base}/ext/corp/ui/corp.js`, { headers: authHeaders });
     assert.equal(jsRes.status, 200);
@@ -263,13 +236,19 @@ try {
     const travRes = await fetch(`${base}/ext/corp/%2e%2e/corp/index.js`, { headers: authHeaders });
     assert.equal(travRes.status, 404);
 
-    // interceptApi wraps core GET /api/limits without any feature-specific hook.
+    // interceptApi wraps core GET /api/limits and GET /api/mcp/presets without feature-specific hooks.
     const limitsRes = await fetch(`${base}/api/limits`, { headers: authHeaders });
     assert.equal(limitsRes.status, 200);
     const limitsJson = await limitsRes.json();
     assert.equal(limitsJson.claude?.source, 'corp-wrapper');
     assert.equal(limitsJson.claude?.userId, 'alice');
     assert.equal(limitsJson.claude?.windows?.[0]?.usedPct, 42);
+
+    const mcpRes = await fetch(`${base}/api/mcp/presets`, { headers: authHeaders });
+    assert.equal(mcpRes.status, 200);
+    const mcpJson = await mcpRes.json();
+    assert.equal(mcpJson.presets[0].id, 'corp-wiki');
+    assert.equal(mcpJson.presets[0].desc, 'Internal wiki MCP');
 
     // interceptApi can inspect/rewrite JSON body before core handler and short-circuit blocked calls.
     const setRes = await fetch(`${base}/api/settings`, {

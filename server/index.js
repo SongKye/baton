@@ -31,7 +31,7 @@ import { handoff, linksOf, buildHandoffNote } from './handoff.js';
 import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, TERMINAL_MOVE } from './move.js';
 import { isLocal, isLoopback, authorized, sameSiteHost, jsonOrReadOnly, hostnameOf } from './auth.js';
 import { toolsMeta, binFor, TOOL_IDS, overrideTool, registerTool } from './tools.js';
-import { loadExtensions, hasAuthHooks, checkExtensionAuth, matchExtensionRoute, hasApiInterceptors, runApiInterceptors, runPrepareHooks, emitExtensionEvent, extensionConnectPresets, extensionSkillCatalog, resolveExtensionAsset, clientExtensionManifest, isAllowedExtensionHost } from './extensions.js';
+import { loadExtensions, hasAuthHooks, checkExtensionAuth, matchExtensionRoute, hasApiInterceptors, runApiInterceptors, emitExtensionEvent, resolveExtensionAsset, clientExtensionManifest, isAllowedExtensionHost } from './extensions.js';
 import { IS_WIN, OS_NAME, openBrowser, isInside } from './platform.js';
 import { expandHome, vscodeUrl, vscodeStatus, VSCODE_OS } from './vscode.js';
 import { tr, lang } from './i18n.js';
@@ -177,7 +177,7 @@ route('POST', '/api/setup/test', async (req) => {
 });
 
 // ---------- setup / onboarding ----------
-route('GET', '/api/setup', async (req, url) => ({ ...(await setupStatus({ fresh: url.searchParams.get('fresh') === '1' })), connectPresets: extensionConnectPresets(), local: isLocal(req) }));
+route('GET', '/api/setup', async (req, url) => ({ ...(await setupStatus({ fresh: url.searchParams.get('fresh') === '1' })), local: isLocal(req) }));
 route('POST', '/api/setup/probe', async (req) => {
   const b = await body(req);
   try { return await probeModels(b.baseUrl, b.apiKey); } catch (e) { return [400, { error: e.message }]; }
@@ -500,18 +500,10 @@ route('POST', '/api/run', async (req) => {
     const wsNote = (!b.sessionId || splitMeta)
       ? workspaceNote(cwd, { ...(created || splitMeta || {}), existing: joiningExisting, readOnly })
       : '';
-    let prep;
-    try {
-      prep = await runPrepareHooks({
-        tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0,
-        wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
-        model: b.model || null, effort: b.effort || null, perm: runPerm, user: req.batonUser || null, env: {},
-      });
-    } catch (e) { return [400, { error: e.message }]; }
     const run = startRun({
-      tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prep.prompt, wirePrompt: prep.wirePrompt,
-      model: prep.model, effort: b.effort || null, perm: runPerm,
-      title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null, extraEnv: prep.env, user: req.batonUser || null,
+      tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
+      model: b.model || null, effort: b.effort || null, perm: runPerm,
+      title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null, user: req.batonUser || null,
     });
     // Consume pending_ask and split note only after the new run is accepted and spawned (4xx failures preserve them).
     if (sessionKey) {
@@ -1338,7 +1330,6 @@ route('POST', '/api/ports/:port/share', async (req, url, { port }) => shareToPho
 route('POST', '/api/ports/:port/unshare', async (req, url, { port }) => { await unshare(port); return { ok: true }; });
 route('POST', '/api/pids/:pid/stop', async (req, url, { pid }) => stopPort(pid));
 route('GET', '/api/skills', async () => skillsReport());
-route('GET', '/api/skills/catalog', async () => ({ items: await extensionSkillCatalog() }));
 // new skill: preview where it goes -> AI draft (background job, polled) -> save. Plus edit/copy/delete your own.
 const skillErr = (e) => [e.code === 'EXISTS' ? 409 : 400, { error: e.message, code: e.code || null }];
 route('GET', '/api/skills/targets', async (req, url) => { try { return targetsPreview(Object.fromEntries(url.searchParams)); } catch (e) { return skillErr(e); } });

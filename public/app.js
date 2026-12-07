@@ -9354,7 +9354,6 @@ window.BatonExt = Object.freeze({
   apiVersion: 1,
   getState: () => G.state,
   getUser: () => G.state?.extensions?.user || null,
-  getConnectPresets: () => G.state?.extensions?.connectPresets || [],
   api, toast, sheet, pick, promptSheet, shell, esc, t, render, loadState,
   registerRoute(pattern, handler, tab = 'tools', sideTab = null) {
     const re = pattern instanceof RegExp ? pattern : new RegExp(`^#?${String(pattern).startsWith('/') ? '' : '/'}${String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
