@@ -31,7 +31,7 @@ import { handoff, linksOf, buildHandoffNote } from './handoff.js';
 import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, TERMINAL_MOVE } from './move.js';
 import { isLocal, isLoopback, authorized, sameSiteHost, jsonOrReadOnly, hostnameOf } from './auth.js';
 import { toolsMeta, binFor, TOOL_IDS, overrideTool, registerTool } from './tools.js';
-import { loadExtensions, hasAuthHooks, checkExtensionAuth, matchExtensionRoute, runPrepareHooks, emitExtensionEvent, extensionConnectPresets, extensionSkillCatalog, resolveExtensionAsset, clientExtensionManifest, isAllowedExtensionHost } from './extensions.js';
+import { loadExtensions, hasAuthHooks, checkExtensionAuth, matchExtensionRoute, hasApiInterceptors, runApiInterceptors, emitExtensionEvent, resolveExtensionAsset, clientExtensionManifest, isAllowedExtensionHost } from './extensions.js';
 import { IS_WIN, OS_NAME, openBrowser, isInside } from './platform.js';
 import { expandHome, vscodeUrl, vscodeStatus, VSCODE_OS } from './vscode.js';
 import { tr, lang } from './i18n.js';
@@ -78,11 +78,13 @@ function send(res, code, obj) {
   res.end(body);
 }
 async function body(req) {
+  if ('_batonBody' in req) return req._batonBody;
   const chunks = [];
   let n = 0;
   for await (const c of req) { n += c.length; if (n > 40e6) throw new Error('too large'); chunks.push(c); }
-  if (!chunks.length) return {};
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const parsed = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+  req._batonBody = parsed;
+  return parsed;
 }
 function sessionView(s) {
   return {
@@ -175,7 +177,7 @@ route('POST', '/api/setup/test', async (req) => {
 });
 
 // ---------- setup / onboarding ----------
-route('GET', '/api/setup', async (req, url) => ({ ...(await setupStatus({ fresh: url.searchParams.get('fresh') === '1' })), connectPresets: extensionConnectPresets(), local: isLocal(req) }));
+route('GET', '/api/setup', async (req, url) => ({ ...(await setupStatus({ fresh: url.searchParams.get('fresh') === '1' })), local: isLocal(req) }));
 route('POST', '/api/setup/probe', async (req) => {
   const b = await body(req);
   try { return await probeModels(b.baseUrl, b.apiKey); } catch (e) { return [400, { error: e.message }]; }
@@ -498,18 +500,10 @@ route('POST', '/api/run', async (req) => {
     const wsNote = (!b.sessionId || splitMeta)
       ? workspaceNote(cwd, { ...(created || splitMeta || {}), existing: joiningExisting, readOnly })
       : '';
-    let prep;
-    try {
-      prep = await runPrepareHooks({
-        tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0,
-        wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
-        model: b.model || null, effort: b.effort || null, perm: runPerm, user: req.batonUser || null, env: {},
-      });
-    } catch (e) { return [400, { error: e.message }]; }
     const run = startRun({
-      tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prep.prompt, wirePrompt: prep.wirePrompt,
-      model: prep.model, effort: b.effort || null, perm: runPerm,
-      title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null, extraEnv: prep.env, user: req.batonUser || null,
+      tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt0, wirePrompt: wsNote ? `${mem.wirePrompt}\n\n${wsNote}` : mem.wirePrompt,
+      model: b.model || null, effort: b.effort || null, perm: runPerm,
+      title, images, initialEvents: mem.memoryEvent ? [mem.memoryEvent] : null, user: req.batonUser || null,
     });
     // Consume pending_ask and split note only after the new run is accepted and spawned (4xx failures preserve them).
     if (sessionKey) {
@@ -1336,7 +1330,6 @@ route('POST', '/api/ports/:port/share', async (req, url, { port }) => shareToPho
 route('POST', '/api/ports/:port/unshare', async (req, url, { port }) => { await unshare(port); return { ok: true }; });
 route('POST', '/api/pids/:pid/stop', async (req, url, { pid }) => stopPort(pid));
 route('GET', '/api/skills', async () => skillsReport());
-route('GET', '/api/skills/catalog', async () => ({ items: await extensionSkillCatalog() }));
 // new skill: preview where it goes -> AI draft (background job, polled) -> save. Plus edit/copy/delete your own.
 const skillErr = (e) => [e.code === 'EXISTS' ? 409 : 400, { error: e.message, code: e.code || null }];
 route('GET', '/api/skills/targets', async (req, url) => { try { return targetsPreview(Object.fromEntries(url.searchParams)); } catch (e) { return skillErr(e); } });
@@ -1640,15 +1633,24 @@ const server = http.createServer(async (req, res) => {
       return res.end(data);
     }
     if (url.pathname.startsWith('/api/')) {
-      for (const r of routes) {
-        if (r.method !== req.method) continue;
-        const mm = url.pathname.match(r.re);
-        if (!mm) continue;
-        const out = await r.fn(req, url, mm.groups || {});
-        if (Array.isArray(out)) { if (out[2]) for (const [k, v] of Object.entries(out[2])) res.setHeader(k, v); return send(res, out[0], out[1]); }
-        return send(res, 200, out);
-      }
-      return send(res, 404, { error: 'not found' });
+      const dispatchCore = async () => {
+        for (const r of routes) {
+          if (r.method !== req.method) continue;
+          const mm = url.pathname.match(r.re);
+          if (!mm) continue;
+          return r.fn(req, url, mm.groups || {});
+        }
+        return [404, { error: 'not found' }];
+      };
+      const out = hasApiInterceptors()
+        ? await runApiInterceptors(req, url, {
+            req, url, method: req.method, pathname: url.pathname, user: req.batonUser || null,
+            body: () => body(req), setBody: (v) => { req._batonBody = v; },
+          }, dispatchCore)
+        : await dispatchCore();
+      if (res.headersSent || res.writableEnded) return;
+      if (Array.isArray(out)) { if (out[2]) for (const [k, v] of Object.entries(out[2])) res.setHeader(k, v); return send(res, out[0], out[1]); }
+      return send(res, 200, out);
     }
     return serveStatic(req, res, url.pathname);
   } catch (e) {

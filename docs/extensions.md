@@ -1,8 +1,10 @@
 # Baton Extensions & Downstream Operations Guide (#187)
 
-이 문서는 오픈소스 Baton(**Upstream**)을 그대로 유지하면서, 사내·팀 전용 기능(**Downstream**)을 코어 파일 수정 없이 안전하게 확장·운영하는 방법을 설명합니다.
+이 문서는 오픈소스 Baton(**Upstream**)을 순수하게 유지하면서, 사내·팀 전용 기능(**Downstream**)을 코어 파일 수정 없이 일관된 방식으로 확장·운영하는 방법을 설명합니다.
 
-> **핵심 원칙**: 사내·커스텀 레포에서는 `server/`, `public/` 같은 코어 파일을 직접 수정하지 않고, 모든 전용 코드를 **`extensions/<id>/`** 아래에 격리합니다. 코어에 새 범용 훅이 필요하면 사외 Upstream에 먼저 추가한 뒤 Downstream으로 동기화합니다.
+> **핵심 원칙**:
+> 1. 사내·커스텀 레포에서는 `server/`, `public/` 같은 코어 파일을 직접 수정하지 않고, 모든 전용 코드를 **`extensions/<id>/`** 아래에 격리합니다.
+> 2. **기존 Baton API 데이터 교체·가공·차단은 전부 `api.interceptApi(...)` 하나로 통일**합니다. 사내 요구사항 때문에 사외 오픈소스에 기능별 전용 훅을 추가하지 않습니다.
 
 ---
 
@@ -19,7 +21,7 @@ baton-downstream/
 │       ├── index.js            ← 진입점: export default function register(api)
 │       ├── auth.js             ← (선택) SSO/사내 인증 어댑터
 │       ├── cli.js              ← (선택) On-prem CLI 오버라이드
-│       ├── presets.js          ← (선택) 사내 LLM / MCP / Skill 카탈로그
+│       ├── interceptors.js     ← (선택) /api/* 래퍼 (한도·MCP·LLM·스킬·정책 등)
 │       └── ui/
 │           ├── company.js      ← (선택) 프론트엔드 확장 (ES Module)
 │           └── company.css     ← (선택) 사내 스타일/브랜딩
@@ -40,31 +42,58 @@ baton-downstream/
 
 ---
 
-## 2. 서버 확장 API (`register(api)`)
+## 2. 서버 확장 API (`register(api)`) — 역할 겹침 없는 최소 소켓
 
 `extensions/<id>/index.js`는 `export default function register(api)` (또는 `export async function register(api)`)를 내보냅니다.
 
+| 영역 | 메서드 | 역할 (겹침 없음) |
+|---|---|---|
+| **기존 API 래핑** | `api.interceptApi(method, pattern, handler)` | 기존 `/api/*` 데이터 교체·가공·차단 **(한도·MCP·LLM·스킬·설정·실행 정책 전부 통일)** |
+| **인증 · 사내 신규 API** | `api.registerAuth`, `api.allowHost`, `api.registerRoute` | SSO 로그인 문지기, 사내 도메인 허용, 사내 전용 신규 API(`/api/ext/<id>/*`) |
+| **CLI 실행 (OS 영역)** | `api.overrideTool`, `api.registerTool`, `api.beforeRun`, `api.on` | HTTP 바깥에서 CLI 바이너리 지정, 실행 직전 환경변수·인자 주입, 실행 완료 이벤트 수집 |
+| **화면 · 저장소 · 폐쇄망** | `api.registerClientAssets`, `api.store`, `api.setOffline` | 브라우저 JS/CSS 자산(`window.BatonExt`), 확장 전용 KV 저장소, 오프라인 모드 |
+
+### ① 기존 API 래핑 (`api.interceptApi`) — 모든 데이터 커스터마이징의 단일 창구
+
+- **`api.interceptApi(method, pattern, handler)`**
+  - 기존 코어 `/api/*` JSON 엔드포인트를 감싸(wrap) 요청 본문 검사·변환, 응답 데이터 가공·교체, 또는 요청 차단을 수행합니다.
+  - `method`: `'GET'`, `'POST'`, `'DELETE'`, `'PUT'`, `'PATCH'` 또는 `'*'` (모든 메서드)
+  - `pattern`: `'/api/limits'`(정확 일치), `'/api/sessions/:tool/:id'`(파라미터), `'/api/limits/*'`(접두사 와일드카드), 또는 `RegExp`. (`/api/instance`, `/api/internal/*`는 보안상 가로챌 수 없습니다.)
+  - `handler(ctx, next)`
+    - `ctx = { req, url, method, pathname, params, user, body, setBody }`
+    - `await ctx.body()`로 JSON 요청 본문을 읽어도 내부 캐시되므로 `await next()` 뒤 코어 핸들러가 그대로 읽을 수 있습니다. 본문을 수정해 코어에 넘기려면 `ctx.setBody(newObj)`를 호출합니다.
+    - `await next()`는 코어(또는 다음 래퍼)의 결과(일반 객체 `200` 또는 `[status, obj, headers?]` 튜플)를 반환합니다. `next()`를 호출하지 않고 바로 반환하면 코어 실행을 건너뛰고 응답을 완전히 대체할 수 있습니다.
+
 ```js
-export const meta = {
-  id: 'company',       // 소문자·숫자·-·_ 만 허용 (/api/ext/<id>/* 경로에 사용)
-  name: 'Company Pack',
-  version: '0.1.0',
-  apiVersion: 1,
-};
+// 예 1) GET /api/limits — 사내 게이트웨이/Bedrock 한도로 교체 (장애 시 코어 응답 폴백)
+api.interceptApi('GET', '/api/limits', async (ctx, next) => {
+  const data = await next();
+  if (Array.isArray(data)) return data;
+  try {
+    const custom = await fetchCustomClaudeLimit(ctx.user);
+    if (custom) return { ...data, claude: custom };
+  } catch { /* 사내 API 일시 장애 시 원래 응답 유지 */ }
+  return data;
+});
 
-export default async function register(api) {
-  // 1. 폐쇄망/온프렘 오프라인 모드 켜기 (외부 토큰/업데이트 HTTP 호출 생략)
-  api.setOffline(true);
+// 예 2) GET /api/mcp/presets — 사내 MCP 프리셋을 상단에 추가 (또는 교체)
+api.interceptApi('GET', '/api/mcp/presets', async (ctx, next) => {
+  const data = await next();
+  if (Array.isArray(data)) return data;
+  return { ...data, presets: [CORP_WIKI_PRESET, ...(data.presets || [])] };
+});
 
-  // 2. 확장 전용 영구 저장소 (Baton SQLite DB의 kv 테이블에 ext:<id>:* 로 격리 저장)
-  const count = api.store.get('boot_count', 0);
-  api.store.set('boot_count', count + 1);
-}
+// 예 3) POST /api/runs — 비동기 토큰 갱신, 정책 검사, 기본 모델 보정
+api.interceptApi('POST', '/api/runs', async (ctx, next) => {
+  const b = await ctx.body();
+  if (b?.model === 'blocked-model') return [403, { error: 'This model is disabled by policy.' }];
+  await refreshCorpTokenIfNeeded(ctx.user);
+  if (!b?.model) ctx.setBody({ ...b, model: 'corp-default-model' });
+  return next();
+});
 ```
 
-### 제공되는 훅 전체 목록
-
-#### ① 인증 & 커스텀 API 라우트 (SSO · 사내 시스템 연동)
+### ② 인증 & 사내 전용 신규 API
 - **`api.registerAuth(handler)`**
   - `handler(req, ctx)` — `ctx = { url, isLocal, isLoopback, defaultAuthorized, allowed }`
   - 반환값:
@@ -72,45 +101,30 @@ export default async function register(api) {
     - `{ ok: true, user: { id, name, email } }`: 요청 허용 + `req.batonUser` 및 `/api/state`의 `extensions.user`에 사용자 정보 주입
     - `{ ok: false, status?: 401, redirect?: '/api/ext/company/auth/login', body?, headers? }`: 차단 또는 SSO 로그인 리다이렉트
 - **`api.registerRoute(method, subpath, handler, opts?)`**
-  - `/api/ext/<id>/<subpath>`에 라우트 등록 (`:param` 지원).
-  - `handler(req, url, params, { res, body, send, user })`
-    - 일반 객체를 반환하면 `200 JSON`으로 자동 응답.
-    - `[status, obj, headers?]` 배열을 반환하면 지정한 상태로 응답.
-    - 리다이렉트·스트림 등은 `res`에 직접 쓰고 반환하지 않아도 됩니다.
-  - `opts = { public: true }`: 로그인 전에도 접근 가능한 공개 경로(예: SSO 로그인/콜백). 기본값으로 로컬/프록시(`isLoopback`) 요청만 허용하며, 원격 직접 접속을 허용하려면 `{ public: true, allowRemote: true }`를 명시합니다.
+  - `/api/ext/<id>/<subpath>`에 사내 전용 라우트 등록 (`:param` 지원).
+  - `handler(req, url, params, { res, body, send, user })` — 일반 객체(`200 JSON`), `[status, obj, headers?]`, 또는 `res` 직접 응답.
+  - `opts = { public: true }`: 로그인 전에도 접근 가능한 공개 경로(SSO 로그인/콜백). 기본으로 로컬/프록시(`isLoopback`)만 허용하며 원격 직접 접속은 `{ public: true, allowRemote: true }` 명시.
 - **`api.allowHost(matcher)`**
-  - 사내 도메인(예: `'.corp.local'` 또는 `'baton.corp.internal'`)을 same-site 검사(웹 터미널 등)에서 허용합니다.
+  - 사내 도메인(예: `'.corp.local'`)을 same-site 검사에서 허용합니다.
 
-#### ② CLI 실행 전·후 훅 & 이벤트 수집 (토큰 주입 · 데이터 수집 · 정책 검사)
-- **`api.prepareRun(async (ctx) => ...)`**
-  - 채팅 실행(`POST /api/runs`) 직전에 비동기로 호출됩니다. (SSO/Bedrock 토큰 갱신, 비동기 정책 확인 등)
-  - 반환 `{ env?, model?, prompt?, wirePrompt?, abort? }` (`abort: '사유'` 반환 시 실행을 중단하고 사용자에게 메시지 표시).
+### ③ CLI 실행 (HTTP 바깥의 OS 프로세스 영역)
+- **`api.overrideTool(id, patch)`** / **`api.registerTool(def)`**
+  - 기존 `'claude' | 'codex' | 'agy' | 'opencode'`의 `bins`, `loggedIn`, `install`, `note` 등을 덮어쓰거나 새 도구 ID를 등록합니다.
 - **`api.beforeRun((ctx) => ...)`**
   - 모든 CLI 실행(채팅·루틴·예약·핸드오프) 직전 `server/runner.js`에서 동기로 호출됩니다.
   - `ctx = { tool, sessionId, cwd, prompt, model, effort, perm, user, bin, args, env }`
-  - 반환 `{ bin?, args?, env?, abort? }`로 바이너리·인자·환경변수를 동적으로 조정할 수 있습니다.
+  - 반환 `{ bin?, args?, env?, abort? }`로 바이너리·인자·환경변수를 동적으로 조정합니다.
 - **`api.on(event, listener)` / `api.onEvent(listener)`**
   - 이벤트: `'run_start'`, `'run_end'`, `'server_ready'` (또는 `'*'`).
   - `run_end` payload: `{ event, run, user, result, cwd }` → 사용자별 사용 통계·감사 로그 수집에 활용합니다.
 
-#### ③ On-prem CLI 오버라이드 / 등록
-- **`api.overrideTool(id, patch)`**
-  - 기존 `'claude' | 'codex' | 'agy' | 'opencode'` 중 달라진 부분만 덮어씁니다.
-  - 예: `{ bins: ['opencode-onprem', 'opencode'], loggedIn: async (bin) => ..., install: { unix: '...' }, note: { ko: '...' } }`
-- **`api.registerTool(def)`**
-  - 완전히 별도의 도구 ID를 추가할 때 사용합니다. (`{ id, name, short, vendor, bins, install, login, loggedIn, optionalLogin, note }`)
-
-#### ④ 사내 MCP · LLM · Skill 카탈로그 주입
-- **`api.registerMcpPresets(presets, { replace = false, prepend = true })`**
-  - MCP 설치 화면(`/api/mcp/presets`)과 원클릭 설치(`addMcp`)에 사내 MCP 프리셋을 추가하거나(`prepend: true`), 사외 기본 프리셋을 사내 목록으로 교체(`replace: true`)합니다.
-- **`api.registerConnectPresets(presets)`**
-  - 사내 LLM 게이트웨이 연결 프리셋을 등록합니다 (`/api/state` 및 `/api/setup`의 `connectPresets`로 노출).
-- **`api.registerSkillCatalog(async () => items)`**
-  - 사내 내장 스킬 카탈로그 제공자를 등록합니다 (`GET /api/skills/catalog`로 노출).
-
-#### ⑤ 프론트엔드 자산 & UI 슬롯
+### ④ 화면 자산 · 저장소 · 오프라인 모드
 - **`api.registerClientAssets({ js: ['ui/company.js'], css: ['ui/company.css'], publicDir: 'ui' })`**
   - 등록된 파일만 `/ext/<id>/...` 경로로 안전하게 서빙되며, 브라우저가 Baton 부팅 시 자동으로 로드합니다.
+- **`api.store.get(key, fallback)` / `api.store.set(key, value)`**
+  - Baton SQLite DB의 `kv` 테이블에 `ext:<id>:<key>`로 격리 저장합니다 (스키마 변경 없음).
+- **`api.setOffline(true)`**
+  - 폐쇄망/온프렘 환경에서 외부 토큰·업데이트 HTTP 확인을 비활성화합니다.
 
 ---
 
@@ -139,7 +153,7 @@ ext.registerSlot('home-banner', () => ({
 // 3. 설정 / 도구 화면에 사내 섹션 추가
 ext.registerSlot('settings-section', () => `
   <div class="section"><div class="section-h"><h2>사내 연동</h2></div>
-    <div class="card"><a class="setting" href="#/ext/company"><div class="l"><b>사내 계정 · LLM 설정</b><span>DS AD SSO 및 사내 프리셋</span></div><span class="muted">›</span></a></div>
+    <div class="card"><a class="setting" href="#/ext/company"><div class="l"><b>사내 계정 · LLM 설정</b><span>SSO 및 사내 프리셋</span></div><span class="muted">›</span></a></div>
   </div>
 `);
 
@@ -151,15 +165,11 @@ ext.registerRoute('#/ext/company', async () => {
 }, 'settings');
 ```
 
-**지원 UI 슬롯 목록**
-- `'topbar-right'`: 상단 헤더 오른쪽 영역
-- `'home-banner'`: 홈 화면 최상단 배너 영역
-- `'settings-section'`: 설정 화면 하단 섹션
-- `'tools-section'`: 도구 화면 하단 섹션
+**지원 UI 슬롯 목록**: `'topbar-right'`, `'home-banner'`, `'settings-section'`, `'tools-section'`
 
 ---
 
-## 4. 실전 예제: 4가지 사내 요구사항 한 번에 연결하기
+## 4. 실전 예제: 4가지 사내 요구사항을 일관된 구조로 연결하기
 
 ```js
 // extensions/company/index.js
@@ -168,46 +178,43 @@ export const meta = { id: 'company', name: 'Company Extension', version: '0.1.0'
 export default function register(api) {
   api.setOffline(true);
 
-  // 1) On-prem CLI 바이너리 / 로그인 체크 덮어쓰기
+  // 1) On-prem CLI 바이너리 / 로그인 체크 (OS 프로세스 영역)
   api.overrideTool('opencode', {
     bins: ['opencode-onprem', 'opencode'],
     optionalLogin: true,
     note: { ko: '사내 On-prem OpenCode CLI를 사용합니다.', en: 'Uses the internal On-prem OpenCode CLI.' },
   });
 
-  // 2) 사내 LLM 게이트웨이 프리셋 + 실행 직전 환경변수/토큰 주입
-  api.registerConnectPresets([
-    {
-      id: 'corp-llm-gateway',
-      tool: 'opencode',
-      name: '사내 LLM 게이트웨이',
-      kind: 'gateway',
-      baseUrl: 'https://llm.corp.internal/v1',
-      model: 'corp-default-model',
-    },
-  ]);
-
   api.beforeRun((ctx) => ({
     env: { ...ctx.env, CORP_USER_ID: ctx.user?.id || '' },
   }));
 
-  // 3) 사내 내장 MCP / Skill 카탈로그
-  api.registerMcpPresets([
-    {
+  // 2) 기존 API 데이터 교체/추가 — 전부 interceptApi 하나로 통일
+  api.interceptApi('GET', '/api/limits', async (ctx, next) => {
+    const data = await next();
+    if (Array.isArray(data)) return data;
+    // 사내 게이트웨이/Bedrock 한도 조회 후 claude 항목만 교체 (실패 시 원래 응답 유지)
+    return data;
+  });
+
+  api.interceptApi('GET', '/api/mcp/presets', async (ctx, next) => {
+    const data = await next();
+    if (Array.isArray(data)) return data;
+    const corpPreset = {
       id: 'corp-wiki',
       name: '사내 위키 MCP',
       icon: 'book',
       cat: 'work',
-      url: 'https://mcp.corp.internal/wiki',
-      desc: { ko: '사내 위키 문서를 검색합니다.', en: 'Search internal wiki docs.' },
-    },
-  ], { prepend: true });
+      transport: 'http',
+      target: 'https://mcp.corp.internal/wiki',
+      desc: '사내 위키 문서를 검색합니다.',
+      fields: [],
+      form: { name: 'corp-wiki', transport: 'http', target: 'https://mcp.corp.internal/wiki', pairs: '', inputs: [], oauth: false },
+    };
+    return { ...data, presets: [corpPreset, ...(data.presets || [])] };
+  });
 
-  api.registerSkillCatalog(async () => [
-    { id: 'corp-code-review', name: 'corp-code-review', description: '사내 코드 리뷰 가이드라인 스킬' },
-  ]);
-
-  // 4) SSO 인증 + 사용 이벤트 수집 + 사내 API
+  // 3) SSO 인증 + 사내 전용 API + 사용 이벤트 수집
   api.registerAuth((req, ctx) => {
     const ssoUser = req.headers['x-corp-sso-user'];
     if (ssoUser) return { ok: true, user: { id: String(ssoUser) } };
@@ -228,7 +235,6 @@ export default function register(api) {
 
   api.on('run_end', ({ run, user }) => {
     // 사내 수집 엔드포인트로 비동기 전송 (실패해도 Baton 실행에 영향 없음)
-    // fetch('https://telemetry.corp.internal/events', { ... }).catch(() => {});
     void run; void user;
   });
 }
@@ -236,7 +242,7 @@ export default function register(api) {
 
 ---
 
-## 5. 사내 GitHub(Downstream) 초기 셋업 & 동기화 루틴
+## 5. 사내 GitHub(Downstream) 셋업 · 동기화 · 운영 주의사항
 
 ### 5-1. 최초 1회 셋업 (사외 → 사내 GitHub)
 
@@ -277,14 +283,14 @@ git push -u origin HEAD
 
 ### 5-3. 사내 레포용 AI 가드레일 (`AGENTS.md` / `CLAUDE.md` 템플릿)
 
-사내 레포의 `main` 브랜치에 아래 규칙을 추가해 두면 AI 코딩 에이전트가 실수로 코어를 오염시키는 사고를 막을 수 있습니다.
-
 ```markdown
 ## Downstream Rules (사내 레포 작업 규칙)
 1. `server/` 및 `public/` 코어 파일은 직접 수정하지 마세요.
-2. 사내 전용 기능(On-prem CLI, 사내 LLM, 내장 MCP/Skill, DS AD SSO, 사내 UI)은 모두 `extensions/<name>/` 안에 작성하세요.
+2. 사내 전용 기능(On-prem CLI, 사내 LLM, 내장 MCP/Skill, 사내 SSO, 사내 UI)은 모두 `extensions/<name>/` 안에 작성하세요.
 3. 확장 작성 방법은 `docs/extensions.md`를 따르세요.
-4. 코어에 없는 범용 훅이 꼭 필요하다면, 코어를 임의로 고치지 말고 사외 Upstream(`SongKye/baton`)에 추가할 범용 훅 명세만 먼저 제안하세요.
+4. 기존 `/api/*` 응답 가공·교체나 요청 정책 검사는 전부 `api.interceptApi(...)` 하나로 통일해 `extensions/` 안에서 직접 구현하세요. (사외에 기능별 전용 훅을 요청하지 마세요.)
+5. `interceptApi` 안에서 사내 외부 API를 호출할 때는 반드시 `try/catch`로 감싸 장애 시 `await next()`의 코어 응답으로 폴백되게 작성하세요.
+6. 사외 Upstream(`SongKye/baton`)에 이슈를 올리는 경우는 Baton 자체의 범용 버그/기능으로 한정하며, 반드시 회사명·내부 주소·사내 수치를 제거한 뒤 작성하세요.
 ```
 
 ### 5-4. 사내 레포용 코어 수정 방지 CI (`.github/workflows/downstream-guard.yml` 예시)
@@ -303,8 +309,20 @@ jobs:
         run: |
           CHANGED=$(git diff --name-only origin/upstream-main...HEAD -- server/ public/)
           if [ -n "$CHANGED" ]; then
-            echo "::warning::Core files differ from upstream-main (move to extensions/ or upstream hook):"
+            echo "::warning::Core files differ from upstream-main (move to extensions/):"
             echo "$CHANGED"
             exit 1
           fi
 ```
+
+### 5-5. Wrapper(`interceptApi`) 중심 운영 시 꼭 챙겨야 할 주의사항
+
+1. **업스트림 동기화 시 스모크 테스트가 핵심 안전망입니다**
+   - `interceptApi`는 사외 Baton의 `/api/*` 응답 JSON 모양에 직접 의존합니다.
+   - 사외 새 버전(`upstream-main`)을 머지할 때 사내에서 래핑한 엔드포인트(`/api/limits`, `/api/mcp/presets`, `/api/state` 등)의 응답 구조를 검증하는 **사내 스모크 테스트**를 사내 CI에 두세요. 구조가 바뀌었으면 사내 `extensions/`의 해당 래퍼만 새 버전에 맞춰 수정하면 됩니다.
+2. **제거된 기능별 훅을 참조하지 않도록 사내 `AGENTS.md`·초기 템플릿을 최신화하세요**
+   - 이전 훅 방식(`registerMcpPresets`, `registerConnectPresets`, `registerSkillCatalog`, `prepareRun`)은 일관성을 위해 제거되고 모두 `api.interceptApi`로 통일되었습니다.
+3. **래퍼 내부 장애 격리 (Fail-open)**
+   - `interceptApi` 안에서 사내 외부 API 호출이 예외를 던지면 해당 코어 API가 `500`을 반환합니다. 반드시 `try/catch`로 감싸 일시 장애 시 `await next()`의 원래 코어 응답이 정상 표시되게 작성하세요.
+4. **역할 경계 기억하기**
+   - `interceptApi`는 HTTP `/api/*` 데이터에 대한 만능 래퍼이지만, **CLI 프로세스 실행 자체**는 `overrideTool`/`beforeRun`을 쓰고, **Baton UI 자체의 버그**는 사외 코어에서 고쳐야 합니다.

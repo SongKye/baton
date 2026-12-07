@@ -17,14 +17,11 @@ const state = {
   loaded: [],        // [{ id, name, version, dir, status: 'loaded'|'error', error? }]
   authHandlers: [],  // [{ extId, fn }]
   routes: [],        // [{ extId, method, pattern, re, fn, public, allowRemote }]
-  prepareRuns: [],   // [{ extId, fn }]
+  apiInterceptors: [], // [{ extId, method, pattern, re, fn }]
   beforeRuns: [],    // [{ extId, fn }]
   eventListeners: [],// [{ extId, event, fn }]
   toolOverrides: [], // [{ extId, id, patch }]
   toolRegistrations: [], // [{ extId, def }]
-  mcpPresets: [],    // [{ extId, presets, replace, prepend }]
-  connectPresets: [],// [{ extId, presets }]
-  skillCatalogs: [], // [{ extId, fn }]
   clientAssets: { js: [], css: [] }, // URLs served under /ext/<id>/...
   staticRoots: new Map(), // extId -> { root, publicDir, files: Set<absPath> }
   allowedHosts: [],       // [{ extId, match }]
@@ -55,6 +52,20 @@ function compileRoute(extId, subpath) {
   const full = norm ? `/api/ext/${extId}/${norm}` : `/api/ext/${extId}`;
   const escaped = full.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/:(\w+)/g, '(?<$1>[^/]+)');
   return { pattern: full, re: new RegExp(`^${escaped}$`) };
+}
+
+function compileApiPattern(pattern) {
+  if (pattern instanceof RegExp) return { pattern: pattern.source, re: pattern };
+  const raw = String(pattern || '').trim();
+  const norm = (raw.startsWith('/') ? raw : `/${raw}`).replace(/\/+$/, '');
+  if (!norm.startsWith('/api/')) throw new Error(`interceptApi pattern must start with "/api/": ${pattern}`);
+  if (norm === '/api/instance' || norm === '/api/internal' || norm.startsWith('/api/internal/')) {
+    throw new Error(`interceptApi cannot intercept local-only internal endpoint: ${norm}`);
+  }
+  const hasWildcard = norm.endsWith('/*');
+  const base = hasWildcard ? norm.slice(0, -2) : norm;
+  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/:(\w+)/g, '(?<$1>[^/]+)');
+  return { pattern: norm, re: new RegExp(`^${escaped}${hasWildcard ? '(?:\\/.*)?' : ''}$`) };
 }
 
 function registerStaticAsset(extId, extDir, relPath, kind) {
@@ -114,10 +125,13 @@ function createExtensionApi(extId, extDir, rootDir, toolRegistry, kvStore) {
       state.routes.push({ extId, method: m, pattern, re, fn, public: Boolean(opts?.public), allowRemote: Boolean(opts?.allowRemote) });
     },
 
-    // Async hook executed before startRun() in POST /api/runs (e.g. SSO / Bedrock credential refresh).
-    prepareRun(fn) {
-      if (typeof fn !== 'function') throw new Error('prepareRun expects a function');
-      state.prepareRuns.push({ extId, fn });
+    // Generic wrapper around core /api/* JSON endpoints: (ctx, next) => modifiedResult.
+    // Lets downstream customize responses (e.g. /api/limits, /api/state) without adding feature-specific core hooks.
+    interceptApi(method, pattern, fn) {
+      if (typeof fn !== 'function') throw new Error('interceptApi expects (method, pattern, handler)');
+      const m = String(method || '*').trim().toUpperCase() || '*';
+      const { pattern: norm, re } = compileApiPattern(pattern);
+      state.apiInterceptors.push({ extId, method: m, pattern: norm, re, fn });
     },
 
     // Sync hook executed in runner.js right before spawning any CLI process (chat, routines, schedules, handoffs).
@@ -148,24 +162,6 @@ function createExtensionApi(extId, extDir, rootDir, toolRegistry, kvStore) {
       if (!def?.id) throw new Error('registerTool expects a definition with id');
       state.toolRegistrations.push({ extId, def });
       if (toolRegistry?.registerTool) toolRegistry.registerTool(def);
-    },
-
-    // Add or replace MCP install presets shown in Baton's MCP installer.
-    registerMcpPresets(presets, opts = {}) {
-      if (!Array.isArray(presets)) throw new Error('registerMcpPresets expects an array');
-      state.mcpPresets.push({ extId, presets, replace: Boolean(opts?.replace), prepend: opts?.prepend !== false });
-    },
-
-    // Register guided LLM / gateway connection presets exposed to the setup UI and extension UIs.
-    registerConnectPresets(presets) {
-      if (!Array.isArray(presets)) throw new Error('registerConnectPresets expects an array');
-      state.connectPresets.push({ extId, presets: presets.map((p) => ({ ...p, extId })) });
-    },
-
-    // Register an external/internal skill catalog provider: async () => [{ id, name, description, ... }]
-    registerSkillCatalog(fn) {
-      if (typeof fn !== 'function') throw new Error('registerSkillCatalog expects a function');
-      state.skillCatalogs.push({ extId, fn });
     },
 
     // Register browser JS/CSS assets loaded automatically by Baton's UI, and/or a public static folder.
@@ -300,6 +296,35 @@ export function matchExtensionRoute(method, pathname) {
   return null;
 }
 
+export function hasApiInterceptors() {
+  return state.apiInterceptors.length > 0;
+}
+
+/** Run matching interceptApi wrappers around a core /api/* handler in registration order. */
+export async function runApiInterceptors(req, url, ctxBase, coreNext) {
+  if (!state.apiInterceptors.length) return coreNext();
+  const matched = [];
+  for (const item of state.apiInterceptors) {
+    if (item.method !== '*' && item.method !== req.method) continue;
+    const m = url.pathname.match(item.re);
+    if (m) matched.push({ item, params: m.groups || {} });
+  }
+  if (!matched.length) return coreNext();
+
+  const dispatch = async (idx) => {
+    if (idx >= matched.length) return coreNext();
+    const { item, params } = matched[idx];
+    let called = false;
+    const next = () => {
+      if (called) throw new Error(`[ext:${item.extId}] interceptApi next() called more than once`);
+      called = true;
+      return dispatch(idx + 1);
+    };
+    return item.fn({ ...ctxBase, params }, next);
+  };
+  return dispatch(0);
+}
+
 /** Evaluate extension auth hooks. Returns null to fall back to core authorized(). */
 export async function checkExtensionAuth(req, ctx) {
   if (!state.authHandlers.length) return null;
@@ -313,23 +338,6 @@ export async function checkExtensionAuth(req, ctx) {
     }
   }
   return null;
-}
-
-/** Async pre-run hooks (called in POST /api/runs before startRun). */
-export async function runPrepareHooks(ctx) {
-  if (!state.prepareRuns.length) return ctx;
-  const out = { ...ctx, env: { ...(ctx.env || {}) } };
-  for (const { extId, fn } of state.prepareRuns) {
-    const res = await fn(out);
-    if (res && typeof res === 'object') {
-      if (res.abort) throw new Error(String(res.abort));
-      if (res.env && typeof res.env === 'object') Object.assign(out.env, res.env);
-      if (res.model !== undefined) out.model = res.model;
-      if (res.prompt !== undefined) out.prompt = res.prompt;
-      if (res.wirePrompt !== undefined) out.wirePrompt = res.wirePrompt;
-    }
-  }
-  return out;
 }
 
 /** Sync beforeRun hooks (called in runner.js right before spawnCli). */
@@ -362,45 +370,6 @@ export function emitExtensionEvent(event, payload = {}) {
   }
 }
 
-/** Merge built-in MCP presets with extension-registered presets. */
-export function mergeMcpPresets(builtin) {
-  if (!state.mcpPresets.length) return builtin;
-  let list = [...builtin];
-  for (const entry of state.mcpPresets) {
-    if (entry.replace) list = [...entry.presets];
-    else if (entry.prepend) {
-      const ids = new Set(entry.presets.map((p) => p.id));
-      list = [...entry.presets, ...list.filter((p) => !ids.has(p.id))];
-    } else {
-      const ids = new Set(entry.presets.map((p) => p.id));
-      list = [...list.filter((p) => !ids.has(p.id)), ...entry.presets];
-    }
-  }
-  return list;
-}
-
-/** All extension-registered LLM / gateway connect presets. */
-export function extensionConnectPresets() {
-  return state.connectPresets.flatMap((x) => x.presets);
-}
-
-/** Query all extension-registered skill catalog providers. */
-export async function extensionSkillCatalog() {
-  if (!state.skillCatalogs.length) return [];
-  const items = [];
-  for (const { extId, fn } of state.skillCatalogs) {
-    try {
-      const res = await fn();
-      if (Array.isArray(res)) {
-        for (const item of res) if (item && typeof item === 'object') items.push({ ...item, extId });
-      }
-    } catch (e) {
-      console.error(`[ext:${extId}] skill catalog error: ${e.message}`);
-    }
-  }
-  return items;
-}
-
 /** Resolve a static asset file for GET /ext/<id>/<path>, or null if forbidden / missing. */
 export async function resolveExtensionAsset(pathname) {
   const m = pathname.match(/^\/ext\/([a-z0-9][a-z0-9_-]{0,47})\/(.+)$/);
@@ -428,7 +397,6 @@ export function clientExtensionManifest(user = null) {
     apiVersion: API_VERSION,
     loaded: state.loaded.filter((x) => x.status === 'loaded').map(({ id, name, version }) => ({ id, name, version })),
     assets: { js: [...state.clientAssets.js], css: [...state.clientAssets.css] },
-    connectPresets: extensionConnectPresets(),
     offline: isOffline(),
     user: user || null,
   };
@@ -439,14 +407,11 @@ export function resetExtensions() {
   state.loaded = [];
   state.authHandlers = [];
   state.routes = [];
-  state.prepareRuns = [];
+  state.apiInterceptors = [];
   state.beforeRuns = [];
   state.eventListeners = [];
   state.toolOverrides = [];
   state.toolRegistrations = [];
-  state.mcpPresets = [];
-  state.connectPresets = [];
-  state.skillCatalogs = [];
   state.clientAssets = { js: [], css: [] };
   state.staticRoots.clear();
   state.allowedHosts = [];

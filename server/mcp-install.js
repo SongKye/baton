@@ -20,7 +20,6 @@ import { childEnv } from './runner.js';
 import { tr, lang } from './i18n.js';
 import { invalidateMcp, rawServer, serverLocation, parseToml, CLAUDE_JSON, readJson, readJsonc, serversOfMcpJson, opencodeServers, opencodeV2, redactArg, redactUrl, mcpReport } from './mcp.js';
 import { checkRoot } from './skill-create.js';
-import { mergeMcpPresets } from './extensions.js';
 import { opencodeConfigFile, writeOpencodeConfig } from './opencode-config.js';
 
 const FILES = {
@@ -175,12 +174,10 @@ function presetTemplate(p) {
   return t;
 }
 
-const allPresets = () => mergeMcpPresets(PRESETS);
-
 export function presets() {
   const L = lang();
   const has = { npx: Boolean(which('npx')), uvx: Boolean(which('uvx')) };
-  return allPresets().map((p) => ({
+  return PRESETS.map((p) => ({
     id: p.id, name: p.name, icon: p.icon || 'wrench', cat: p.cat || 'util', docs: p.docs || '', oauth: Boolean(p.oauth), transport: p.url ? 'http' : 'stdio',
     target: p.url || [p.command, ...(p.args || [])].join(' '), desc: pickLang(p.desc, L),
     needs: p.needs || null, missing: p.needs && !has[p.needs] ? p.needs : null,
@@ -189,7 +186,7 @@ export function presets() {
   }));
 }
 /** id -> target strings, for the AI prompt (known-good servers). */
-export const presetCatalog = () => allPresets().map((p) => `${p.id}: ${p.url || [p.command, ...(p.args || [])].join(' ')}`).join('\n');
+export const presetCatalog = () => PRESETS.map((p) => `${p.id}: ${p.url || [p.command, ...(p.args || [])].join(' ')}`).join('\n');
 
 // ---------------------------------------------------------------- where it goes
 /** body -> { scope: 'global' } | { scope: 'project', root, share } (share: Claude Code's team-shared .mcp.json). */
@@ -458,7 +455,7 @@ export async function writeServer(name, spec, tools, w, opts = {}) {
 export async function addMcp(b = {}) {
   let tpl;
   if (b.preset) {
-    const p = allPresets().find((x) => x.id === b.preset);
+    const p = PRESETS.find((x) => x.id === b.preset);
     if (!p) throw fail('unknown preset');
     tpl = presetTemplate(p);
   } else tpl = formToTemplate({ name: b.custom?.name, target: b.custom?.target, pairs: b.custom?.env || b.custom?.headers });
