@@ -16,6 +16,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const {
   loadExtensions, resetExtensions, isOffline, hasAuthHooks,
   runBeforeRunHooks, runPrepareHooks, clientExtensionManifest, mergeMcpPresets,
+  runLimitsProviders, registeredLimitsTools,
 } = await import('../server/extensions.js');
 
 const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'baton-ext-test-'));
@@ -35,6 +36,8 @@ try {
   assert.deepEqual(manifest0.connectPresets, []);
   const sampleBuiltin = [{ id: 'a' }, { id: 'b' }];
   assert.deepEqual(mergeMcpPresets(sampleBuiltin), sampleBuiltin);
+  assert.deepEqual(registeredLimitsTools(), []);
+  assert.equal(await runLimitsProviders('claude'), null);
 
   // 2) Unit check: beforeRun, prepareRun, abort, BATON_EXTENSIONS=0, and _ignored folder.
   const unitExtDir = path.join(tmp, 'unit-ext');
@@ -52,6 +55,19 @@ try {
         if (ctx.prompt === 'ABORT_SYNC') return { abort: 'sync policy abort' };
         return { args: [...ctx.args, '--corp-flag'], env: { ...ctx.env, CORP_FLAG: '1' } };
       });
+      api.registerLimitsProvider('claude', () => { throw new Error('provider boom'); });
+      api.registerLimitsProvider('claude', async () => null);
+      api.registerLimitsProvider('claude', async () => ({ plan: 'Empty', windows: [] }));
+      api.registerLimitsProvider('claude', async (ctx) => ({
+        plan: 'Gateway',
+        provider: ctx.provider?.label || 'LLM gateway',
+        windows: [{ id: 'budget', label: 'Gateway Budget', sub: '$54.34 / $90.00', usedPercent: 60 }],
+      }));
+      api.registerLimitsProvider('claude', async () => ({
+        plan: 'Shadowed',
+        windows: [{ id: 'second', label: 'Should Not Win', usedPercent: 99 }],
+      }));
+      api.registerLimitsProvider('codex', async () => null);
     }
   `);
   process.env.BATON_EXTENSIONS = '0';
@@ -69,7 +85,17 @@ try {
   assert.deepEqual(hooked.args, ['run', '--corp-flag']);
   assert.equal(hooked.env.CORP_FLAG, '1');
   assert.throws(() => runBeforeRunHooks({ prompt: 'ABORT_SYNC', bin: 'opencode', args: [], env: {} }), /sync policy abort/);
+  assert.deepEqual(registeredLimitsTools(), ['claude', 'codex']);
+  const claudeLim = await runLimitsProviders('claude', { provider: { kind: 'gateway', label: 'LLM gateway', subscription: false } });
+  assert.equal(claudeLim.plan, 'Gateway');
+  assert.equal(claudeLim.provider, 'LLM gateway');
+  assert.equal(claudeLim.windows.length, 1);
+  assert.equal(claudeLim.windows[0].usedPercent, 60);
+  assert.equal(await runLimitsProviders('codex', { provider: { kind: 'custom', subscription: false } }), null);
+  assert.equal(await runLimitsProviders('agy'), null);
   resetExtensions();
+  assert.deepEqual(registeredLimitsTools(), []);
+  assert.equal(await runLimitsProviders('claude'), null);
 
   // 3) Full live HTTP server integration test with a real temporary extension.
   const extDir = path.join(tmp, 'live-ext');
@@ -95,6 +121,16 @@ try {
       api.registerSkillCatalog(async () => [
         { id: 'corp-review', name: 'corp-review', description: 'Internal review skill' },
       ]);
+      api.registerLimitsProvider('claude', async (ctx) => ({
+        plan: 'Gateway',
+        provider: ctx.provider?.label || 'LLM gateway',
+        windows: [{ id: 'gw-budget', label: 'Gateway Budget', sub: '$54.34 / $90.00', usedPercent: 60 }],
+      }));
+      api.registerLimitsProvider('codex', async () => null);
+      api.registerLimitsProvider('opencode', async () => ({
+        plan: 'Gateway',
+        windows: [{ id: 'oc-budget', label: 'OpenCode Budget', usedPercent: 25 }],
+      }));
       api.registerClientAssets({ js: ['ui/corp.js'], css: ['ui/corp.css'] });
 
       api.registerAuth((req) => {
@@ -122,6 +158,7 @@ try {
       BATON_NO_SHELL_ENV: '1',
       BATON_EXTENSIONS_DIR: extDir,
       BATON_EXTENSIONS_STRICT: '1',
+      ANTHROPIC_BASE_URL: 'https://llm.corp.local',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -198,6 +235,20 @@ try {
     const skillCat = await skillCatRes.json();
     assert.equal(skillCat.items.length, 1);
     assert.equal(skillCat.items[0].id, 'corp-review');
+
+    // Extension limits provider overrides non-subscription noLimits for claude, falls back for codex, and supports extra tools.
+    const limRes = await fetch(`${base}/api/limits?force=1`, { headers: authHeaders });
+    assert.equal(limRes.status, 200);
+    const limJson = await limRes.json();
+    assert.equal(limJson.claude.plan, 'Gateway');
+    assert.equal(limJson.claude.noLimits, undefined);
+    assert.equal(limJson.claude.windows.length, 1);
+    assert.equal(limJson.claude.windows[0].label, 'Gateway Budget');
+    assert.equal(limJson.claude.windows[0].sub, '$54.34 / $90.00');
+    assert.equal(limJson.claude.windows[0].usedPercent, 60);
+    assert(limJson.codex && typeof limJson.codex === 'object', 'codex limits should fall back cleanly when provider returns null');
+    assert.equal(limJson.opencode.plan, 'Gateway');
+    assert.equal(limJson.opencode.windows[0].usedPercent, 25);
 
     // Registered client assets serve cleanly, while unregistered files and traversal paths 404.
     const jsRes = await fetch(`${base}/ext/corp/ui/corp.js`, { headers: authHeaders });

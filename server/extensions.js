@@ -25,6 +25,7 @@ const state = {
   mcpPresets: [],    // [{ extId, presets, replace, prepend }]
   connectPresets: [],// [{ extId, presets }]
   skillCatalogs: [], // [{ extId, fn }]
+  limitsProviders: [], // [{ extId, tool, fn }]
   clientAssets: { js: [], css: [] }, // URLs served under /ext/<id>/...
   staticRoots: new Map(), // extId -> { root, publicDir, files: Set<absPath> }
   allowedHosts: [],       // [{ extId, match }]
@@ -166,6 +167,14 @@ function createExtensionApi(extId, extDir, rootDir, toolRegistry, kvStore) {
     registerSkillCatalog(fn) {
       if (typeof fn !== 'function') throw new Error('registerSkillCatalog expects a function');
       state.skillCatalogs.push({ extId, fn });
+    },
+
+    // Register a custom quota/budget limits provider for a CLI tool (e.g. 'claude', 'codex', 'agy').
+    // fn(ctx) => { plan?, provider?, windows: [{ id, label, sub?, usedPercent, resetsAt?, weekly? }], extra?, limitReached? } | null
+    registerLimitsProvider(tool, fn) {
+      if (typeof tool !== 'string' || !tool.trim()) throw new Error('registerLimitsProvider expects a non-empty tool name');
+      if (typeof fn !== 'function') throw new Error('registerLimitsProvider expects a function');
+      state.limitsProviders.push({ extId, tool: tool.trim(), fn });
     },
 
     // Register browser JS/CSS assets loaded automatically by Baton's UI, and/or a public static folder.
@@ -401,6 +410,30 @@ export async function extensionSkillCatalog() {
   return items;
 }
 
+/** Tool ids explicitly registered via registerLimitsProvider (excluding wildcard '*'). */
+export function registeredLimitsTools() {
+  if (!state.limitsProviders.length) return [];
+  return [...new Set(state.limitsProviders.map((p) => p.tool).filter((t) => t && t !== '*'))];
+}
+
+/** Query extension-registered limits providers for `tool`. Returns the first result with non-empty windows, or null to fall back. */
+export async function runLimitsProviders(tool, ctx = {}) {
+  if (!state.limitsProviders.length) return null;
+  const list = state.limitsProviders.filter((p) => p.tool === tool || p.tool === '*');
+  if (!list.length) return null;
+  for (const { extId, fn } of list) {
+    try {
+      const res = await fn({ tool, ...ctx });
+      if (res && typeof res === 'object' && Array.isArray(res.windows) && res.windows.length > 0) {
+        return res;
+      }
+    } catch (e) {
+      console.error(`[ext:${extId}] limits provider "${tool}" error: ${e.message}`);
+    }
+  }
+  return null;
+}
+
 /** Resolve a static asset file for GET /ext/<id>/<path>, or null if forbidden / missing. */
 export async function resolveExtensionAsset(pathname) {
   const m = pathname.match(/^\/ext\/([a-z0-9][a-z0-9_-]{0,47})\/(.+)$/);
@@ -447,6 +480,7 @@ export function resetExtensions() {
   state.mcpPresets = [];
   state.connectPresets = [];
   state.skillCatalogs = [];
+  state.limitsProviders = [];
   state.clientAssets = { js: [], css: [] };
   state.staticRoots.clear();
   state.allowedHosts = [];

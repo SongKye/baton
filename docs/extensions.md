@@ -107,6 +107,12 @@ export default async function register(api) {
   - 사내 LLM 게이트웨이 연결 프리셋을 등록합니다 (`/api/state` 및 `/api/setup`의 `connectPresets`로 노출).
 - **`api.registerSkillCatalog(async () => items)`**
   - 사내 내장 스킬 카탈로그 제공자를 등록합니다 (`GET /api/skills/catalog`로 노출).
+- **`api.registerLimitsProvider(tool, async (ctx) => limits)`**
+  - 게이트웨이·Bedrock·API 키 등 비구독 환경에서 CLI별 사용 한도/예산 정보를 제공합니다 (`GET /api/limits` 및 사용량 카드·스튜디오 팝오버에 자동 반영).
+  - `tool`: `'claude' | 'codex' | 'agy'` 등 도구 ID (또는 `'*'`). `claude`·`codex`에서는 비구독(`noLimits`) 분기 직전에 호출됩니다.
+  - `ctx`: `{ tool, provider, force }` (`provider`는 감지된 백엔드 정보, `force`는 새로고침 여부).
+  - 반환값: `{ plan?, provider?, windows: [{ id, label, sub?, usedPercent, resetsAt?, weekly? }], extra?, limitReached? }`
+  - `null`, 빈 `windows`, 또는 예외가 발생하면 다음 등록된 제공자 또는 기본 코어 동작으로 자동 폴백합니다. 같은 도구에 여러 개 등록하면 첫 번째 유효 결과를 사용합니다.
 
 #### ⑤ 프론트엔드 자산 & UI 슬롯
 - **`api.registerClientAssets({ js: ['ui/company.js'], css: ['ui/company.css'], publicDir: 'ui' })`**

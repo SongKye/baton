@@ -5959,8 +5959,16 @@ function whenText(ms) {
 /** One-line verdict from the weekly window's pace (used % vs. elapsed % of the window). */
 function paceText(windows) {
   const live = windows.filter((w) => w.usedPercent != null && !(w.resetsAt && w.resetsAt < Date.now()));
-  const hot = live.filter((w) => !w.weekly && w.usedPercent >= 80).sort((a, b) => b.usedPercent - a.usedPercent)[0];
-  if (hot) return { lvl: 'hi', text: t('{label} 한도가 거의 찼어요. {reset}돼요.', { label: hot.label, reset: resetText(hot.resetsAt) }) };
+  const hot = live.filter((w) => (!w.weekly || !w.resetsAt) && w.usedPercent >= 80).sort((a, b) => b.usedPercent - a.usedPercent)[0];
+  if (hot) {
+    const rt = resetText(hot.resetsAt);
+    return {
+      lvl: 'hi',
+      text: rt
+        ? t('{label} 한도가 거의 찼어요. {reset}돼요.', { label: hot.label, reset: rt })
+        : t('{label} 한도가 거의 찼어요.', { label: hot.label }),
+    };
+  }
   const wk = live.filter((w) => w.weekly && w.resetsAt).sort((a, b) => b.usedPercent - a.usedPercent)[0];
   if (!wk) return { lvl: '', text: t('여유 있어요.') };
   const span = 7 * 864e5;
@@ -5988,9 +5996,12 @@ function limitCard(tool, L) {
     const reset = w.resetsAt && w.resetsAt < Date.now();
     const p = reset ? 0 : (w.usedPercent ?? 0);
     const lvl = p >= 85 ? 'hi' : p >= 60 ? 'mid' : '';
+    const rt = resetText(w.resetsAt);
+    const sub = w.sub && !/^\d/.test(w.sub) && w.sub.length <= 48 ? w.sub : '';
+    const meta = [rt, sub].filter(Boolean).map(esc).join(' · ');
     return `<div class="lrow"><div class="lt"><b>${esc(w.label)}</b><span>${t('{p}% 사용됨', { p })}</span></div>
       <div class="bar ${lvl}"><i style="width:${Math.max(p, 0.5)}%"></i></div>
-      <div class="lr">${esc(resetText(w.resetsAt))}${w.sub && !/^\d/.test(w.sub) && w.sub.length <= 48 ? ` · ${esc(w.sub)}` : ''}</div></div>`;
+      ${meta ? `<div class="lr">${meta}</div>` : ''}</div>`;
   }).join('');
   const stale = L.error ? `<p class="small stale">⚠️ ${esc(L.error)} · ${t('{when} 기준', { when: ago(L.fetchedAt) })}</p>` : '';
   return `<div class="card limit-card">${head}<p class="pace ${pace.lvl}">${esc(pace.text)}</p>${rows}${stale}</div>`;

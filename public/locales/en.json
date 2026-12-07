@@ -262,6 +262,7 @@
  "({day}) {time}에 초기화": "Resets {day} {time}",
  "내일 {time}": "tomorrow {time}",
  "{label} 한도가 거의 찼어요. {reset}돼요.": "{label} is almost used up. {reset}.",
+ "{label} 한도가 거의 찼어요.": "{label} is almost used up.",
  "여유 있어요.": "Plenty left.",
  "주간 한도를 거의 다 썼어요. {reset}돼요.": "Weekly limit is almost used up. {reset}.",
  "순조로워요. 초기화 전까지 여유 있게 쓸 수 있어요.": "On track. You have plenty until the reset.",

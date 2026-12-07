@@ -13,6 +13,7 @@ import { childEnv } from './runner.js';
 import { tr } from './i18n.js';
 import { claudeProvider, codexProvider } from './providers.js';
 import { CLAUDE_HOME, CODEX_HOME } from './env.js';
+import { registeredLimitsTools, runLimitsProviders } from './extensions.js';
 
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 const UA = 'baton/1.0';
@@ -32,8 +33,10 @@ const iso = (s) => (s ? Date.parse(s) || null : null);
 
 // ---------------------------------------------------------------- claude
 const CLAUDE_EXTRA = () => ({ seven_day_opus: tr('주간 · Opus'), seven_day_sonnet: tr('주간 · Sonnet'), seven_day_oauth_apps: tr('주간 · 외부 앱') });
-async function claudeLimits() {
+async function claudeLimits({ force = false } = {}) {
   const prov = await claudeProvider().catch(() => null);
+  const ext = await runLimitsProviders('claude', { provider: prov, force });
+  if (ext) return ext;
   if (prov && !prov.subscription) return { plan: prov.label, windows: [], noLimits: true, provider: prov.label };
   const cred = readJson(path.join(CLAUDE_HOME, '.credentials.json'))?.claudeAiOauth;
   if (!cred?.accessToken) throw Object.assign(new Error(tr('Claude Code 로그인 정보가 없어요')), { code: 'NOAUTH' });
@@ -53,8 +56,10 @@ async function claudeLimits() {
 }
 
 // ---------------------------------------------------------------- codex
-async function codexLimits() {
+async function codexLimits({ force = false } = {}) {
   const prov = codexProvider();
+  const ext = await runLimitsProviders('codex', { provider: prov, force });
+  if (ext) return ext;
   if (!prov.subscription) return { plan: prov.label, windows: [], noLimits: true, provider: prov.label };
   const auth = readJson(path.join(CODEX_HOME, 'auth.json'));
   const t = auth?.tokens;
@@ -82,7 +87,9 @@ async function codexLimits() {
 // `agy -p=/usage --output-format json` runs the built-in /usage slash command (no model call)
 // and returns {command:{data:{groups:[{name, buckets:[{window, remaining_fraction, reset_time}]}]}}}.
 const GROUP_KO = () => ({ 'Gemini Models': tr('Gemini 모델'), 'Claude and GPT models': tr('Claude·GPT 모델') });
-function agyLimits() {
+async function agyLimits({ force = false } = {}) {
+  const ext = await runLimitsProviders('agy', { provider: null, force });
+  if (ext) return ext;
   return new Promise((resolve, reject) => {
     execFile('agy', ['-p=/usage', '--output-format', 'json'], { timeout: 60000, cwd: HOME, env: childEnv(), maxBuffer: 4 << 20 }, (err, stdout) => {
       let j = null;
@@ -111,13 +118,19 @@ const FETCH = { claude: claudeLimits, codex: codexLimits, agy: agyLimits };
 const mem = getKV('limits_cache', {}) || {};
 const inflight = {};
 
-async function one(tool) {
+async function one(tool, force = false) {
   const cur = mem[tool];
-  if (cur?.fetchedAt && Date.now() - cur.fetchedAt < (tool === 'agy' ? 3 * TTL : TTL) && !cur.error) return cur;
+  if (!force && cur?.fetchedAt && Date.now() - cur.fetchedAt < (tool === 'agy' ? 3 * TTL : TTL) && !cur.error) return cur;
   if (inflight[tool]) return inflight[tool];
+  const fetcher = FETCH[tool];
   inflight[tool] = (async () => {
     try {
-      const data = await FETCH[tool]();
+      const data = fetcher ? await fetcher({ force }) : await runLimitsProviders(tool, { provider: null, force });
+      if (!data) {
+        delete mem[tool];
+        setKV('limits_cache', mem);
+        return null;
+      }
       mem[tool] = { ...data, fetchedAt: Date.now(), error: null };
     } catch (e) {
       // keep the last good snapshot, mark it stale
@@ -130,7 +143,7 @@ async function one(tool) {
 }
 
 export async function allLimits({ force = false } = {}) {
-  if (force) for (const t of Object.keys(FETCH)) if (mem[t]) mem[t].fetchedAt = mem[t].fetchedAt ? mem[t].fetchedAt - TTL : null;
-  const entries = await Promise.all(Object.keys(FETCH).map(async (t) => [t, await one(t)]));
+  const tools = [...new Set([...Object.keys(FETCH), ...registeredLimitsTools()])];
+  const entries = (await Promise.all(tools.map(async (t) => [t, await one(t, force)]))).filter(([, v]) => v != null);
   return Object.fromEntries(entries);
 }
