@@ -1,0 +1,128 @@
+{
+  "repo": "SongKye/baton",
+  "branch": "main",
+  "docsPath": "docs",
+  "categories": [
+    {
+      "id": "architecture",
+      "title": "아키텍처 · 내부 설계",
+      "description": "코어 구조, 확장 메커니즘, 공유 메모리 등 시스템 설계 문서"
+    },
+    {
+      "id": "extensions",
+      "title": "확장 · 운영",
+      "description": "코어 무수정 확장 개발, Downstream 동기화, 릴리스 검증 가이드"
+    },
+    {
+      "id": "guides",
+      "title": "사용 가이드",
+      "description": "설치, 모델·MCP 연결, 모바일 접속, 문제 해결 안내"
+    },
+    {
+      "id": "compatibility",
+      "title": "호환성 · 검증 · 자산",
+      "description": "CLI 호환 매트릭스, 검증 절차, 스크린샷 생성 규칙"
+    }
+  ],
+  "docs": [
+    {
+      "path": "architecture.html",
+      "category": "architecture",
+      "title": "Baton 전체 구조 다이어그램",
+      "summary": "여러 AI CLI를 하나의 대시보드로 연결하는 코어 컴포넌트와 데이터 흐름 인터랙티브 다이어그램",
+      "format": "html",
+      "lang": "ko",
+      "tags": ["core", "diagram", "interactive"]
+    },
+    {
+      "path": "extensions-architecture.html",
+      "category": "architecture",
+      "title": "Baton 확장 아키텍처 가이드",
+      "summary": "통합 interceptApi 원리, 5개 확장 소켓 레퍼런스, window.BatonExt UI 슬롯 배치 및 적용 경계",
+      "format": "html",
+      "lang": "ko",
+      "tags": ["extensions", "interceptApi", "diagram"]
+    },
+    {
+      "path": "shared-memory.md",
+      "category": "architecture",
+      "title": "Shared Memory 아키텍처 & 방법론",
+      "summary": "멀티 CLI·병렬 worktree 환경의 3-Speed Write / 3-Layer Read 프로젝트 공유 메모리 설계",
+      "format": "md",
+      "lang": "ko",
+      "tags": ["memory", "architecture", "mermaid"]
+    },
+    {
+      "path": "extensions.md",
+      "category": "extensions",
+      "title": "Extensions & Downstream 운영 가이드",
+      "summary": "extensions/<id>/ 구조, register(api) 상세 코드 예제, 업스트림 동기화 및 운영 규칙 (#187)",
+      "format": "md",
+      "lang": "ko",
+      "tags": ["extensions", "downstream", "api"]
+    },
+    {
+      "path": "releasing.md",
+      "category": "extensions",
+      "title": "배포 준비 및 릴리스 검증",
+      "summary": "npm run release:check 검증 항목과 릴리스 절차",
+      "format": "md",
+      "lang": "en",
+      "tags": ["release", "ops"]
+    },
+    {
+      "path": "guide.ko.md",
+      "category": "guides",
+      "title": "Baton 사용 가이드 (한국어)",
+      "summary": "빠른 설치, WSL, 모델·MCP 연결, 폰 접속, 작업 폴더, 업데이트 및 문제 해결",
+      "format": "md",
+      "lang": "ko",
+      "tags": ["guide", "setup"]
+    },
+    {
+      "path": "guide.md",
+      "category": "guides",
+      "title": "Baton User Guide (English)",
+      "summary": "Quick start, WSL setup, BYO model & MCP connections, phone access, updates, and troubleshooting",
+      "format": "md",
+      "lang": "en",
+      "tags": ["guide", "setup"]
+    },
+    {
+      "path": "compatibility.md",
+      "category": "compatibility",
+      "title": "CLI Compatibility",
+      "summary": "Claude Code, Codex, Antigravity, OpenCode 검증 버전 기준과 server/compat.json 동작 설명",
+      "format": "md",
+      "lang": "en",
+      "tags": ["cli", "compat"]
+    },
+    {
+      "path": "compatibility-checks.ko.md",
+      "category": "compatibility",
+      "title": "호환성 검사 확장 가이드",
+      "summary": "CLI 호환성 검사 구조, 테스트 시나리오 확장 및 웹 사본 갱신 방법",
+      "format": "md",
+      "lang": "ko",
+      "tags": ["compat", "testing"]
+    },
+    {
+      "path": "windows-compat-check.ko.md",
+      "category": "compatibility",
+      "title": "Windows AI 도구 호환성 검증 따라하기",
+      "summary": "Windows 환경에서 Claude Code·Codex·OpenCode 호환성 테스트 실행 절차",
+      "format": "md",
+      "lang": "ko",
+      "tags": ["windows", "compat"]
+    },
+    {
+      "path": "screenshots.md",
+      "category": "compatibility",
+      "title": "README Screenshots",
+      "summary": "README 영문·국문 데스크톱/모바일 스크린샷 생성 규칙 및 테마 설정",
+      "format": "md",
+      "lang": "en",
+      "tags": ["assets", "docs"]
+    }
+  ]
+}

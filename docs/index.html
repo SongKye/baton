@@ -1,0 +1,1446 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Baton Docs — 기술 · 아키텍처 문서 허브</title>
+  <script>
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search).get('theme');
+        var saved = localStorage.getItem('baton-docs-theme');
+        var theme = (q === 'light' || q === 'dark') ? q
+          : (saved === 'light' || saved === 'dark') ? saved
+          : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --bg: #0c0f16;
+      --bg-sidebar: #101521;
+      --bg-card: #151b29;
+      --bg-subtle: #1c2436;
+      --bg-code: #0f1420;
+      --border: #253046;
+      --border-strong: #394866;
+
+      --text: #e6ecf8;
+      --text-muted: #98a6c0;
+      --text-dim: #71809c;
+
+      --accent: #34d399;
+      --accent-bg: rgba(52, 211, 153, 0.12);
+      --accent-bd: rgba(52, 211, 153, 0.38);
+
+      --blue: #60a5fa;
+      --blue-bg: rgba(96, 165, 250, 0.12);
+      --blue-bd: rgba(96, 165, 250, 0.36);
+
+      --purple: #a78bfa;
+      --purple-bg: rgba(167, 139, 250, 0.12);
+      --purple-bd: rgba(167, 139, 250, 0.36);
+
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.12);
+      --amber-bd: rgba(251, 191, 36, 0.36);
+
+      --topbar-h: 56px;
+      --sidebar-w: 288px;
+      --radius: 12px;
+      --radius-sm: 8px;
+    }
+
+    [data-theme="light"] {
+      --bg: #f6f8fc;
+      --bg-sidebar: #ffffff;
+      --bg-card: #ffffff;
+      --bg-subtle: #eef2f9;
+      --bg-code: #f1f5fb;
+      --border: #d8e0ef;
+      --border-strong: #b6c4dc;
+
+      --text: #141c2e;
+      --text-muted: #4a5872;
+      --text-dim: #6f7e99;
+
+      --accent: #059669;
+      --accent-bg: rgba(5, 150, 105, 0.10);
+      --accent-bd: rgba(5, 150, 105, 0.35);
+
+      --blue: #2563eb;
+      --blue-bg: rgba(37, 99, 235, 0.09);
+      --blue-bd: rgba(37, 99, 235, 0.32);
+
+      --purple: #7c3aed;
+      --purple-bg: rgba(124, 58, 237, 0.09);
+      --purple-bd: rgba(124, 58, 237, 0.32);
+
+      --amber: #b45309;
+      --amber-bg: rgba(217, 119, 6, 0.10);
+      --amber-bd: rgba(217, 119, 6, 0.34);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    /* Topbar */
+    .topbar {
+      height: var(--topbar-h);
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      gap: 12px;
+      position: relative;
+      z-index: 30;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .menu-btn {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-size: 16px;
+      cursor: pointer;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 15px;
+      white-space: nowrap;
+    }
+    .brand-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 4px var(--accent-bg);
+    }
+    .brand-sub {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-dim);
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 11px;
+      text-decoration: none;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .btn:hover { border-color: var(--border-strong); }
+    .btn.primary {
+      color: var(--accent);
+      background: var(--accent-bg);
+      border-color: var(--accent-bd);
+    }
+
+    /* Layout shell */
+    .shell {
+      display: flex;
+      height: calc(100% - var(--topbar-h));
+      position: relative;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: var(--sidebar-w);
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      z-index: 25;
+    }
+    .sidebar-top {
+      padding: 14px 14px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .search-box {
+      position: relative;
+    }
+    .search-input {
+      width: 100%;
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 34px 8px 11px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--accent-bd); }
+    .search-kbd {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-dim);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      border-radius: 4px;
+      padding: 0 5px;
+      pointer-events: none;
+    }
+    .home-link {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-decoration: none;
+      border: 1px solid transparent;
+    }
+    .home-link:hover { background: var(--bg-subtle); color: var(--text); }
+    .home-link.active {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border-color: var(--accent-bd);
+    }
+
+    .sidebar-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 10px 24px;
+    }
+    .nav-group { margin-bottom: 18px; }
+    .nav-group-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text-dim);
+      letter-spacing: 0.02em;
+      padding: 4px 10px 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 13.2px;
+      line-height: 1.35;
+      margin-bottom: 2px;
+      border: 1px solid transparent;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .nav-item:hover { background: var(--bg-subtle); color: var(--text); }
+    .nav-item.active {
+      background: var(--blue-bg);
+      border-color: var(--blue-bd);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .nav-item-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pill {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      flex-shrink: 0;
+      text-transform: uppercase;
+    }
+    .pill-html { color: var(--purple); background: var(--purple-bg); border-color: var(--purple-bd); }
+    .pill-md { color: var(--blue); background: var(--blue-bg); border-color: var(--blue-bd); }
+    .pill-auto { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-bd); }
+    .pill-lang { color: var(--text-dim); background: var(--bg-subtle); border-color: var(--border); }
+
+    .backdrop {
+      display: none;
+      position: fixed;
+      inset: var(--topbar-h) 0 0 0;
+      background: rgba(0, 0, 0, 0.5);
+      z-index: 20;
+    }
+    .backdrop.open { display: block; }
+
+    /* Main pane */
+    .main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Index View */
+    .index-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 32px 64px;
+    }
+    .index-inner {
+      max-width: 1020px;
+      margin: 0 auto;
+    }
+    .index-head {
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 24px;
+    }
+    .index-head h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      letter-spacing: -0.02em;
+    }
+    .index-head p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 14.5px;
+    }
+    .filter-bar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 16px;
+    }
+    .chip {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .chip:hover { color: var(--text); border-color: var(--border-strong); }
+    .chip.active {
+      color: var(--accent);
+      background: var(--accent-bg);
+      border-color: var(--accent-bd);
+    }
+
+    .cat-section { margin-bottom: 32px; }
+    .cat-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .cat-header h2 {
+      margin: 0;
+      font-size: 17px;
+      letter-spacing: -0.015em;
+    }
+    .cat-header span {
+      font-size: 13px;
+      color: var(--text-dim);
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 14px;
+    }
+    .doc-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      text-decoration: none;
+      color: inherit;
+      transition: border-color 0.15s ease, transform 0.12s ease;
+    }
+    .doc-card:hover {
+      border-color: var(--blue-bd);
+      transform: translateY(-1px);
+    }
+    .doc-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .doc-card-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.35;
+    }
+    .doc-card-summary {
+      font-size: 13.2px;
+      color: var(--text-muted);
+      line-height: 1.5;
+      flex: 1;
+    }
+    .doc-card-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-dim);
+    }
+    .add-guide {
+      margin-top: 28px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      font-size: 13.5px;
+      color: var(--text-muted);
+    }
+    .add-guide summary {
+      cursor: pointer;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .add-guide ol { margin: 10px 0 0; padding-left: 20px; }
+    .add-guide li { margin-bottom: 4px; }
+    .add-guide code {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    /* Document Viewer Header */
+    .doc-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 20px;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .doc-bar-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .doc-bar-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .doc-bar-path {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-dim);
+    }
+    .doc-bar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* HTML iframe viewer */
+    .html-frame {
+      flex: 1;
+      width: 100%;
+      border: none;
+      background: var(--bg);
+    }
+
+    /* Markdown viewer + TOC */
+    .md-layout {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .md-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 36px 80px;
+      min-width: 0;
+    }
+    .md-body {
+      max-width: 840px;
+      margin: 0 auto;
+      font-size: 15px;
+      line-height: 1.75;
+      color: var(--text);
+    }
+    .md-body h1, .md-body h2, .md-body h3, .md-body h4 {
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+      scroll-margin-top: 20px;
+    }
+    .md-body h1 {
+      font-size: 28px;
+      margin: 0 0 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .md-body h2 {
+      font-size: 21px;
+      margin: 34px 0 12px;
+      padding-bottom: 7px;
+      border-bottom: 1px solid var(--border);
+    }
+    .md-body h3 { font-size: 17px; margin: 24px 0 10px; }
+    .md-body p { margin: 0 0 14px; }
+    .md-body a { color: var(--blue); text-decoration: none; }
+    .md-body a:hover { text-decoration: underline; }
+    .md-body ul, .md-body ol { margin: 0 0 14px; padding-left: 24px; }
+    .md-body li { margin-bottom: 5px; }
+    .md-body hr { border: none; border-top: 1px solid var(--border); margin: 26px 0; }
+    .md-body blockquote {
+      margin: 0 0 16px;
+      padding: 10px 16px;
+      border-left: 4px solid var(--accent);
+      background: var(--bg-card);
+      border-radius: 0 8px 8px 0;
+      color: var(--text-muted);
+    }
+    .md-body blockquote p:last-child { margin-bottom: 0; }
+    .md-body code {
+      font-family: var(--font-mono);
+      font-size: 0.87em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1.5px 5px;
+    }
+    .code-wrap {
+      position: relative;
+      margin: 0 0 16px;
+    }
+    .md-body pre {
+      margin: 0;
+      padding: 14px 16px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    .md-body pre code {
+      background: none;
+      border: none;
+      padding: 0;
+      font-size: inherit;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      cursor: pointer;
+      opacity: 0.85;
+    }
+    .copy-btn:hover { opacity: 1; color: var(--text); border-color: var(--border-strong); }
+    .md-body table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 0 0 18px;
+      font-size: 13.8px;
+      display: block;
+      overflow-x: auto;
+    }
+    .md-body th, .md-body td {
+      border: 1px solid var(--border);
+      padding: 9px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .md-body th {
+      background: var(--bg-subtle);
+      font-weight: 700;
+    }
+    .md-body img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    .mermaid-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin: 0 0 18px;
+      overflow-x: auto;
+      text-align: center;
+    }
+
+    .toc {
+      width: 232px;
+      flex-shrink: 0;
+      border-left: 1px solid var(--border);
+      padding: 20px 14px;
+      overflow-y: auto;
+      background: var(--bg);
+    }
+    .toc-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 10px;
+    }
+    .toc a {
+      display: block;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      text-decoration: none;
+      padding: 4px 6px;
+      border-radius: 6px;
+      line-height: 1.4;
+      margin-bottom: 2px;
+    }
+    .toc a:hover { background: var(--bg-subtle); color: var(--text); }
+    .toc a.lvl-3 { padding-left: 18px; font-size: 12px; color: var(--text-dim); }
+
+    .status-box {
+      max-width: 680px;
+      margin: 40px auto;
+      padding: 20px 22px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      color: var(--text-muted);
+      font-size: 14px;
+    }
+    .status-box h3 { margin: 0 0 8px; color: var(--text); font-size: 16px; }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 1120px) {
+      .toc { display: none; }
+    }
+    @media (max-width: 860px) {
+      .menu-btn { display: inline-flex; }
+      .sidebar {
+        position: fixed;
+        top: var(--topbar-h);
+        bottom: 0;
+        left: 0;
+        transform: translateX(-100%);
+        transition: transform 0.18s ease;
+        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+      }
+      .sidebar.open { transform: translateX(0); }
+      .index-scroll, .md-scroll { padding: 20px 16px 56px; }
+      .brand-sub { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="menu-btn" id="menuBtn" type="button" aria-label="문서 목록 열기">☰</button>
+      <a class="brand" href="#">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Baton Docs</span>
+        <span class="brand-sub">/docs</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <a class="btn" id="repoLink" href="https://github.com/SongKye/baton" target="_blank" rel="noopener">GitHub ↗</a>
+      <button class="btn" id="themeBtn" type="button">테마</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <div class="backdrop" id="backdrop"></div>
+
+    <aside class="sidebar" id="sidebar" aria-label="문서 목록">
+      <div class="sidebar-top">
+        <div class="search-box">
+          <input class="search-input" id="searchInput" type="search" placeholder="문서 제목·내용 검색..." autocomplete="off" />
+          <span class="search-kbd">/</span>
+        </div>
+        <a class="home-link active" id="homeLink" href="#">
+          <span>전체 문서 인덱스</span>
+          <span class="pill pill-lang" id="totalCount">0</span>
+        </a>
+      </div>
+      <nav class="sidebar-scroll" id="sidebarNav"></nav>
+    </aside>
+
+    <main class="main">
+      <!-- View 1: Index -->
+      <div class="index-scroll" id="indexView">
+        <div class="index-inner">
+          <div class="index-head">
+            <h1>Baton 기술 · 아키텍처 문서</h1>
+            <p>
+              README와 별도로 관리되는 설계·아키텍처·확장·호환성·운영 문서 모음입니다.
+              좌측 사이드바나 아래 카드에서 문서를 선택하면 이 페이지에서 바로 열람할 수 있습니다.
+            </p>
+            <div class="filter-bar" id="filterBar"></div>
+          </div>
+
+          <div id="indexContent"></div>
+
+          <details class="add-guide">
+            <summary>새 문서를 계속 추가하는 방법</summary>
+            <ol>
+              <li><code>docs/</code> 폴더에 새 <code>.md</code> 또는 <code>.html</code> 파일을 추가합니다.</li>
+              <li><code>docs/docs-manifest.json</code>에 항목(경로·카테고리·제목·요약)을 추가하면 원하는 카테고리에 바로 정리됩니다.</li>
+              <li><code>docs-manifest.json</code>에 등록하지 않은 새 파일도 GitHub Pages에서는 자동으로 감지되어 <strong>자동 감지된 문서</strong> 섹션에 표시됩니다.</li>
+            </ol>
+          </details>
+        </div>
+      </div>
+
+      <!-- View 2: Document Viewer -->
+      <div class="doc-bar hidden" id="docBar">
+        <div class="doc-bar-meta">
+          <button class="btn" id="backBtn" type="button">← 목록</button>
+          <span class="doc-bar-title" id="docTitle"></span>
+          <span class="doc-bar-path" id="docPath"></span>
+        </div>
+        <div class="doc-bar-actions">
+          <a class="btn primary hidden" id="openFullBtn" href="#" target="_blank" rel="noopener">새 탭에서 크게 보기 ↗</a>
+          <a class="btn" id="githubSrcBtn" href="#" target="_blank" rel="noopener">GitHub 원본 ↗</a>
+        </div>
+      </div>
+
+      <iframe class="html-frame hidden" id="htmlFrame" title="문서 뷰어"></iframe>
+
+      <div class="md-layout hidden" id="mdLayout">
+        <div class="md-scroll" id="mdScroll">
+          <article class="md-body" id="mdBody"></article>
+        </div>
+        <aside class="toc" id="mdToc" aria-label="문서 목차"></aside>
+      </div>
+    </main>
+  </div>
+
+  <!-- Optional CDN markdown/sanitizer libraries with safe built-in fallback -->
+  <script src="https://cdn.jsdelivr.net/npm/marked@15/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+
+  <script>
+    (function () {
+      var FALLBACK_MANIFEST = {
+        repo: 'SongKye/baton',
+        branch: 'main',
+        docsPath: 'docs',
+        categories: [
+          { id: 'architecture', title: '아키텍처 · 내부 설계', description: '코어 구조, 확장 메커니즘, 공유 메모리 등 시스템 설계 문서' },
+          { id: 'extensions', title: '확장 · 운영', description: '코어 무수정 확장 개발, Downstream 동기화, 릴리스 검증 가이드' },
+          { id: 'guides', title: '사용 가이드', description: '설치, 모델·MCP 연결, 모바일 접속, 문제 해결 안내' },
+          { id: 'compatibility', title: '호환성 · 검증 · 자산', description: 'CLI 호환 매트릭스, 검증 절차, 스크린샷 생성 규칙' }
+        ],
+        docs: [
+          { path: 'architecture.html', category: 'architecture', title: 'Baton 전체 구조 다이어그램', summary: '여러 AI CLI를 하나의 대시보드로 연결하는 코어 컴포넌트와 데이터 흐름 인터랙티브 다이어그램', format: 'html', lang: 'ko', tags: ['core', 'diagram'] },
+          { path: 'extensions-architecture.html', category: 'architecture', title: 'Baton 확장 아키텍처 가이드', summary: '통합 interceptApi 원리, 5개 확장 소켓 레퍼런스, window.BatonExt UI 슬롯 배치 및 적용 경계', format: 'html', lang: 'ko', tags: ['extensions', 'interceptApi'] },
+          { path: 'shared-memory.md', category: 'architecture', title: 'Shared Memory 아키텍처 & 방법론', summary: '멀티 CLI·병렬 worktree 환경의 3-Speed Write / 3-Layer Read 프로젝트 공유 메모리 설계', format: 'md', lang: 'ko', tags: ['memory', 'mermaid'] },
+          { path: 'extensions.md', category: 'extensions', title: 'Extensions & Downstream 운영 가이드', summary: 'extensions/<id>/ 구조, register(api) 상세 코드 예제, 업스트림 동기화 및 운영 규칙 (#187)', format: 'md', lang: 'ko', tags: ['extensions', 'api'] },
+          { path: 'releasing.md', category: 'extensions', title: '배포 준비 및 릴리스 검증', summary: 'npm run release:check 검증 항목과 릴리스 절차', format: 'md', lang: 'en', tags: ['release'] },
+          { path: 'guide.ko.md', category: 'guides', title: 'Baton 사용 가이드 (한국어)', summary: '빠른 설치, WSL, 모델·MCP 연결, 폰 접속, 작업 폴더, 업데이트 및 문제 해결', format: 'md', lang: 'ko', tags: ['guide'] },
+          { path: 'guide.md', category: 'guides', title: 'Baton User Guide (English)', summary: 'Quick start, WSL setup, BYO model & MCP connections, phone access, updates, and troubleshooting', format: 'md', lang: 'en', tags: ['guide'] },
+          { path: 'compatibility.md', category: 'compatibility', title: 'CLI Compatibility', summary: 'Claude Code, Codex, Antigravity, OpenCode 검증 버전 기준과 server/compat.json 동작 설명', format: 'md', lang: 'en', tags: ['cli', 'compat'] },
+          { path: 'compatibility-checks.ko.md', category: 'compatibility', title: '호환성 검사 확장 가이드', summary: 'CLI 호환성 검사 구조, 테스트 시나리오 확장 및 웹 사본 갱신 방법', format: 'md', lang: 'ko', tags: ['compat'] },
+          { path: 'windows-compat-check.ko.md', category: 'compatibility', title: 'Windows AI 도구 호환성 검증 따라하기', summary: 'Windows 환경에서 Claude Code·Codex·OpenCode 호환성 테스트 실행 절차', format: 'md', lang: 'ko', tags: ['windows'] },
+          { path: 'screenshots.md', category: 'compatibility', title: 'README Screenshots', summary: 'README 영문·국문 데스크톱/모바일 스크린샷 생성 규칙 및 테마 설정', format: 'md', lang: 'en', tags: ['assets'] }
+        ]
+      };
+
+      var state = {
+        manifest: FALLBACK_MANIFEST,
+        docs: [],
+        categories: [],
+        activeCategory: 'all',
+        query: '',
+        currentDoc: null,
+        lastMarkdownRaw: null,
+        mermaidReady: false,
+        mermaidLoading: null
+      };
+
+      var els = {
+        sidebar: document.getElementById('sidebar'),
+        backdrop: document.getElementById('backdrop'),
+        menuBtn: document.getElementById('menuBtn'),
+        themeBtn: document.getElementById('themeBtn'),
+        repoLink: document.getElementById('repoLink'),
+        searchInput: document.getElementById('searchInput'),
+        homeLink: document.getElementById('homeLink'),
+        totalCount: document.getElementById('totalCount'),
+        sidebarNav: document.getElementById('sidebarNav'),
+        indexView: document.getElementById('indexView'),
+        filterBar: document.getElementById('filterBar'),
+        indexContent: document.getElementById('indexContent'),
+        docBar: document.getElementById('docBar'),
+        backBtn: document.getElementById('backBtn'),
+        docTitle: document.getElementById('docTitle'),
+        docPath: document.getElementById('docPath'),
+        openFullBtn: document.getElementById('openFullBtn'),
+        githubSrcBtn: document.getElementById('githubSrcBtn'),
+        htmlFrame: document.getElementById('htmlFrame'),
+        mdLayout: document.getElementById('mdLayout'),
+        mdScroll: document.getElementById('mdScroll'),
+        mdBody: document.getElementById('mdBody'),
+        mdToc: document.getElementById('mdToc')
+      };
+
+      function esc(str) {
+        return String(str == null ? '' : str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function currentTheme() {
+        return document.documentElement.getAttribute('data-theme') || 'dark';
+      }
+
+      function syncThemeLabel() {
+        els.themeBtn.textContent = currentTheme() === 'dark' ? '라이트 모드' : '다크 모드';
+      }
+
+      function setTheme(theme) {
+        document.documentElement.setAttribute('data-theme', theme);
+        try { localStorage.setItem('baton-docs-theme', theme); } catch (_) {}
+        syncThemeLabel();
+        if (state.currentDoc) {
+          if (state.currentDoc.format === 'html') {
+            els.htmlFrame.src = buildHtmlUrl(state.currentDoc.path);
+          } else if (state.lastMarkdownRaw != null) {
+            renderMarkdownContent(state.currentDoc, state.lastMarkdownRaw);
+          }
+        }
+      }
+
+      function toggleDrawer(open) {
+        var next = typeof open === 'boolean' ? open : !els.sidebar.classList.contains('open');
+        els.sidebar.classList.toggle('open', next);
+        els.backdrop.classList.toggle('open', next);
+      }
+
+      function slugify(text) {
+        return String(text || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[`~!@#$%^&*()+=[\]{}|\\;:'",.<>/?]/g, '')
+          .replace(/\s+/g, '-');
+      }
+
+      function inferFormat(filePath) {
+        return /\.html?$/i.test(filePath) ? 'html' : 'md';
+      }
+
+      function titleFromFilename(filePath) {
+        return filePath
+          .replace(/\.(ko\.)?(md|html?)$/i, '')
+          .replace(/[-_]+/g, ' ')
+          .replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+      }
+
+      function buildHtmlUrl(filePath) {
+        var sep = filePath.indexOf('?') >= 0 ? '&' : '?';
+        return './' + filePath + sep + 'theme=' + encodeURIComponent(currentTheme());
+      }
+
+      function buildGithubUrl(relPath) {
+        var repo = state.manifest.repo || 'SongKye/baton';
+        var branch = state.manifest.branch || 'main';
+        var docsPath = state.manifest.docsPath || 'docs';
+        if (relPath.indexOf('../') === 0) {
+          return 'https://github.com/' + repo + '/blob/' + branch + '/' + relPath.slice(3);
+        }
+        return 'https://github.com/' + repo + '/blob/' + branch + '/' + docsPath + '/' + relPath.replace(/^\.\//, '');
+      }
+
+      function parseHash() {
+        var raw = (location.hash || '').replace(/^#/, '');
+        if (!raw) return { doc: null, section: null };
+        if (raw.indexOf('doc=') >= 0) {
+          var p = new URLSearchParams(raw);
+          return { doc: p.get('doc'), section: p.get('section') };
+        }
+        if (/\.(md|html?)$/i.test(raw)) return { doc: decodeURIComponent(raw), section: null };
+        return { doc: null, section: raw };
+      }
+
+      function navigateToDoc(docPath, section) {
+        toggleDrawer(false);
+        if (!docPath) {
+          if (location.hash) location.hash = '';
+          else renderRoute();
+          return;
+        }
+        var p = new URLSearchParams();
+        p.set('doc', docPath);
+        if (section) p.set('section', section);
+        var targetHash = '#' + p.toString();
+        if (location.hash === targetHash) renderRoute();
+        else location.hash = targetHash;
+      }
+
+      function matchesQuery(doc, q) {
+        if (!q) return true;
+        var hay = [doc.title, doc.summary, doc.path, (doc.tags || []).join(' ')].join(' ').toLowerCase();
+        return hay.indexOf(q) >= 0;
+      }
+
+      function renderSidebar() {
+        var q = state.query.trim().toLowerCase();
+        els.totalCount.textContent = String(state.docs.length);
+        els.homeLink.classList.toggle('active', !state.currentDoc);
+
+        var html = '';
+        state.categories.forEach(function (cat) {
+          var items = state.docs.filter(function (d) {
+            return d.category === cat.id && matchesQuery(d, q);
+          });
+          if (!items.length) return;
+          html += '<div class="nav-group">';
+          html += '<div class="nav-group-title"><span>' + esc(cat.title) + '</span><span>' + items.length + '</span></div>';
+          items.forEach(function (d) {
+            var isActive = state.currentDoc && state.currentDoc.path === d.path;
+            var pillClass = d.auto ? 'pill-auto' : (d.format === 'html' ? 'pill-html' : 'pill-md');
+            var pillText = d.auto ? 'NEW' : d.format;
+            html += '<a class="nav-item' + (isActive ? ' active' : '') + '" href="#doc=' + encodeURIComponent(d.path) + '" data-doc="' + esc(d.path) + '" title="' + esc(d.title + ' (' + d.path + ')') + '">';
+            html += '<span class="nav-item-label">' + esc(d.title) + '</span>';
+            html += '<span class="pill ' + pillClass + '">' + esc(pillText) + '</span>';
+            html += '</a>';
+          });
+          html += '</div>';
+        });
+
+        if (!html) {
+          html = '<div style="padding:16px 10px;font-size:13px;color:var(--text-dim);">검색 결과가 없습니다.</div>';
+        }
+        els.sidebarNav.innerHTML = html;
+      }
+
+      function renderFilterBar() {
+        var html = '<button type="button" class="chip' + (state.activeCategory === 'all' ? ' active' : '') + '" data-cat="all">전체 (' + state.docs.length + ')</button>';
+        state.categories.forEach(function (cat) {
+          var cnt = state.docs.filter(function (d) { return d.category === cat.id; }).length;
+          if (!cnt) return;
+          html += '<button type="button" class="chip' + (state.activeCategory === cat.id ? ' active' : '') + '" data-cat="' + esc(cat.id) + '">' + esc(cat.title) + ' (' + cnt + ')</button>';
+        });
+        els.filterBar.innerHTML = html;
+      }
+
+      function renderIndex() {
+        var q = state.query.trim().toLowerCase();
+        var html = '';
+        state.categories.forEach(function (cat) {
+          if (state.activeCategory !== 'all' && state.activeCategory !== cat.id) return;
+          var items = state.docs.filter(function (d) {
+            return d.category === cat.id && matchesQuery(d, q);
+          });
+          if (!items.length) return;
+          html += '<section class="cat-section">';
+          html += '<div class="cat-header"><h2>' + esc(cat.title) + '</h2><span>' + esc(cat.description || '') + '</span></div>';
+          html += '<div class="cards">';
+          items.forEach(function (d) {
+            var pillClass = d.format === 'html' ? 'pill-html' : 'pill-md';
+            html += '<a class="doc-card" href="#doc=' + encodeURIComponent(d.path) + '" data-doc="' + esc(d.path) + '">';
+            html += '<div class="doc-card-top">';
+            html += '<span class="pill ' + pillClass + '">' + esc(d.format) + '</span>';
+            html += '<div>';
+            if (d.auto) html += '<span class="pill pill-auto" style="margin-right:4px;">AUTO</span>';
+            if (d.lang) html += '<span class="pill pill-lang">' + esc(d.lang) + '</span>';
+            html += '</div></div>';
+            html += '<div class="doc-card-title">' + esc(d.title) + '</div>';
+            html += '<div class="doc-card-summary">' + esc(d.summary || 'docs/' + d.path) + '</div>';
+            html += '<div class="doc-card-foot"><span>' + esc(d.path) + '</span><span>열기 →</span></div>';
+            html += '</a>';
+          });
+          html += '</div></section>';
+        });
+
+        if (!html) {
+          html = '<div class="status-box"><h3>일치하는 문서가 없습니다</h3><p>검색어를 지우거나 다른 카테고리를 선택해 보세요.</p></div>';
+        }
+        els.indexContent.innerHTML = html;
+      }
+
+      // Minimal built-in markdown fallback if CDN is unavailable
+      function fallbackMarkdown(md) {
+        var lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+        var out = [];
+        var inCode = false;
+        var codeLang = '';
+        var codeBuf = [];
+        function inline(s) {
+          return esc(s)
+            .replace(/`([^`]+)`/g, '<code>$1</code>')
+            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+            .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+        }
+        lines.forEach(function (line) {
+          if (/^```/.test(line)) {
+            if (!inCode) {
+              inCode = true;
+              codeLang = line.slice(3).trim();
+              codeBuf = [];
+            } else {
+              out.push('<pre><code class="language-' + esc(codeLang) + '">' + esc(codeBuf.join('\n')) + '</code></pre>');
+              inCode = false;
+            }
+            return;
+          }
+          if (inCode) { codeBuf.push(line); return; }
+          var h = line.match(/^(#{1,4})\s+(.+)$/);
+          if (h) { out.push('<h' + h[1].length + '>' + inline(h[2]) + '</h' + h[1].length + '>'); return; }
+          if (/^---+$/.test(line.trim())) { out.push('<hr/>'); return; }
+          if (!line.trim()) { return; }
+          out.push('<p>' + inline(line) + '</p>');
+        });
+        return out.join('\n');
+      }
+
+      function ensureMermaid() {
+        if (state.mermaidReady && window.mermaid) return Promise.resolve(window.mermaid);
+        if (state.mermaidLoading) return state.mermaidLoading;
+        state.mermaidLoading = new Promise(function (resolve, reject) {
+          var s = document.createElement('script');
+          s.src = 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js';
+          s.onload = function () {
+            state.mermaidReady = Boolean(window.mermaid);
+            resolve(window.mermaid);
+          };
+          s.onerror = reject;
+          document.head.appendChild(s);
+        });
+        return state.mermaidLoading;
+      }
+
+      function renderMarkdownContent(doc, rawText, targetSection) {
+        var html;
+        if (window.marked && typeof window.marked.parse === 'function') {
+          window.marked.setOptions({ gfm: true, breaks: false });
+          html = window.marked.parse(rawText);
+        } else {
+          html = fallbackMarkdown(rawText);
+        }
+
+        if (window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
+          html = window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+        }
+
+        els.mdBody.innerHTML = html;
+
+        // Heading IDs & TOC
+        var usedIds = {};
+        var tocHtml = '<div class="toc-title">목차</div>';
+        var tocCount = 0;
+        els.mdBody.querySelectorAll('h1, h2, h3, h4').forEach(function (h) {
+          var base = slugify(h.textContent);
+          if (!base) return;
+          var id = base;
+          var n = 1;
+          while (usedIds[id]) { id = base + '-' + (++n); }
+          usedIds[id] = true;
+          h.id = id;
+          if (h.tagName === 'H2' || h.tagName === 'H3') {
+            tocCount++;
+            tocHtml += '<a href="#' + encodeURIComponent(id) + '" class="lvl-' + h.tagName.slice(1) + '" data-toc-id="' + esc(id) + '">' + esc(h.textContent) + '</a>';
+          }
+        });
+        els.mdToc.innerHTML = tocCount ? tocHtml : '<div class="toc-title">목차</div><div style="font-size:12px;color:var(--text-dim);">소제목 없음</div>';
+
+        // Rewrite relative links & images
+        els.mdBody.querySelectorAll('a[href]').forEach(function (a) {
+          var href = a.getAttribute('href') || '';
+          if (!href || /^(https?:|mailto:|tel:)/i.test(href)) {
+            if (/^https?:/i.test(href)) { a.target = '_blank'; a.rel = 'noopener'; }
+            return;
+          }
+          if (href.charAt(0) === '#') {
+            a.addEventListener('click', function (e) {
+              e.preventDefault();
+              scrollToHeading(decodeURIComponent(href.slice(1)));
+            });
+            return;
+          }
+          var parts = href.split('#');
+          var targetPath = parts[0].replace(/^\.\//, '');
+          var frag = parts[1] ? decodeURIComponent(parts[1]) : null;
+          if (targetPath.indexOf('../') === 0) {
+            a.href = buildGithubUrl(targetPath) + (frag ? '#' + encodeURIComponent(frag) : '');
+            a.target = '_blank';
+            a.rel = 'noopener';
+            return;
+          }
+          if (/\.(md|html?)$/i.test(targetPath)) {
+            a.href = '#doc=' + encodeURIComponent(targetPath) + (frag ? '&section=' + encodeURIComponent(frag) : '');
+            a.addEventListener('click', function (e) {
+              e.preventDefault();
+              navigateToDoc(targetPath, frag);
+            });
+          }
+        });
+
+        // Wrap code blocks with copy buttons + detect Mermaid
+        var mermaidBlocks = [];
+        els.mdBody.querySelectorAll('pre > code').forEach(function (codeEl) {
+          var pre = codeEl.parentElement;
+          if (/\blanguage-mermaid\b/.test(codeEl.className)) {
+            var box = document.createElement('div');
+            box.className = 'mermaid-box';
+            box.dataset.src = codeEl.textContent;
+            box.textContent = codeEl.textContent;
+            pre.replaceWith(box);
+            mermaidBlocks.push(box);
+            return;
+          }
+          var wrap = document.createElement('div');
+          wrap.className = 'code-wrap';
+          pre.parentNode.insertBefore(wrap, pre);
+          wrap.appendChild(pre);
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'copy-btn';
+          btn.textContent = '복사';
+          btn.addEventListener('click', function () {
+            if (!navigator.clipboard) return;
+            navigator.clipboard.writeText(codeEl.textContent).then(function () {
+              btn.textContent = '복사됨';
+              setTimeout(function () { btn.textContent = '복사'; }, 1400);
+            }).catch(function () {});
+          });
+          wrap.appendChild(btn);
+        });
+
+        if (mermaidBlocks.length) {
+          ensureMermaid().then(function (m) {
+            if (!m) return;
+            m.initialize({
+              startOnLoad: false,
+              theme: currentTheme() === 'dark' ? 'dark' : 'default',
+              securityLevel: 'strict'
+            });
+            mermaidBlocks.forEach(function (box, idx) {
+              var id = 'mmd-' + Date.now() + '-' + idx;
+              m.render(id, box.dataset.src).then(function (res) {
+                box.innerHTML = res.svg;
+              }).catch(function () {});
+            });
+          }).catch(function () {});
+        }
+
+        if (targetSection) {
+          setTimeout(function () { scrollToHeading(targetSection); }, 40);
+        } else {
+          els.mdScroll.scrollTop = 0;
+        }
+      }
+
+      function scrollToHeading(rawId) {
+        var target = document.getElementById(rawId) || document.getElementById(slugify(rawId));
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+
+      function showIndexView() {
+        state.currentDoc = null;
+        state.lastMarkdownRaw = null;
+        els.indexView.classList.remove('hidden');
+        els.docBar.classList.add('hidden');
+        els.htmlFrame.classList.add('hidden');
+        els.htmlFrame.src = 'about:blank';
+        els.mdLayout.classList.add('hidden');
+        document.title = 'Baton Docs — 기술 · 아키텍처 문서 허브';
+        renderSidebar();
+      }
+
+      function openDoc(docPath, section) {
+        var doc = state.docs.find(function (d) { return d.path === docPath; });
+        if (!doc) {
+          doc = {
+            path: docPath,
+            category: 'auto',
+            title: titleFromFilename(docPath),
+            format: inferFormat(docPath),
+            auto: true
+          };
+        }
+        state.currentDoc = doc;
+        document.title = doc.title + ' · Baton Docs';
+
+        els.indexView.classList.add('hidden');
+        els.docBar.classList.remove('hidden');
+        els.docTitle.textContent = doc.title;
+        els.docPath.textContent = 'docs/' + doc.path;
+        els.githubSrcBtn.href = buildGithubUrl(doc.path);
+
+        renderSidebar();
+
+        if (doc.format === 'html') {
+          state.lastMarkdownRaw = null;
+          els.mdLayout.classList.add('hidden');
+          els.htmlFrame.classList.remove('hidden');
+          els.openFullBtn.classList.remove('hidden');
+          var url = buildHtmlUrl(doc.path);
+          els.openFullBtn.href = url;
+          els.htmlFrame.src = url;
+          return;
+        }
+
+        els.openFullBtn.classList.add('hidden');
+        els.htmlFrame.classList.add('hidden');
+        els.htmlFrame.src = 'about:blank';
+        els.mdLayout.classList.remove('hidden');
+        els.mdBody.innerHTML = '<div class="status-box">문서를 불러오는 중...</div>';
+        els.mdToc.innerHTML = '';
+
+        fetch('./' + doc.path)
+          .then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.text();
+          })
+          .then(function (text) {
+            if (!state.currentDoc || state.currentDoc.path !== doc.path) return;
+            state.lastMarkdownRaw = text;
+            renderMarkdownContent(doc, text, section);
+          })
+          .catch(function (err) {
+            var isFile = location.protocol === 'file:';
+            els.mdBody.innerHTML =
+              '<div class="status-box">' +
+              '<h3>문서를 불러올 수 없습니다 (' + esc(doc.path) + ')</h3>' +
+              '<p>' + (isFile
+                ? '브라우저 보안 정책으로 <code>file://</code> 경로에서는 마크다운 파일을 직접 읽지 못합니다. GitHub Pages 주소 또는 로컬 웹 서버(예: <code>npx serve docs</code>)로 열어주세요.'
+                : '네트워크 오류 또는 파일이 존재하지 않습니다: ' + esc(err.message)) +
+              '</p>' +
+              '<p style="margin-top:12px;"><a class="btn" href="' + esc(buildGithubUrl(doc.path)) + '" target="_blank" rel="noopener">GitHub에서 직접 보기 ↗</a></p>' +
+              '</div>';
+          });
+      }
+
+      function renderRoute() {
+        toggleDrawer(false);
+        var r = parseHash();
+        if (r.doc) openDoc(r.doc, r.section);
+        else showIndexView();
+      }
+
+      function applyManifest(m) {
+        state.manifest = m || FALLBACK_MANIFEST;
+        state.categories = (state.manifest.categories || []).slice();
+        state.docs = (state.manifest.docs || []).map(function (d) {
+          return Object.assign({ format: inferFormat(d.path) }, d);
+        });
+        if (state.manifest.repo) {
+          els.repoLink.href = 'https://github.com/' + state.manifest.repo;
+        }
+        renderFilterBar();
+        renderSidebar();
+        renderIndex();
+      }
+
+      function discoverExtraDocsFromGithub() {
+        if (location.protocol === 'file:') return;
+        var repo = state.manifest.repo;
+        var docsPath = state.manifest.docsPath || 'docs';
+        if (!repo) return;
+        var cacheKey = 'baton-docs-gh-scan:' + repo;
+        var applyList = function (files) {
+          if (!Array.isArray(files)) return;
+          var known = {};
+          state.docs.forEach(function (d) { known[d.path] = true; });
+          var extras = files.filter(function (f) {
+            if (!f || f.type !== 'file' || !f.name) return false;
+            if (f.name === 'index.html' || f.name.charAt(0) === '.') return false;
+            if (!/\.(md|html?)$/i.test(f.name)) return false;
+            return !known[f.name];
+          });
+          if (!extras.length) return;
+          if (!state.categories.some(function (c) { return c.id === 'auto'; })) {
+            state.categories.push({
+              id: 'auto',
+              title: '자동 감지된 새 문서',
+              description: 'docs/ 폴더에 추가되었지만 docs-manifest.json에 아직 분류되지 않은 문서'
+            });
+          }
+          extras.forEach(function (f) {
+            state.docs.push({
+              path: f.name,
+              category: 'auto',
+              title: titleFromFilename(f.name),
+              summary: 'docs/' + f.name + ' (자동 감지됨)',
+              format: inferFormat(f.name),
+              auto: true
+            });
+          });
+          renderFilterBar();
+          renderSidebar();
+          renderIndex();
+        };
+
+        try {
+          var cached = sessionStorage.getItem(cacheKey);
+          if (cached) {
+            var parsed = JSON.parse(cached);
+            if (Date.now() - parsed.ts < 10 * 60 * 1000) {
+              applyList(parsed.data);
+              return;
+            }
+          }
+        } catch (_) {}
+
+        fetch('https://api.github.com/repos/' + repo + '/contents/' + docsPath)
+          .then(function (res) { return res.ok ? res.json() : null; })
+          .then(function (data) {
+            if (!Array.isArray(data)) return;
+            try { sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), data: data })); } catch (_) {}
+            applyList(data);
+          })
+          .catch(function () {});
+      }
+
+      // Wire events
+      syncThemeLabel();
+      els.themeBtn.addEventListener('click', function () {
+        setTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+      });
+      els.menuBtn.addEventListener('click', function () { toggleDrawer(); });
+      els.backdrop.addEventListener('click', function () { toggleDrawer(false); });
+      els.backBtn.addEventListener('click', function () { navigateToDoc(null); });
+      els.homeLink.addEventListener('click', function (e) {
+        e.preventDefault();
+        navigateToDoc(null);
+      });
+      els.searchInput.addEventListener('input', function () {
+        state.query = els.searchInput.value;
+        renderSidebar();
+        renderIndex();
+      });
+      els.filterBar.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-cat]');
+        if (!btn) return;
+        state.activeCategory = btn.dataset.cat;
+        renderFilterBar();
+        renderIndex();
+      });
+      els.sidebarNav.addEventListener('click', function (e) {
+        var a = e.target.closest('a[data-doc]');
+        if (!a) return;
+        e.preventDefault();
+        navigateToDoc(a.dataset.doc);
+      });
+      els.indexContent.addEventListener('click', function (e) {
+        var a = e.target.closest('a[data-doc]');
+        if (!a) return;
+        e.preventDefault();
+        navigateToDoc(a.dataset.doc);
+      });
+      els.mdToc.addEventListener('click', function (e) {
+        var a = e.target.closest('a[data-toc-id]');
+        if (!a) return;
+        e.preventDefault();
+        scrollToHeading(a.dataset.tocId);
+      });
+      window.addEventListener('hashchange', renderRoute);
+      window.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') toggleDrawer(false);
+        if (e.key === '/' && document.activeElement !== els.searchInput && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName || '')) {
+          e.preventDefault();
+          els.searchInput.focus();
+        }
+      });
+
+      // Boot
+      fetch('./docs-manifest.json')
+        .then(function (res) { return res.ok ? res.json() : FALLBACK_MANIFEST; })
+        .catch(function () { return FALLBACK_MANIFEST; })
+        .then(function (manifest) {
+          applyManifest(manifest);
+          renderRoute();
+          discoverExtraDocsFromGithub();
+        });
+    })();
+  </script>
+</body>
+</html>
