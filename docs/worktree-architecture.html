@@ -1,0 +1,1129 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Baton Worktree(작업 공간) 아키텍처 가이드</title>
+  <script>
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search).get('theme');
+        var saved = localStorage.getItem('baton-docs-theme') || localStorage.getItem('baton-ext-doc-theme');
+        var theme = (q === 'light' || q === 'dark') ? q
+          : (saved === 'light' || saved === 'dark') ? saved
+          : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --bg: #0c0f16;
+      --bg-elev: #131824;
+      --bg-card: #161c2a;
+      --bg-subtle: #1c2436;
+      --bg-code: #0f1420;
+      --border: #273147;
+      --border-strong: #3a4866;
+
+      --text: #e6ecf8;
+      --text-muted: #9aa7c0;
+      --text-dim: #73829e;
+
+      --accent-green: #34d399;
+      --accent-green-bg: rgba(52, 211, 153, 0.12);
+      --accent-green-bd: rgba(52, 211, 153, 0.38);
+
+      --accent-blue: #60a5fa;
+      --accent-blue-bg: rgba(96, 165, 250, 0.12);
+      --accent-blue-bd: rgba(96, 165, 250, 0.38);
+
+      --accent-purple: #a78bfa;
+      --accent-purple-bg: rgba(167, 139, 250, 0.12);
+      --accent-purple-bd: rgba(167, 139, 250, 0.38);
+
+      --accent-amber: #fbbf24;
+      --accent-amber-bg: rgba(251, 191, 36, 0.12);
+      --accent-amber-bd: rgba(251, 191, 36, 0.38);
+
+      --accent-cyan: #22d3ee;
+      --accent-cyan-bg: rgba(34, 211, 238, 0.12);
+      --accent-cyan-bd: rgba(34, 211, 238, 0.38);
+
+      --accent-rose: #fb7185;
+      --accent-rose-bg: rgba(251, 113, 133, 0.12);
+      --accent-rose-bd: rgba(251, 113, 133, 0.38);
+
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+      --radius: 14px;
+      --radius-sm: 9px;
+    }
+
+    [data-theme="light"] {
+      --bg: #f6f8fc;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-subtle: #eef2f9;
+      --bg-code: #f1f5fb;
+      --border: #d8e0ef;
+      --border-strong: #b8c6de;
+
+      --text: #141c2e;
+      --text-muted: #4b5973;
+      --text-dim: #6e7d99;
+
+      --accent-green: #059669;
+      --accent-green-bg: rgba(5, 150, 105, 0.10);
+      --accent-green-bd: rgba(5, 150, 105, 0.35);
+
+      --accent-blue: #2563eb;
+      --accent-blue-bg: rgba(37, 99, 235, 0.09);
+      --accent-blue-bd: rgba(37, 99, 235, 0.35);
+
+      --accent-purple: #7c3aed;
+      --accent-purple-bg: rgba(124, 58, 237, 0.09);
+      --accent-purple-bd: rgba(124, 58, 237, 0.35);
+
+      --accent-amber: #b45309;
+      --accent-amber-bg: rgba(217, 119, 6, 0.10);
+      --accent-amber-bd: rgba(217, 119, 6, 0.35);
+
+      --accent-cyan: #0891b2;
+      --accent-cyan-bg: rgba(8, 145, 178, 0.10);
+      --accent-cyan-bd: rgba(8, 145, 178, 0.35);
+
+      --accent-rose: #e11d48;
+      --accent-rose-bg: rgba(225, 29, 72, 0.09);
+      --accent-rose-bd: rgba(225, 29, 72, 0.35);
+
+      --shadow: 0 6px 22px rgba(20, 28, 46, 0.07);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent-cyan);
+      box-shadow: 0 0 0 4px var(--accent-cyan-bg);
+    }
+    .nav-links {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .nav-links a {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 13px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      transition: all 0.15s ease;
+    }
+    .nav-links a:hover {
+      color: var(--text);
+      background: var(--bg-subtle);
+      border-color: var(--border);
+    }
+    .theme-btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--border-strong); }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+
+    header.doc-head {
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 36px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      color: var(--accent-cyan);
+      background: var(--accent-cyan-bg);
+      border: 1px solid var(--accent-cyan-bd);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(26px, 3.4vw, 36px);
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+    }
+    .subtitle {
+      margin: 0;
+      font-size: 15.5px;
+      color: var(--text-muted);
+      max-width: 840px;
+    }
+
+    .principles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+      margin-top: 24px;
+    }
+    .principle-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .principle-card .kicker {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 5px;
+    }
+    .principle-card h3 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+    }
+    .principle-card p {
+      margin: 0;
+      font-size: 13.2px;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+
+    section {
+      margin-top: 52px;
+      scroll-margin-top: 72px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    h3.subsec {
+      margin: 26px 0 10px;
+      font-size: 16.5px;
+      letter-spacing: -0.015em;
+    }
+    .sec-num {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      background: var(--accent-cyan-bg);
+      border: 1px solid var(--accent-cyan-bd);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .sec-desc {
+      margin: 0 0 18px;
+      font-size: 14.5px;
+      color: var(--text-muted);
+    }
+
+    .diagram-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+      overflow-x: auto;
+      margin-top: 14px;
+    }
+    .diagram-caption {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .legend {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-muted);
+    }
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    svg.arch {
+      display: block;
+      width: 100%;
+      height: auto;
+      min-width: 780px;
+      font-family: var(--font-sans);
+    }
+    svg.arch text.mono { font-family: var(--font-mono); }
+
+    .table-wrap {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+      margin-top: 16px;
+      box-shadow: var(--shadow);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.6px;
+      min-width: 700px;
+    }
+    th, td {
+      text-align: left;
+      padding: 12px 15px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    thead th {
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-weight: 700;
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: color-mix(in srgb, var(--bg-subtle) 45%, transparent); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1.5px 5px;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .b-green { color: var(--accent-green); background: var(--accent-green-bg); border-color: var(--accent-green-bd); }
+    .b-blue { color: var(--accent-blue); background: var(--accent-blue-bg); border-color: var(--accent-blue-bd); }
+    .b-purple { color: var(--accent-purple); background: var(--accent-purple-bg); border-color: var(--accent-purple-bd); }
+    .b-amber { color: var(--accent-amber); background: var(--accent-amber-bg); border-color: var(--accent-amber-bd); }
+    .b-cyan { color: var(--accent-cyan); background: var(--accent-cyan-bg); border-color: var(--accent-cyan-bd); }
+    .b-rose { color: var(--accent-rose); background: var(--accent-rose-bg); border-color: var(--accent-rose-bd); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .callout {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent-blue);
+      border-radius: var(--radius-sm);
+      padding: 15px 18px;
+      font-size: 13.5px;
+    }
+    .callout.green { border-left-color: var(--accent-green); }
+    .callout.purple { border-left-color: var(--accent-purple); }
+    .callout.amber { border-left-color: var(--accent-amber); }
+    .callout.cyan { border-left-color: var(--accent-cyan); }
+    .callout.rose { border-left-color: var(--accent-rose); }
+    .callout h4 {
+      margin: 0 0 6px;
+      font-size: 14.2px;
+    }
+    .callout p, .callout ul {
+      margin: 0;
+      color: var(--text-muted);
+    }
+    .callout ul { padding-left: 18px; margin-top: 6px; }
+    .callout li { margin-bottom: 4px; }
+
+    pre.cmd {
+      margin: 12px 0 0;
+      padding: 13px 16px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      overflow-x: auto;
+    }
+
+    a { color: var(--accent-blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    footer {
+      margin-top: 64px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--text-dim);
+      font-size: 12.8px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    @media print {
+      .topbar, .theme-btn { display: none; }
+      body { background: #fff; color: #111; }
+      .diagram-card, .table-wrap { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="topbar" aria-label="문서 탐색">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Baton Worktree 아키텍처</span>
+      </div>
+      <div class="nav-links">
+        <a href="#layout">구조 · 귀속</a>
+        <a href="#create">생성 · 네이밍 · .env</a>
+        <a href="#split-sync">분리 · Sync · Switch</a>
+        <a href="#cleanup">안전 정리 · 락</a>
+        <a href="#schema">스키마 · API</a>
+        <button class="theme-btn" id="themeToggle" type="button">테마 전환</button>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <!-- ============================================================ HEADER -->
+    <header class="doc-head">
+      <div class="eyebrow">Parallel Workspaces · Git Worktree Architecture (#137)</div>
+      <h1>Baton Worktree(작업 공간) 아키텍처 가이드</h1>
+      <p class="subtitle">
+        하나의 Git 저장소에서 여러 AI CLI(Claude Code, Codex, Antigravity, OpenCode)가 파일 충돌 없이 병렬로 작업할 수 있도록
+        <strong>독립 폴더·브랜치 생성, 설정 파일 복사, 프로젝트 통합 귀속, 진행 중 대화 분리, 원자적 정리</strong>까지를 제어하는
+        <code>server/worktrees.js</code>의 설계와 안전장치입니다.
+      </p>
+
+      <div class="principles">
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-cyan);">01 · Physical Isolation</div>
+          <h3>작업별 폴더 · 브랜치 격리</h3>
+          <p><code>&lt;프로젝트&gt;-worktrees/&lt;slug&gt;</code>에 <code>--no-track</code> 독립 브랜치를 생성해 동시 편집 충돌과 기본 브랜치 오푸시를 원천 차단합니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-rose);">02 · Never Silent Fallback</div>
+          <h3>실패·삭제 시 원본 폴백 금지</h3>
+          <p>생성 실패나 정리된 작업 공간(<code>WORKSPACE_GONE</code>)에서 절대 원본 체크아웃으로 대체 실행하지 않습니다. 기존 대화는 읽기 전용으로 보존합니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-green);">03 · Unified Grouping</div>
+          <h3>원본 프로젝트 아래 통합 표시</h3>
+          <p>SQLite 기록과 <code>inferWorktree()</code> 폴백을 통해 모든 작업 공간의 세션·공유 메모리·개발 서버·Git 탭을 원본 프로젝트 하나로 묶습니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-amber);">04 · Atomic Safeguards</div>
+          <h3>토큰·해시 기반 원자적 검증</h3>
+          <p>정리 시 <code>confirmToken</code>·HEAD SHA 재검증과 <code>update-ref</code> 원자적 삭제, 분리 시 diff 해시 비교 롤백으로 데이터 유실을 막습니다.</p>
+        </div>
+      </div>
+    </header>
+
+    <!-- ============================================================ 01. 전체 구조 & 귀속 -->
+    <section id="layout">
+      <div class="sec-head">
+        <h2><span class="sec-num">01</span> 디스크 배치 · 프로젝트 귀속 · 통합 뷰 구조</h2>
+      </div>
+      <p class="sec-desc">
+        모든 CLI는 Baton이 넘겨준 작업 폴더(<code>cwd</code>)에서 실행됩니다. Baton은 작업 공간을 프로젝트 형제 디렉터리에 격리해 생성하되,
+        DB와 <code>.git</code> 역추적(<code>inferWorktree</code>)을 통해 UI와 공유 메모리는 모두 <strong>원본 프로젝트 단위</strong>로 묶어 보여줍니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <strong>그림 1. 디스크 Worktree 격리 구조와 Baton 프로젝트 통합 귀속</strong>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background: var(--accent-blue);"></span>원본 저장소</span>
+            <span class="legend-item"><span class="swatch" style="background: var(--accent-cyan);"></span>격리 작업 공간</span>
+            <span class="legend-item"><span class="swatch" style="background: var(--accent-green);"></span>레지스트리 · 추론</span>
+            <span class="legend-item"><span class="swatch" style="background: var(--accent-purple);"></span>Baton 통합 UI</span>
+          </div>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1100 410" role="img" aria-label="Baton Worktree 디스크 구조와 프로젝트 귀속 아키텍처">
+          <defs>
+            <marker id="a-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-blue)" />
+            </marker>
+            <marker id="a-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-cyan)" />
+            </marker>
+            <marker id="a-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-green)" />
+            </marker>
+            <marker id="a-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-purple)" />
+            </marker>
+          </defs>
+
+          <!-- Column 1: Disk Layout -->
+          <rect x="16" y="16" width="334" height="378" rx="15" fill="var(--bg-subtle)" fill-opacity="0.38" stroke="var(--border)" stroke-dasharray="6 4" />
+          <text x="34" y="40" fill="var(--text-dim)" font-size="12" font-weight="700" class="mono">DISK LAYOUT (물리적 파일 격리)</text>
+
+          <rect x="34" y="56" width="298" height="90" rx="10" fill="var(--accent-blue-bg)" stroke="var(--accent-blue-bd)" stroke-width="1.5" />
+          <text x="50" y="80" fill="var(--accent-blue)" font-size="13" font-weight="700" class="mono">~/workspace/my-app/</text>
+          <text x="50" y="100" fill="var(--text-muted)" font-size="11.5">원본 체크아웃 (main · .git/ 디렉터리)</text>
+          <text x="50" y="119" fill="var(--text-dim)" font-size="10.8" class="mono">.env · .worktreeinclude · .baton/memory.md</text>
+          <text x="50" y="136" fill="var(--text-dim)" font-size="10.5">Git 객체(.git/worktrees/*) 공유 원본</text>
+
+          <rect x="34" y="164" width="298" height="132" rx="10" fill="var(--accent-cyan-bg)" stroke="var(--accent-cyan-bd)" stroke-width="1.5" />
+          <text x="50" y="188" fill="var(--accent-cyan)" font-size="12.5" font-weight="700" class="mono">~/workspace/my-app-worktrees/</text>
+          <rect x="48" y="200" width="270" height="38" rx="7" fill="var(--bg-card)" stroke="var(--accent-cyan-bd)" />
+          <text x="60" y="217" fill="var(--text)" font-size="11.5" font-weight="700" class="mono">login/  (feat/login · Claude)</text>
+          <text x="60" y="232" fill="var(--text-dim)" font-size="10.2">.git 파일 → .env 복사 · .baton/ 동기화</text>
+          <rect x="48" y="246" width="270" height="38" rx="7" fill="var(--bg-card)" stroke="var(--accent-cyan-bd)" />
+          <text x="60" y="263" fill="var(--text)" font-size="11.5" font-weight="700" class="mono">auth-fix/  (fix/auth-fix · Codex)</text>
+          <text x="60" y="278" fill="var(--text-dim)" font-size="10.2">독립 브랜치 · 파일 충돌 0</text>
+
+          <rect x="34" y="312" width="298" height="66" rx="10" fill="var(--bg-card)" stroke="var(--border-strong)" />
+          <text x="50" y="335" fill="var(--text)" font-size="12" font-weight="700">외부 · 수동 생성 Worktree도 감지</text>
+          <text x="50" y="354" fill="var(--text-muted)" font-size="11" class="mono">.claude/worktrees/&lt;slug&gt; · 수동 git worktree</text>
+          <text x="50" y="369" fill="var(--text-dim)" font-size="10.5">inferred: true (읽기/그룹화 전용)</text>
+
+          <!-- Column 2: Registry & Inference -->
+          <rect x="392" y="42" width="302" height="326" rx="15" fill="var(--bg-card)" stroke="var(--accent-green-bd)" stroke-width="1.6" />
+          <text x="543" y="68" text-anchor="middle" fill="var(--accent-green)" font-size="12.5" font-weight="700" class="mono">REGISTRY &amp; RESOLUTION</text>
+
+          <rect x="412" y="86" width="262" height="106" rx="10" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" />
+          <text x="543" y="110" text-anchor="middle" fill="var(--accent-green)" font-size="13" font-weight="700">1차: SQLite worktrees 테이블</text>
+          <text x="543" y="130" text-anchor="middle" fill="var(--text-muted)" font-size="11" class="mono">workspaceFor(cwd)</text>
+          <text x="543" y="149" text-anchor="middle" fill="var(--text-muted)" font-size="11">path → repo, branch, base, copied</text>
+          <text x="543" y="168" text-anchor="middle" fill="var(--text-dim)" font-size="10.5">정리 후에도 DB 행 유지 → 읽기 전용 가드</text>
+
+          <rect x="412" y="208" width="262" height="138" rx="10" fill="var(--bg-subtle)" stroke="var(--border-strong)" />
+          <text x="543" y="232" text-anchor="middle" fill="var(--text)" font-size="12.8" font-weight="700">2차: inferWorktree() 폴백</text>
+          <text x="543" y="252" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 생존: .git 파일 → gitdir/commondir 역추적</text>
+          <text x="543" y="270" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 삭제됨: 폴더 부재 + 형제 &lt;repo&gt;/.git 확인</text>
+          <text x="543" y="288" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 심볼릭 링크 경로 보정 (remapLogicalPrefix)</text>
+          <text x="543" y="308" text-anchor="middle" fill="var(--accent-amber)" font-size="10.8" font-weight="700">5초 캐시 + 존재 재확인 (최대 4,096건)</text>
+          <text x="543" y="328" text-anchor="middle" fill="var(--text-dim)" font-size="10.5" class="mono">projectOf(cwd) / groupOf(root)</text>
+
+          <!-- Column 3: Unified Baton View -->
+          <rect x="736" y="16" width="348" height="378" rx="15" fill="var(--bg-subtle)" fill-opacity="0.38" stroke="var(--accent-purple-bd)" stroke-dasharray="6 4" />
+          <text x="754" y="40" fill="var(--accent-purple)" font-size="12" font-weight="700" class="mono">BATON UNIFIED PROJECT VIEW</text>
+
+          <rect x="754" y="58" width="312" height="62" rx="10" fill="var(--accent-purple-bg)" stroke="var(--accent-purple-bd)" stroke-width="1.5" />
+          <text x="910" y="82" text-anchor="middle" fill="var(--accent-purple)" font-size="13" font-weight="700">프로젝트 카드 하나로 통합 (중복 카드 없음)</text>
+          <text x="910" y="102" text-anchor="middle" fill="var(--text-muted)" font-size="11">원본 + 모든 작업 공간 세션에 브랜치 칩 표시</text>
+
+          <rect x="754" y="134" width="312" height="58" rx="10" fill="var(--bg-card)" stroke="var(--border-strong)" />
+          <text x="910" y="158" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="700">Shared Memory 공유 + Worktree 복사</text>
+          <text x="910" y="177" text-anchor="middle" fill="var(--text-muted)" font-size="11">원본 메모리 귀속 + .baton/*.md 자동 복사 동기화</text>
+
+          <rect x="754" y="206" width="312" height="58" rx="10" fill="var(--bg-card)" stroke="var(--border-strong)" />
+          <text x="910" y="230" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="700">Git 탭 작업 공간 전환 바</text>
+          <text x="910" y="249" text-anchor="middle" fill="var(--text-muted)" font-size="11">원본/작업공간별 Diff·커밋·머지 배지·정리 버튼</text>
+
+          <rect x="754" y="278" width="312" height="98" rx="10" fill="var(--accent-rose-bg)" stroke="var(--accent-rose-bd)" />
+          <text x="910" y="302" text-anchor="middle" fill="var(--accent-rose)" font-size="12.5" font-weight="700">WORKSPACE_GONE 읽기 전용 가드</text>
+          <text x="910" y="322" text-anchor="middle" fill="var(--text-muted)" font-size="11">정리된 폴더의 기존 세션·예약·핸드오프 재실행 시</text>
+          <text x="910" y="340" text-anchor="middle" fill="var(--text)" font-size="11.2" font-weight="700">HTTP 409 차단 (원본 폴더로 절대 폴백 안 함)</text>
+          <text x="910" y="360" text-anchor="middle" fill="var(--text-dim)" font-size="10.5">assertWorkspaceUsable() · sessionFolder()</text>
+
+          <!-- Arrows -->
+          <line x1="332" y1="100" x2="410" y2="128" stroke="var(--accent-blue)" stroke-width="1.8" marker-end="url(#a-blue)" />
+          <line x1="332" y1="226" x2="410" y2="152" stroke="var(--accent-cyan)" stroke-width="1.8" marker-end="url(#a-cyan)" />
+          <line x1="332" y1="345" x2="410" y2="290" stroke="var(--accent-green)" stroke-width="1.8" marker-end="url(#a-green)" />
+          <line x1="694" y1="148" x2="752" y2="100" stroke="var(--accent-purple)" stroke-width="1.8" marker-end="url(#a-purple)" />
+          <line x1="694" y1="205" x2="752" y2="205" stroke="var(--accent-purple)" stroke-width="1.8" marker-end="url(#a-purple)" />
+          <line x1="694" y1="295" x2="752" y2="322" stroke="var(--accent-purple)" stroke-width="1.8" marker-end="url(#a-purple)" />
+        </svg>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>구분</th>
+              <th>인식 방식</th>
+              <th>프로젝트 귀속 · 공유 메모리</th>
+              <th><code>WORKSPACE_GONE</code> 차단</th>
+              <th>정리 · <code>holdWorkspace</code> · 첫 턴 노트</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge b-cyan">DB 추적 작업 공간</span></td>
+              <td>Baton이 생성·오픈한 작업 공간 (SQLite <code>worktrees</code> 행 보유)</td>
+              <td><span class="badge b-green">지원</span></td>
+              <td><span class="badge b-green">지원</span></td>
+              <td><span class="badge b-green">전체 관리 지원</span> (정리 UI·락·<code>&lt;baton-workspace&gt;</code>)</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-amber">추론 작업 공간 (<code>inferred: true</code>)</span></td>
+              <td>DB 초기화 후 잔존, 수동 <code>git worktree</code>, <code>.claude/worktrees/*</code></td>
+              <td><span class="badge b-green">지원</span> (중복 프로젝트 카드 방지)</td>
+              <td><span class="badge b-green">지원</span> (폴더 부재 + 형제 <code>.git</code> 존재 시만)</td>
+              <td><span class="badge b-rose">제외</span> (정리 버튼 숨김 · 외부 소유 워크트리 오삭제 방지)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ 02. 생성 3모드 · 네이밍 · .env -->
+    <section id="create">
+      <div class="sec-head">
+        <h2><span class="sec-num">02</span> 생성 3가지 모드 · 브랜치 네이밍 · 설정 파일 안전 복사</h2>
+      </div>
+      <p class="sec-desc">
+        새 채팅(<code>POST /api/run</code>)에서 <code>b.workspace</code>가 전달되면 도구·프롬프트 유효성을 먼저 검증한 뒤(빈 작업 공간 생성 방지),
+        요청 모드에 따라 작업 공간을 준비하고 첫 턴에 숨김 안내 블록(<code>&lt;baton-workspace&gt;</code>)을 주입합니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <strong>그림 2. 작업 공간 진입 3가지 모드 및 첫 턴 실행 파이프라인</strong>
+          <span style="font-family: var(--font-mono); font-size: 12px;">POST /api/run · b.workspace</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1100 320" role="img" aria-label="작업 공간 생성 3가지 모드 플로우">
+          <defs>
+            <marker id="c-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-dim)" />
+            </marker>
+            <marker id="c-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-green)" />
+            </marker>
+          </defs>
+
+          <!-- Entry -->
+          <rect x="16" y="106" width="176" height="104" rx="11" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.5" />
+          <text x="104" y="136" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">새 세션 요청</text>
+          <text x="104" y="156" text-anchor="middle" fill="var(--text-dim)" font-size="11" class="mono">POST /api/run</text>
+          <text x="104" y="178" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">tool·prompt·bin 선검증</text>
+          <text x="104" y="196" text-anchor="middle" fill="var(--accent-rose)" font-size="10.5">실패 시 즉시 4xx 종료</text>
+
+          <!-- Mode 1: new -->
+          <rect x="242" y="16" width="386" height="90" rx="11" fill="var(--accent-cyan-bg)" stroke="var(--accent-cyan-bd)" stroke-width="1.5" />
+          <text x="260" y="38" fill="var(--accent-cyan)" font-size="12.5" font-weight="700">① 새 작업 공간 (mode: new · createWorkspace)</text>
+          <text x="260" y="57" fill="var(--text-muted)" font-size="11.2">• 기준: 기본 브랜치(원격 fetch 우선) 또는 현재 HEAD</text>
+          <text x="260" y="75" fill="var(--text-muted)" font-size="11.2">• git worktree add --no-track -b &lt;branch&gt; &lt;dir&gt; &lt;sha&gt;</text>
+          <text x="260" y="93" fill="var(--text-dim)" font-size="10.8">• 모노레포 하위 폴더 존재 확인 + .env/.worktreeinclude 복사</text>
+
+          <!-- Mode 2: branch -->
+          <rect x="242" y="116" width="386" height="90" rx="11" fill="var(--accent-blue-bg)" stroke="var(--accent-blue-bd)" stroke-width="1.5" />
+          <text x="260" y="138" fill="var(--accent-blue)" font-size="12.5" font-weight="700">② 기존 브랜치 열기 (mode: branch · openBranchWorkspace)</text>
+          <text x="260" y="157" fill="var(--text-muted)" font-size="11.2">• 이미 체크아웃된 곳 있으면 재사용 · rebase/bisect 시 차단</text>
+          <text x="260" y="175" fill="var(--text-muted)" font-size="11.2">• external_branch = 1 기록 (정리 시 브랜치 자동 삭제 안 함)</text>
+          <text x="260" y="193" fill="var(--text-dim)" font-size="10.8">• 원격 전용 브랜치는 --track (단 기본 브랜치면 --no-track)</text>
+
+          <!-- Mode 3: existing -->
+          <rect x="242" y="216" width="386" height="84" rx="11" fill="var(--accent-purple-bg)" stroke="var(--accent-purple-bd)" stroke-width="1.5" />
+          <text x="260" y="238" fill="var(--accent-purple)" font-size="12.5" font-weight="700">③ 기존 작업 공간 합류 (mode: existing · verifyExisting)</text>
+          <text x="260" y="258" fill="var(--text-muted)" font-size="11.2">• 대상 경로·브랜치·detached 상태가 화면 선택 시점과 일치 검증</text>
+          <text x="260" y="278" fill="var(--text-dim)" font-size="10.8">• 그사이 브랜치가 바뀌었으면 HTTP 409 WORKSPACE_CHANGED 차단</text>
+
+          <!-- Hold + Note + Spawn -->
+          <rect x="684" y="34" width="186" height="248" rx="11" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" stroke-width="1.5" />
+          <text x="777" y="62" text-anchor="middle" fill="var(--accent-green)" font-size="12.5" font-weight="700">실행 직전 보호 단계</text>
+          <rect x="698" y="78" width="158" height="46" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="777" y="98" text-anchor="middle" fill="var(--text)" font-size="11.2" font-weight="700" class="mono">holdWorkspace()</text>
+          <text x="777" y="114" text-anchor="middle" fill="var(--text-dim)" font-size="10">동시 삭제 레이스 차단</text>
+          <rect x="698" y="136" width="158" height="54" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="777" y="156" text-anchor="middle" fill="var(--text)" font-size="11.2" font-weight="700" class="mono">withMemory()</text>
+          <text x="777" y="172" text-anchor="middle" fill="var(--text-dim)" font-size="10">공유 메모리 주입 +</text>
+          <text x="777" y="184" text-anchor="middle" fill="var(--text-dim)" font-size="10">.baton/ worktree 복사</text>
+          <rect x="698" y="202" width="158" height="64" rx="7" fill="var(--bg-card)" stroke="var(--accent-green-bd)" />
+          <text x="777" y="222" text-anchor="middle" fill="var(--accent-green)" font-size="11.2" font-weight="700" class="mono">workspaceNote()</text>
+          <text x="777" y="238" text-anchor="middle" fill="var(--text-muted)" font-size="10">&lt;baton-workspace&gt;</text>
+          <text x="777" y="254" text-anchor="middle" fill="var(--text-dim)" font-size="9.8">브랜치·푸시·포트 규칙 주입</text>
+
+          <!-- Final CLI -->
+          <rect x="912" y="106" width="172" height="104" rx="11" fill="var(--bg-card)" stroke="var(--border-strong)" stroke-width="1.5" />
+          <text x="998" y="138" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">AI CLI 실행</text>
+          <text x="998" y="158" text-anchor="middle" fill="var(--text-dim)" font-size="11" class="mono">startRun({ cwd })</text>
+          <text x="998" y="180" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">cleanPrompt()로</text>
+          <text x="998" y="196" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">채팅 UI엔 안내 블록 숨김</text>
+
+          <!-- Arrows -->
+          <path d="M 192 140 L 218 140 L 218 61 L 240 61" fill="none" stroke="var(--text-dim)" stroke-width="1.6" marker-end="url(#c-arr)" />
+          <line x1="192" y1="158" x2="240" y2="158" stroke="var(--text-dim)" stroke-width="1.6" marker-end="url(#c-arr)" />
+          <path d="M 192 176 L 218 176 L 218 258 L 240 258" fill="none" stroke="var(--text-dim)" stroke-width="1.6" marker-end="url(#c-arr)" />
+
+          <path d="M 628 61 L 656 61 L 656 158 L 682 158" fill="none" stroke="var(--accent-green)" stroke-width="1.8" marker-end="url(#c-green)" />
+          <line x1="628" y1="158" x2="682" y2="158" stroke="var(--accent-green)" stroke-width="1.8" marker-end="url(#c-green)" />
+          <path d="M 628 258 L 656 258 L 656 158 L 682 158" fill="none" stroke="var(--accent-green)" stroke-width="1.8" marker-end="url(#c-green)" />
+
+          <line x1="870" y1="158" x2="910" y2="158" stroke="var(--accent-green)" stroke-width="2" marker-end="url(#c-green)" />
+        </svg>
+      </div>
+
+      <h3 class="subsec">브랜치 네이밍 · 경로 충돌 방지 규칙</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>prefix 설정</th>
+              <th>이름 입력 여부</th>
+              <th>초기 생성 브랜치</th>
+              <th>AI 첫 턴 리네임 지시 (<code>workspaceNote</code>)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge b-cyan">auto (기본)</span></td>
+              <td>비움 또는 비-ASCII</td>
+              <td><code>task-MMDD</code> (임시)</td>
+              <td>작업 파악 후 Conventional Commits 11종 중 알맞은 접두사 + 영문 주제로 1회 리네임</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-cyan">auto (기본)</span></td>
+              <td>영문 슬러그 입력 (예: <code>login</code>)</td>
+              <td><code>login</code> (접두사 없음)</td>
+              <td>작업에 맞는 접두사를 붙여 1회 리네임 (예: <code>feat/login</code>, <code>fix/login</code>)</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-blue">11종 고정</span><br><span style="font-size:11.5px;color:var(--text-dim);">feat·fix·refactor·chore·docs·test·perf·style·ci·build·revert</span></td>
+              <td>비움 / 입력</td>
+              <td><code>&lt;prefix&gt;/task-MMDD</code> 또는 <code>&lt;prefix&gt;/&lt;slug&gt;</code></td>
+              <td>비웠을 경우 지정한 <code>&lt;prefix&gt;/</code>를 유지한 채 영문 주제로 1회 리네임</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-purple">직접 접두사 입력</span></td>
+              <td>예: <code>fix/login-bug</code></td>
+              <td><code>fix/login-bug</code> 그대로 생성</td>
+              <td>리네임 없이 해당 브랜치 고정 유지</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-amber">none (접두사 없음)</span></td>
+              <td>비움 / 입력</td>
+              <td><code>task-MMDD</code> 또는 <code>&lt;slug&gt;</code></td>
+              <td>비웠을 경우 접두사 없이 짧은 영문 이름으로 1회 리네임</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid-2">
+        <div class="callout cyan">
+          <h4>폴더 경로 재사용 금지 원칙 (<code>pickName</code>)</h4>
+          <p>
+            정리된 작업 공간은 <strong>브랜치 이름은 다시 쓸 수 있지만, 디스크 폴더 경로는 절대 재사용하지 않습니다.</strong>
+            과거 대화의 읽기 전용 가드(<code>WORKSPACE_GONE</code>)가 해당 경로를 DB 기본키로 유지하기 때문에, 같은 이름으로 다시 만들면 폴더만 <code>-2</code> 접미사를 붙입니다(예: 브랜치 <code>feat/login</code> → 폴더 <code>login-2</code>).
+          </p>
+        </div>
+        <div class="callout green">
+          <h4><code>.env*</code> · <code>.worktreeinclude</code> 5중 안전 복사</h4>
+          <ul>
+            <li>기본으로 Git이 무시하는 <code>.env*</code>(깊이 4 이하, 최대 30개) 자동 복사. 별도 파일이 필요하면 <code>.worktreeinclude</code>(리터럴 경로, 최대 200줄) 사용</li>
+            <li>예산 제한: 총 <code>50MB</code> · <code>2,000개</code> 항목 초과 시 건너뜀 (<code>node_modules</code>는 복사하지 않고 AI가 필요 시 사용자에게 질문)</li>
+            <li>심볼릭 링크 차단: 링크를 따라가 저장소 바깥 파일이 복사되거나 작성되는 경로 탈출 방지</li>
+            <li><strong>복사 후 <code>git check-ignore</code> 재검증</strong>: 새 시작점 커밋에서 무시되지 않는 파일(커밋 위험)은 즉시 삭제하고 경고 기록</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ 03. 분리(Split) & Sync/Switch -->
+    <section id="split-sync">
+      <div class="sec-head">
+        <h2><span class="sec-num">03</span> 진행 중 대화 분리(Split) · 원본 폴더 Sync &amp; Switch</h2>
+      </div>
+      <p class="sec-desc">
+        원본 폴더에서 이미 시작한 대화를 미커밋 변경 파일까지 포함해 새 작업 공간으로 안전하게 옮기거나(<code>prepareSplitWorkspace</code>),
+        원본 폴더의 최신화(<code>syncRepoFastForward</code>)·브랜치 전환(<code>switchRepoBranch</code>)을 수행할 때 적용되는 무손실 트랜잭션 구조입니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <strong>그림 3. 진행 중 대화의 작업 공간 분리 트랜잭션 (<code>prepareSplitWorkspace</code>)</strong>
+          <span style="font-family: var(--font-mono); font-size: 12px;">원본 무손상 원칙 · 실패 시 전체 롤백</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1100 220" role="img" aria-label="작업 공간 분리 트랜잭션 플로우">
+          <defs>
+            <marker id="s-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-blue)" />
+            </marker>
+            <marker id="s-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-rose)" />
+            </marker>
+          </defs>
+
+          <rect x="16" y="24" width="192" height="120" rx="10" fill="var(--bg-subtle)" stroke="var(--border-strong)" />
+          <text x="112" y="48" text-anchor="middle" fill="var(--text)" font-size="12.2" font-weight="700">1. 사전 차단 검사</text>
+          <text x="112" y="70" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• 이미 작업 공간이면 거부</text>
+          <text x="112" y="88" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• merge/rebase/충돌 거부</text>
+          <text x="112" y="106" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• 원본 AI 실행 중 거부</text>
+          <text x="112" y="128" text-anchor="middle" fill="var(--accent-rose)" font-size="10.2" class="mono">BUSY_ORIGINAL</text>
+
+          <rect x="234" y="24" width="196" height="120" rx="10" fill="var(--accent-blue-bg)" stroke="var(--accent-blue-bd)" />
+          <text x="332" y="48" text-anchor="middle" fill="var(--accent-blue)" font-size="12.2" font-weight="700">2. 스냅샷 해시 캡처</text>
+          <text x="332" y="70" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• startHead = HEAD SHA</text>
+          <text x="332" y="88" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• git diff --binary SHA-256</text>
+          <text x="332" y="106" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• untracked 파일 목록·해시</text>
+          <text x="332" y="128" text-anchor="middle" fill="var(--text-dim)" font-size="10.2">변경 이동 시 base = current 강제</text>
+
+          <rect x="456" y="24" width="196" height="120" rx="10" fill="var(--accent-cyan-bg)" stroke="var(--accent-cyan-bd)" />
+          <text x="554" y="48" text-anchor="middle" fill="var(--accent-cyan)" font-size="12.2" font-weight="700">3. 생성 + 변경 적용</text>
+          <text x="554" y="70" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• createWorkspace()</text>
+          <text x="554" y="88" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• git apply 바이너리 패치</text>
+          <text x="554" y="106" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• untracked 일반 파일 복사</text>
+          <text x="554" y="128" text-anchor="middle" fill="var(--text-dim)" font-size="10.2">원본 폴더는 아직 무수정</text>
+
+          <rect x="678" y="24" width="188" height="120" rx="10" fill="var(--accent-purple-bg)" stroke="var(--accent-purple-bd)" />
+          <text x="772" y="48" text-anchor="middle" fill="var(--accent-purple)" font-size="12.2" font-weight="700">4. 세션 이동 커밋</text>
+          <text x="772" y="70" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• beforeCleanup(created)</text>
+          <text x="772" y="88" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• moveSession 실행</text>
+          <text x="772" y="106" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• split_ws_note 저장</text>
+          <text x="772" y="128" text-anchor="middle" fill="var(--accent-rose)" font-size="10.2">실패 시 rollbackNew()</text>
+
+          <rect x="892" y="24" width="192" height="120" rx="10" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" />
+          <text x="988" y="48" text-anchor="middle" fill="var(--accent-green)" font-size="12.2" font-weight="700">5. 해시 재검증 후 정리</text>
+          <text x="988" y="70" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• HEAD + diff 해시 재대조</text>
+          <text x="988" y="88" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• 일치 시 reset --hard HEAD</text>
+          <text x="988" y="106" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">• untracked 파일별 해시 검증</text>
+          <text x="988" y="128" text-anchor="middle" fill="var(--accent-amber)" font-size="10.2">불일치 시 삭제 안 함(경고)</text>
+
+          <!-- Forward arrows -->
+          <line x1="208" y1="84" x2="232" y2="84" stroke="var(--accent-blue)" stroke-width="1.8" marker-end="url(#s-blue)" />
+          <line x1="430" y1="84" x2="454" y2="84" stroke="var(--accent-blue)" stroke-width="1.8" marker-end="url(#s-blue)" />
+          <line x1="652" y1="84" x2="676" y2="84" stroke="var(--accent-blue)" stroke-width="1.8" marker-end="url(#s-blue)" />
+          <line x1="866" y1="84" x2="890" y2="84" stroke="var(--accent-blue)" stroke-width="1.8" marker-end="url(#s-blue)" />
+
+          <!-- Rollback bar -->
+          <path d="M 554 144 L 554 186 L 772 186 L 772 146" fill="none" stroke="var(--accent-rose)" stroke-width="1.6" stroke-dasharray="5 3" />
+          <rect x="448" y="172" width="430" height="28" rx="7" fill="var(--bg-card)" stroke="var(--accent-rose-bd)" />
+          <text x="663" y="190" text-anchor="middle" fill="var(--accent-rose)" font-size="11" font-weight="700">3~4단계 오류 시 rollbackNew(): 새 worktree·브랜치·DB 행 제거 (원본 100% 보존)</text>
+        </svg>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>원본 폴더 기능</th>
+              <th>실행 명령 / 방식</th>
+              <th>차단 조건 (안전장치)</th>
+              <th>특수 동작</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>최신 코드 받기</strong><br><code>syncRepoFastForward</code></td>
+              <td><code>git fetch</code> → <code>git merge --ff-only</code><br>(비-FF 머지·리베이스·리셋 금지)</td>
+              <td>원본 AI 실행 중(<code>RUNNING</code>), detached(<code>DETACHED</code>), 기본 브랜치 아님(<code>NOT_DEFAULT</code>), dirty(<code>DIRTY</code>), 로컬 선행 커밋 존재(<code>DIVERGED</code>)</td>
+              <td>작업 공간 정리 직후 <code>inspectRepoSync</code>로 원본 뒤처짐(<code>behind</code>) 자동 안내</td>
+            </tr>
+            <tr>
+              <td><strong>브랜치 전환</strong><br><code>switchRepoBranch</code></td>
+              <td>순수 <code>git switch</code> (<code>--force</code> 미사용, <code>--no-guess</code> / <code>--track</code>)</td>
+              <td>작업 공간 자체는 불가(<code>WORKSPACE</code>), 원본 AI 실행 중(<code>RUNNING</code>), untracked 포함 dirty(<code>DIRTY</code>), Git 작업 중(<code>GIT_BUSY</code>), 고아 detached HEAD(<code>DETACHED_COMMITS</code>), 타 작업 공간 사용 중(<code>IN_USE</code>)</td>
+              <td>다른 작업 공간에서 사용 중인 로컬 브랜치는 <code>--detach origin/&lt;branch&gt;</code> 읽기 전용 원격 프리뷰(<code>canPreview</code>) 지원</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ 04. 안전 정리 & 동시성 락 -->
+    <section id="cleanup">
+      <div class="sec-head">
+        <h2><span class="sec-num">04</span> 2단계 안전 정리(Cleanup) &amp; 동시성 락 구조</h2>
+      </div>
+      <p class="sec-desc">
+        사용자가 정리 다이얼로그를 열어둔 사이 커밋·파일 변경·새 AI 실행이 끼어들 수 있습니다.
+        Baton은 <strong>검사 시점 스냅샷 해시(<code>confirmToken</code>)</strong>와 <strong>실행 직전 HEAD 재검증</strong>, <strong>원자적 브랜치 삭제</strong>로 TOCTOU(검사-실행 간 시차) 레이스를 방어합니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <strong>그림 4. 2단계 안전 정리 파이프라인 (<code>removal-check</code> → <code>removeWorkspace</code>)</strong>
+          <span style="font-family: var(--font-mono); font-size: 12px;">confirmToken · HEAD 재검증 · update-ref</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1100 325" role="img" aria-label="2단계 작업 공간 안전 정리 파이프라인">
+          <defs>
+            <marker id="d-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-amber)" />
+            </marker>
+            <marker id="d-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-green)" />
+            </marker>
+            <marker id="d-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-rose)" />
+            </marker>
+          </defs>
+
+          <!-- Phase 1 -->
+          <rect x="16" y="20" width="290" height="218" rx="12" fill="var(--accent-blue-bg)" stroke="var(--accent-blue-bd)" stroke-width="1.5" />
+          <text x="161" y="46" text-anchor="middle" fill="var(--accent-blue)" font-size="13" font-weight="700">1단계: 사전 상태 검사</text>
+          <text x="161" y="64" text-anchor="middle" fill="var(--text-dim)" font-size="10.8" class="mono">GET /api/workspaces/removal-check</text>
+          <text x="34" y="90" fill="var(--text-muted)" font-size="11.2">• 실행 중 AI 세션 · busyHolds 확인</text>
+          <text x="34" y="110" fill="var(--text-muted)" font-size="11.2">• git status (dirty 건수 + SHA-256)</text>
+          <text x="34" y="130" fill="var(--text-muted)" font-size="11.2">• unmergedCommits + gh PR 머지 확인</text>
+          <text x="34" y="150" fill="var(--text-muted)" font-size="11.2">• 머지 후 추가 커밋(commitsAfterMerge)</text>
+          <text x="34" y="170" fill="var(--text-muted)" font-size="11.2">• 고유 .env 파일 · 실행 중 Dev 서버</text>
+          <rect x="34" y="186" width="254" height="36" rx="7" fill="var(--bg-card)" stroke="var(--accent-blue-bd)" />
+          <text x="161" y="208" text-anchor="middle" fill="var(--accent-blue)" font-size="11.5" font-weight="700" class="mono">safe 판정 + confirmToken 발급</text>
+
+          <!-- Phase 2: Gate & Server Stop -->
+          <rect x="346" y="20" width="328" height="218" rx="12" fill="var(--accent-amber-bg)" stroke="var(--accent-amber-bd)" stroke-width="1.5" />
+          <text x="510" y="46" text-anchor="middle" fill="var(--accent-amber)" font-size="13" font-weight="700">2단계: 직렬 락 · 토큰 검증 · 서버 정지</text>
+          <text x="510" y="64" text-anchor="middle" fill="var(--text-dim)" font-size="10.8" class="mono">POST /api/workspaces/remove (serialize)</text>
+          <text x="364" y="90" fill="var(--text-muted)" font-size="11.2">1) 실행 중 세션/홀드 있으면 즉시 409 RUNNING</text>
+          <text x="364" y="110" fill="var(--text-muted)" font-size="11.2">2) removingPaths 등록 (신규 실행 진입 차단)</text>
+          <text x="364" y="130" fill="var(--text-muted)" font-size="11.2">3) 최신 검사 후 confirmToken 대조</text>
+          <text x="364" y="150" fill="var(--text-muted)" font-size="11.2">4) 작업 공간 Dev 서버 중지 → 중지 후 재검사</text>
+          <text x="364" y="170" fill="var(--text-muted)" font-size="11.2">5) 삭제 직전 HEAD SHA·브랜치 최종 재확인</text>
+          <rect x="364" y="186" width="292" height="36" rx="7" fill="var(--bg-card)" stroke="var(--accent-rose-bd)" />
+          <text x="510" y="208" text-anchor="middle" fill="var(--accent-rose)" font-size="11.2" font-weight="700">중간 변경 감지 시 409 STATE_CHANGED 중단</text>
+
+          <!-- Phase 3: Atomic Remove -->
+          <rect x="714" y="20" width="370" height="218" rx="12" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" stroke-width="1.5" />
+          <text x="899" y="46" text-anchor="middle" fill="var(--accent-green)" font-size="13" font-weight="700">3단계: 폴더 제거 · 원자적 브랜치 삭제</text>
+          <text x="899" y="64" text-anchor="middle" fill="var(--text-dim)" font-size="10.8" class="mono">fs.rm 폴백 금지 · DB 행은 유지</text>
+          <text x="732" y="90" fill="var(--text-muted)" font-size="11.2">• node_modules 심볼릭 링크 선제 unlink (실패 시 복원)</text>
+          <text x="732" y="110" fill="var(--text-muted)" font-size="11.2">• git worktree remove [--force] (잠김 시 에러 유지)</text>
+          <text x="732" y="130" fill="var(--text-muted)" font-size="11.2">• 소유 브랜치 삭제: update-ref --no-deref -d &lt;ref&gt; &lt;sha&gt;</text>
+          <text x="732" y="150" fill="var(--text-muted)" font-size="11.2">  (external · moved · ambiguousOwner는 자동 삭제 금지)</text>
+          <text x="732" y="170" fill="var(--text-muted)" font-size="11.2">• 빈 &lt;프로젝트&gt;-worktrees 부모 폴더 정리</text>
+          <rect x="732" y="186" width="334" height="36" rx="7" fill="var(--bg-card)" stroke="var(--accent-green-bd)" />
+          <text x="899" y="208" text-anchor="middle" fill="var(--accent-green)" font-size="11.2" font-weight="700">DB 행 유지 → 기존 채팅 읽기 전용(WORKSPACE_GONE)</text>
+
+          <!-- Arrows -->
+          <line x1="306" y1="128" x2="344" y2="128" stroke="var(--accent-amber)" stroke-width="2" marker-end="url(#d-arr)" />
+          <line x1="674" y1="128" x2="712" y2="128" stroke="var(--accent-green)" stroke-width="2" marker-end="url(#d-green)" />
+
+          <!-- Bottom note bar -->
+          <rect x="16" y="258" width="1068" height="48" rx="10" fill="var(--bg-subtle)" stroke="var(--border)" />
+          <text x="550" y="279" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="700">정리 후 자동 후속 처리</text>
+          <text x="550" y="297" text-anchor="middle" fill="var(--text-muted)" font-size="11">삭제된 폴더의 저장된 Dev 서버 설정 제거 + inspectRepoSync(원본 최신화 안내) + 세션 인덱스 강제 새로고침(forceRefresh)</text>
+        </svg>
+      </div>
+
+      <h3 class="subsec">동시성 제어 3종 락</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>메커니즘</th>
+              <th>범위</th>
+              <th>방어하는 경쟁 상태(Race Condition)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>serialize(project, fn)</code></td>
+              <td>프로젝트당 직렬 Promise 큐</td>
+              <td>동시 클릭으로 같은 이름의 작업 공간 2개가 생성되거나, 생성·삭제·Sync·Switch가 겹쳐 Git 락 충돌하는 문제 차단</td>
+            </tr>
+            <tr>
+              <td><code>holdWorkspace(cwd)</code><br>(<code>busyHolds</code>)</td>
+              <td>작업 공간별 실행 준비 중 홀드</td>
+              <td>핸드오프 요약·이미지 저장·메모리 주입 같은 비동기 전처리 중 삭제 요청이 끼어들어 폴더를 먼저 지워버리는 문제 차단</td>
+            </tr>
+            <tr>
+              <td><code>removingPaths</code></td>
+              <td>삭제 진행 중인 작업 공간 집합</td>
+              <td>정리가 시작된 뒤 새 <code>POST /api/run</code> 요청이 들어와 삭제 중인 폴더에서 CLI를 실행하는 문제 차단(<code>WORKSPACE_REMOVING</code>)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ 05. 데이터 모델 & API -->
+    <section id="schema">
+      <div class="sec-head">
+        <h2><span class="sec-num">05</span> 데이터 모델 · API · 에러 코드 · 검증 파일</h2>
+      </div>
+      <p class="sec-desc">SQLite <code>worktrees</code> 테이블 스키마와 작업 공간 수명주기를 담당하는 주요 HTTP API 및 핵심 파일 목록입니다.</p>
+
+      <h3 class="subsec">SQLite <code>worktrees</code> 테이블 스키마</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>컬럼</th>
+              <th>타입</th>
+              <th>역할</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>path</code></td><td><code>TEXT PRIMARY KEY</code></td><td>작업 공간의 실제 폴더 경로(<code>realDir</code>). 정리 후에도 행을 유지해 <code>WORKSPACE_GONE</code> 판별</td></tr>
+            <tr><td><code>repo</code></td><td><code>TEXT NOT NULL</code></td><td>귀속되는 원본 프로젝트 경로 (세션·공유 메모리·개발 서버 통합 기준)</td></tr>
+            <tr><td><code>branch</code></td><td><code>TEXT NOT NULL</code></td><td>소유 브랜치명 (AI가 1회 리네임하면 <code>workspaceView</code>가 자동 반영)</td></tr>
+            <tr><td><code>name</code></td><td><code>TEXT</code></td><td>사용자가 입력한 작업 이름 (최대 60자)</td></tr>
+            <tr><td><code>base</code> / <code>base_sha</code></td><td><code>TEXT</code></td><td>시작 기준 라벨(예: <code>origin/main</code>) 및 시작 커밋 SHA</td></tr>
+            <tr><td><code>created</code></td><td><code>INTEGER NOT NULL</code></td><td>생성 시각 (ms 타임스탬프)</td></tr>
+            <tr><td><code>auto_named</code></td><td><code>INTEGER (0/1)</code></td><td>임시 브랜치(<code>task-MMDD</code>) 또는 무접두사 슬러그로 시작해 AI 1회 리네임 대상인지 여부</td></tr>
+            <tr><td><code>prefix_mode</code></td><td><code>TEXT</code></td><td><code>'auto'</code> | <code>'fixed'</code> | <code>'none'</code> (리네임 안내 문구 결정)</td></tr>
+            <tr><td><code>placeholder</code></td><td><code>TEXT</code></td><td>AI가 <code>git checkout -b</code>로 새 브랜치를 만들며 남겨진 임시 브랜치 (정리 시 조상 커밋 확인 후 정리, <code>ambiguousOwner</code> 보호)</td></tr>
+            <tr><td><code>copied_paths</code></td><td><code>TEXT (JSON)</code></td><td>생성 시 복사된 <code>.env*</code>/<code>.worktreeinclude</code> 목록 (정리 시 고유 설정 파일 판별에 활용)</td></tr>
+            <tr><td><code>external_branch</code></td><td><code>INTEGER (0/1)</code></td><td><code>1</code>이면 기존 로컬/원격 브랜치를 연 작업 공간 → 정리 시 로컬 브랜치를 자동 삭제하지 않음</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="subsec">주요 HTTP API &amp; 상태 코드</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>엔드포인트</th>
+              <th>역할</th>
+              <th>주요 오류 코드 (409 / 400)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>GET /api/workspaces/inspect</code></td><td>새 채팅 화면에서 Git 저장소 여부, 다른 AI 작업 중 여부(작업 공간 추천) 검사</td><td><code>gone: true</code> (삭제된 작업 공간)</td></tr>
+            <tr><td><code>GET /api/workspaces/targets</code></td><td>프로젝트의 활성 작업 공간 목록 + 미체크아웃 로컬/원격 브랜치 목록 조회</td><td>—</td></tr>
+            <tr><td><code>POST /api/run</code></td><td><code>b.workspace</code>(<code>new</code>/<code>branch</code>/<code>existing</code>)로 작업 공간 준비 후 세션 실행</td><td><code>WORKSPACE_GONE</code>, <code>WORKSPACE_REMOVING</code>, <code>WORKSPACE_CHANGED</code>, <code>BRANCH_IN_USE</code>, <code>BRANCH_CONFLICT</code></td></tr>
+            <tr><td><code>GET /api/workspaces/removal-check</code></td><td>정리 전 1단계 검사(dirty·미머지·PR·고유 <code>.env</code>·실행 중 세션/서버) + <code>confirmToken</code> 발급</td><td><code>NOT_FOUND</code> (404)</td></tr>
+            <tr><td><code>POST /api/workspaces/remove</code></td><td>2단계 안전 정리 실행 + 서버 중지 + 원본 <code>repoSync</code> 상태 반환</td><td><code>RUNNING</code>, <code>NEEDS_CONFIRM</code>, <code>STATE_CHANGED</code>, <code>SERVER_STOP_FAILED</code>, <code>REMOVE_FAILED</code></td></tr>
+            <tr><td><code>GET/POST /api/projects/:pid/git/sync</code></td><td>원본 폴더 기본 브랜치 뒤처짐 검사 및 <code>--ff-only</code> 최신화</td><td><code>RUNNING</code>, <code>DIRTY</code>, <code>DIVERGED</code>, <code>NOT_DEFAULT</code></td></tr>
+            <tr><td><code>GET/POST /api/projects/:pid/git/branches</code>·<code>switch</code></td><td>원본 폴더 전환 가능 브랜치 목록(원격 프리뷰 포함) 및 안전 전환</td><td><code>WORKSPACE</code>, <code>RUNNING</code>, <code>DIRTY</code>, <code>IN_USE</code>, <code>DETACHED_COMMITS</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="subsec">관련 구현 파일 및 검증</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>역할</th>
+              <th>관련 파일</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Worktree 엔진 전체 (생성·추론·분리·정리·Sync·Switch)</td><td><code>server/worktrees.js</code></td></tr>
+            <tr><td>HTTP API 라우트 · 실행 홀드 · 서버 정리 연동</td><td><code>server/index.js</code></td></tr>
+            <tr><td>세션 폴더 이동 (분리 시 <code>beforeCleanup</code> 연동)</td><td><code>server/move.js</code></td></tr>
+            <tr><td>Worktree 대상 <code>.baton/</code> 공유 메모리 파일 복사 동기화</td><td><code>server/memory.js</code></td></tr>
+            <tr><td>프로젝트 귀속·루트 판별 및 원격 프리뷰 조회</td><td><code>server/projects.js</code></td></tr>
+            <tr><td>결정론적 단위·통합 검증 스크립트</td><td><code>scripts/worktree-check.mjs</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <pre class="cmd">node scripts/worktree-check.mjs</pre>
+    </section>
+
+    <footer>
+      <span>Baton Worktree Architecture Reference · Source: <code>server/worktrees.js</code>, <code>server/index.js</code></span>
+      <span><a href="./" target="_top">← 문서 허브</a> · 공유 메모리 구조: <a href="./#doc=shared-memory.html" target="_top">docs/shared-memory.html</a> · 전체 코어 구조: <a href="./#doc=architecture.html" target="_top">docs/architecture.html</a></span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('themeToggle');
+      if (!btn) return;
+      function syncLabel() {
+        var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        btn.textContent = cur === 'dark' ? '라이트 모드' : '다크 모드';
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        var next = cur === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('baton-docs-theme', next); } catch (_) {}
+        syncLabel();
+      });
+    })();
+  </script>
+</body>
+</html>

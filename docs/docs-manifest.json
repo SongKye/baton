@@ -53,13 +53,13 @@
       "tags": ["memory", "architecture", "diagram", "bm25"]
     },
     {
-      "path": "shared-memory.md",
+      "path": "worktree-architecture.html",
       "category": "architecture",
-      "title": "Shared Memory 아키텍처 원문 (MD)",
-      "summary": "프로젝트 공유 메모리 설계 배경, 실증 벤치마크 및 세부 메커니즘 마크다운 원문",
-      "format": "md",
+      "title": "Worktree(작업 공간) 아키텍처 가이드",
+      "summary": "병렬 작업 공간 격리·귀속, 생성 3모드·네이밍·.env 복사, 대화 분리 트랜잭션, confirmToken 안전 정리 구조",
+      "format": "html",
       "lang": "ko",
-      "tags": ["memory", "architecture", "mermaid"]
+      "tags": ["worktree", "git", "architecture", "diagram"]
     },
     {
       "path": "extensions.md",
