@@ -1,0 +1,1308 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Baton Shared Memory 아키텍처 &amp; 방법론</title>
+  <script>
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search).get('theme');
+        var saved = localStorage.getItem('baton-docs-theme') || localStorage.getItem('baton-ext-doc-theme');
+        var theme = (q === 'light' || q === 'dark') ? q
+          : (saved === 'light' || saved === 'dark') ? saved
+          : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --bg: #0c0f16;
+      --bg-elev: #131824;
+      --bg-card: #161c2a;
+      --bg-subtle: #1c2436;
+      --bg-code: #0f1420;
+      --border: #273147;
+      --border-strong: #3a4866;
+
+      --text: #e6ecf8;
+      --text-muted: #9aa7c0;
+      --text-dim: #73829e;
+
+      --accent-green: #34d399;
+      --accent-green-bg: rgba(52, 211, 153, 0.12);
+      --accent-green-bd: rgba(52, 211, 153, 0.38);
+
+      --accent-blue: #60a5fa;
+      --accent-blue-bg: rgba(96, 165, 250, 0.12);
+      --accent-blue-bd: rgba(96, 165, 250, 0.38);
+
+      --accent-purple: #a78bfa;
+      --accent-purple-bg: rgba(167, 139, 250, 0.12);
+      --accent-purple-bd: rgba(167, 139, 250, 0.38);
+
+      --accent-amber: #fbbf24;
+      --accent-amber-bg: rgba(251, 191, 36, 0.12);
+      --accent-amber-bd: rgba(251, 191, 36, 0.38);
+
+      --accent-cyan: #22d3ee;
+      --accent-cyan-bg: rgba(34, 211, 238, 0.12);
+      --accent-cyan-bd: rgba(34, 211, 238, 0.38);
+
+      --accent-rose: #fb7185;
+      --accent-rose-bg: rgba(251, 113, 133, 0.12);
+      --accent-rose-bd: rgba(251, 113, 133, 0.38);
+
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+      --radius: 14px;
+      --radius-sm: 9px;
+    }
+
+    [data-theme="light"] {
+      --bg: #f6f8fc;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-subtle: #eef2f9;
+      --bg-code: #f1f5fb;
+      --border: #d8e0ef;
+      --border-strong: #b8c6de;
+
+      --text: #141c2e;
+      --text-muted: #4b5973;
+      --text-dim: #6e7d99;
+
+      --accent-green: #059669;
+      --accent-green-bg: rgba(5, 150, 105, 0.10);
+      --accent-green-bd: rgba(5, 150, 105, 0.35);
+
+      --accent-blue: #2563eb;
+      --accent-blue-bg: rgba(37, 99, 235, 0.09);
+      --accent-blue-bd: rgba(37, 99, 235, 0.35);
+
+      --accent-purple: #7c3aed;
+      --accent-purple-bg: rgba(124, 58, 237, 0.09);
+      --accent-purple-bd: rgba(124, 58, 237, 0.35);
+
+      --accent-amber: #b45309;
+      --accent-amber-bg: rgba(217, 119, 6, 0.10);
+      --accent-amber-bd: rgba(217, 119, 6, 0.35);
+
+      --accent-cyan: #0891b2;
+      --accent-cyan-bg: rgba(8, 145, 178, 0.10);
+      --accent-cyan-bd: rgba(8, 145, 178, 0.35);
+
+      --accent-rose: #e11d48;
+      --accent-rose-bg: rgba(225, 29, 72, 0.09);
+      --accent-rose-bd: rgba(225, 29, 72, 0.35);
+
+      --shadow: 0 6px 22px rgba(20, 28, 46, 0.07);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent-purple);
+      box-shadow: 0 0 0 4px var(--accent-purple-bg);
+    }
+    .nav-links {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .nav-links a {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 13px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      transition: all 0.15s ease;
+    }
+    .nav-links a:hover {
+      color: var(--text);
+      background: var(--bg-subtle);
+      border-color: var(--border);
+    }
+    .theme-btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--border-strong); }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+
+    header.doc-head {
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 36px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      color: var(--accent-purple);
+      background: var(--accent-purple-bg);
+      border: 1px solid var(--accent-purple-bd);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(26px, 3.4vw, 36px);
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+    }
+    .subtitle {
+      margin: 0;
+      font-size: 15.5px;
+      color: var(--text-muted);
+      max-width: 840px;
+    }
+
+    .problem-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      margin-top: 22px;
+    }
+    .problem-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent-rose);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+    }
+    .problem-card.solution { border-left-color: var(--accent-green); }
+    .problem-card h3 {
+      margin: 0 0 5px;
+      font-size: 14.5px;
+    }
+    .problem-card p {
+      margin: 0;
+      font-size: 13.3px;
+      color: var(--text-muted);
+    }
+
+    .principles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-top: 18px;
+    }
+    .principle-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 16px;
+    }
+    .principle-card .kicker {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 5px;
+    }
+    .principle-card h3 {
+      margin: 0 0 6px;
+      font-size: 14.2px;
+      line-height: 1.35;
+    }
+    .principle-card p {
+      margin: 0;
+      font-size: 12.8px;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+
+    section {
+      margin-top: 52px;
+      scroll-margin-top: 72px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    h3.subsec {
+      margin: 26px 0 10px;
+      font-size: 16.5px;
+      letter-spacing: -0.015em;
+    }
+    .sec-num {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--accent-purple);
+      background: var(--accent-purple-bg);
+      border: 1px solid var(--accent-purple-bd);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .sec-desc {
+      margin: 0 0 18px;
+      font-size: 14.5px;
+      color: var(--text-muted);
+    }
+
+    .diagram-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+      overflow-x: auto;
+      margin-top: 14px;
+    }
+    .diagram-caption {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .legend {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-muted);
+    }
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    svg.arch {
+      display: block;
+      width: 100%;
+      height: auto;
+      min-width: 780px;
+      font-family: var(--font-sans);
+    }
+    svg.arch text.mono { font-family: var(--font-mono); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .kpi-val {
+      font-family: var(--font-mono);
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin: 4px 0 6px;
+    }
+    .kpi-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-dim);
+    }
+    .kpi-desc {
+      font-size: 13px;
+      color: var(--text-muted);
+      line-height: 1.55;
+      margin: 0;
+    }
+
+    .table-wrap {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+      margin-top: 16px;
+      box-shadow: var(--shadow);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.6px;
+      min-width: 700px;
+    }
+    th, td {
+      text-align: left;
+      padding: 12px 15px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    thead th {
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-weight: 700;
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: color-mix(in srgb, var(--bg-subtle) 45%, transparent); }
+    td.hl-col, th.hl-col {
+      background: color-mix(in srgb, var(--accent-green-bg) 55%, transparent);
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1.5px 5px;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .b-green { color: var(--accent-green); background: var(--accent-green-bg); border-color: var(--accent-green-bd); }
+    .b-blue { color: var(--accent-blue); background: var(--accent-blue-bg); border-color: var(--accent-blue-bd); }
+    .b-purple { color: var(--accent-purple); background: var(--accent-purple-bg); border-color: var(--accent-purple-bd); }
+    .b-amber { color: var(--accent-amber); background: var(--accent-amber-bg); border-color: var(--accent-amber-bd); }
+    .b-cyan { color: var(--accent-cyan); background: var(--accent-cyan-bg); border-color: var(--accent-cyan-bd); }
+    .b-rose { color: var(--accent-rose); background: var(--accent-rose-bg); border-color: var(--accent-rose-bd); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .callout {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent-blue);
+      border-radius: var(--radius-sm);
+      padding: 15px 18px;
+      font-size: 13.5px;
+    }
+    .callout.green { border-left-color: var(--accent-green); }
+    .callout.purple { border-left-color: var(--accent-purple); }
+    .callout.amber { border-left-color: var(--accent-amber); }
+    .callout.cyan { border-left-color: var(--accent-cyan); }
+    .callout.rose { border-left-color: var(--accent-rose); }
+    .callout h4 {
+      margin: 0 0 6px;
+      font-size: 14.2px;
+    }
+    .callout p, .callout ul {
+      margin: 0;
+      color: var(--text-muted);
+    }
+    .callout ul { padding-left: 18px; margin-top: 6px; }
+    .callout li { margin-bottom: 4px; }
+
+    a { color: var(--accent-blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    pre.cmd {
+      margin: 12px 0 0;
+      padding: 13px 16px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      overflow-x: auto;
+    }
+
+    footer {
+      margin-top: 64px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--text-dim);
+      font-size: 12.8px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    @media print {
+      .topbar, .theme-btn { display: none; }
+      body { background: #fff; color: #111; }
+      .diagram-card, .table-wrap { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="topbar" aria-label="문서 탐색">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Baton Shared Memory</span>
+      </div>
+      <div class="nav-links">
+        <a href="#benchmarks">업계 동향·비교</a>
+        <a href="#architecture">전체 아키텍처</a>
+        <a href="#write-path">쓰기 (L0/L1/L2)</a>
+        <a href="#read-path">읽기 (Full/Delta)</a>
+        <a href="#mechanics">BM25·DB·안전장치</a>
+        <a href="#roadmap">한계·과제</a>
+        <button class="theme-btn" id="themeToggle" type="button">테마 전환</button>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <!-- ============================================================ HEADER -->
+    <header class="doc-head">
+      <div class="eyebrow">Shared Memory Architecture · 3-Speed Write / 3-Layer Read</div>
+      <h1>Baton Shared Memory 아키텍처 &amp; 방법론</h1>
+      <p class="subtitle">
+        여러 AI CLI(Claude Code, Codex, Antigravity, OpenCode)와 병렬 작업 공간(<code>git worktree</code>)을 하나의 저장소에서 함께 쓸 때,
+        <strong>특정 CLI에 종속되지 않고 · 프롬프트 캐시를 해치지 않으며 · 스스로 정리되는</strong> 프로젝트 단위 공유 기억 계층의 설계와 동작 구조입니다.
+      </p>
+
+      <div class="problem-row">
+        <div class="problem-card">
+          <h3>해결하려는 문제 1 · 도구 간 기억 단절</h3>
+          <p>각 CLI가 자체 메모리를 갖더라도 저장 위치·형식이 달라 타 CLI는 볼 수 없습니다. (예: Claude Code의 <code>~/.claude/projects/.../memory/</code>는 Codex·Antigravity·OpenCode에서 접근 불가)</p>
+        </div>
+        <div class="problem-card">
+          <h3>해결하려는 문제 2 · 병렬 세션 간 맥락 충돌</h3>
+          <p>다른 세션의 확정된 설계 결정, 사용자 교정 규칙, 비직관적 버그 원인, 실행 중인 dev server 포트가 공유되지 않으면 반복 설명과 충돌 수정이 발생합니다.</p>
+        </div>
+        <div class="problem-card solution">
+          <h3>Baton의 해법 · 5가지 핵심 설계 원칙</h3>
+          <p>실증 연구에서 드러난 실패 모드(Context Rot, 토큰 폭증, 캐시 무효화, Stale Memory)를 아래 5개 구조적 장치로 방어합니다.</p>
+        </div>
+      </div>
+
+      <div class="principles">
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-green);">01 · Signal Only</div>
+          <h3>코드·git에 없는 5종만 저장</h3>
+          <p>단순 작업 이력·디렉터리 요약은 금지하고 <code>decision</code>·<code>feedback</code>·<code>gotcha</code>·<code>state</code>·<code>reference</code>만 추출</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-purple);">02 · Cache-Safe</div>
+          <h3>첫 턴 Full / 후속 턴 Delta</h3>
+          <p>첫 턴 최대 4,000자, 후속 턴은 타 세션 변경분만 주입(변경 없으면 <strong>0토큰</strong>). 요청 뒤에 붙여 프리뷰·제목 보존</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-amber);">03 · Hard Limits</div>
+          <h3>코드 레벨 상한·만료 강제</h3>
+          <p>AI 통합(Auto-Dream)에만 의존하지 않고 코드가 활성 지식 30개·<code>state</code> 5개 및 이슈 종결 아카이브를 직접 강제</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-cyan);">04 · Zero Infra</div>
+          <h3>벡터 DB 없는 &lt;1ms BM25</h3>
+          <p>로컬 SQLite + <code>.baton/</code> 마크다운 미러 + 인메모리 한/영 하이브리드 BM25 검색으로 외부 임베딩 비용 0</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-blue);">05 · Multi-CLI Safe</div>
+          <h3>Worktree·보안 기본 내장</h3>
+          <p>Worktree 파일 복사 동기화, 시크릿 마스킹, 레이트 리밋 90% 스킵, 재귀 프롬프트 오염 차단을 코어에서 방어</p>
+        </div>
+      </div>
+    </header>
+
+    <!-- ============================================================ 01. 업계 동향 & 실증 평가 -->
+    <section id="benchmarks">
+      <div class="sec-head">
+        <h2><span class="sec-num">01</span> 업계 구현 동향 · 실증 벤치마크 · 방식별 비교</h2>
+      </div>
+      <p class="sec-desc">
+        “메모리를 붙이면 무조건 똑똑해진다”는 직관과 달리, 학계·실무 벤치마크는 <strong>명확한 효용 범위와 실패 조건</strong>을 보여줍니다.
+        Baton의 모든 제약(하드캡, 0토큰 프리필터, 델타 주입, 이슈 연동 만료)은 아래 실증 결과에서 출발했습니다.
+      </p>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-title">복잡한 멀티파일 탐색 효율 (Stompy 등)</div>
+          <div class="kpi-val" style="color: var(--accent-green);">턴 28~40% ↓ · 비용 22~32% ↓</div>
+          <p class="kpi-desc">모델의 최종 코드 품질 상한을 올리지는 않지만 저장소 재탐색을 줄여 큰 절감 효과를 보임. 단순 작업에서는 오히려 오버헤드.</p>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-title">자동 생성 요약의 역효과 (ETH Zurich · 438 태스크)</div>
+          <div class="kpi-val" style="color: var(--accent-rose);">성공률 -3% · 비용 +19~23%</div>
+          <p class="kpi-desc">LLM이 코드베이스를 훑어 자동 생성한 컨텍스트 파일은 오히려 역효과. 개발자가 직접 쓴 파일도 +4% 소폭 개선에 그침.</p>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-title">Context Rot (문맥 부패)</div>
+          <div class="kpi-val" style="color: var(--accent-amber);">과탐색 · 주의 분산</div>
+          <p class="kpi-desc">코드에서 바로 읽을 수 있는 장황한 구조 설명·규칙을 주입하면 불필요한 탐색이 늘고 핵심 제약에 집중하지 못함.</p>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-title">Stale Memory 오염 (STALE 벤치마크)</div>
+          <div class="kpi-val" style="color: var(--accent-rose);">90~100% 구사실 주입</div>
+          <p class="kpi-desc">코드 변경으로 무효화된 규칙이 남으면 일반 메모리 도구는 오래된 사실을 현재 사실처럼 주입해 자신감 있는 오동작을 유발.</p>
+        </div>
+      </div>
+
+      <h3 class="subsec">생태계 구현 방식 비교</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>비교 항목</th>
+              <th>Claude Code (Auto Memory + Dream)</th>
+              <th>Oh My OpenCode / OpenCode 플러그인</th>
+              <th class="hl-col">Baton Shared Memory</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>핵심 목적</strong></td>
+              <td>단일 CLI 내 프로젝트 장기 기억</td>
+              <td>멀티스텝 플랜 상태 유지(OmO <code>boulder.json</code>·Notepad) / 세션 요약 회상(플러그인)</td>
+              <td class="hl-col"><strong>멀티 CLI · 병렬 Worktree 간 프로젝트 맥락 공유</strong></td>
+            </tr>
+            <tr>
+              <td><strong>저장소</strong></td>
+              <td><code>~/.claude/projects/.../memory/*.md</code> (벡터 DB 없음)</td>
+              <td><code>.sisyphus/</code> 마크다운·JSON 또는 로컬 벡터 DB(플러그인)</td>
+              <td class="hl-col"><strong>SQLite(원본) + <code>.baton/</code> 마크다운 미러</strong></td>
+            </tr>
+            <tr>
+              <td><strong>멀티 CLI 공유</strong></td>
+              <td><span class="badge b-rose">불가</span> Claude Code 전용</td>
+              <td><span class="badge b-amber">제한적</span> OpenCode 중심</td>
+              <td class="hl-col"><span class="badge b-green">완전 지원</span> Claude·Codex·agy·OpenCode + Claude 읽기 전용 브리지</td>
+            </tr>
+            <tr>
+              <td><strong>정리 · 수명주기</strong></td>
+              <td>Auto Dream 4단계 (Orient → Gather → Consolidate → Prune, 200줄·25KB 캡)</td>
+              <td>플랜 단위 Notepad / 유휴·컴팩션 시 백그라운드 요약</td>
+              <td class="hl-col"><strong>L0/L1/L2 + 코드 강제 상한(30/5) + <code>gh</code> 이슈 상태 연동 아카이브</strong></td>
+            </tr>
+            <tr>
+              <td><strong>프롬프트 주입</strong></td>
+              <td>세션 시작 시 <code>MEMORY.md</code> 인덱스 로드</td>
+              <td>시스템/워크스페이스 블록 주입</td>
+              <td class="hl-col"><strong>첫 턴 Full(4,000자 캡) / 후속 턴 <code>seq</code> Delta(변경 없으면 0토큰)</strong></td>
+            </tr>
+            <tr>
+              <td><strong>검색 방식</strong></td>
+              <td>인덱스 키워드 기반 점진적 공개</td>
+              <td>파일 탐색 또는 벡터 검색(플러그인)</td>
+              <td class="hl-col"><strong>외부 DB 없는 &lt;1ms 한/영 하이브리드 BM25 Smart Recall</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ 02. 전체 아키텍처 -->
+    <section id="architecture">
+      <div class="sec-head">
+        <h2><span class="sec-num">02</span> 전체 아키텍처 (3-Speed Write / 3-Layer Read)</h2>
+      </div>
+      <p class="sec-desc">
+        <code>server/memory.js</code>는 <strong>왼쪽 쓰기 파이프라인(3-Speed Lifecycle)</strong>, <strong>중앙 SQLite·디스크 미러 저장소</strong>,
+        <strong>오른쪽 읽기 파이프라인(3-Layer Progressive Disclosure)</strong>의 세 축으로 동작합니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <strong>그림 1. Baton Shared Memory 전체 데이터 흐름 (End-to-End)</strong>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background: var(--accent-green);"></span>L0/L1 쓰기</span>
+            <span class="legend-item"><span class="swatch" style="background: var(--accent-amber);"></span>L2 통합·안전망</span>
+            <span class="legend-item"><span class="swatch" style="background: var(--accent-blue);"></span>SQLite · 디스크 미러</span>
+            <span class="legend-item"><span class="swatch" style="background: var(--accent-purple);"></span>3-Layer 읽기 · 주입</span>
+          </div>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1100 560" role="img" aria-label="Baton Shared Memory 전체 아키텍처 다이어그램">
+          <defs>
+            <marker id="m-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-green)" />
+            </marker>
+            <marker id="m-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-amber)" />
+            </marker>
+            <marker id="m-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-blue)" />
+            </marker>
+            <marker id="m-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-purple)" />
+            </marker>
+            <marker id="m-dim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-dim)" />
+            </marker>
+          </defs>
+
+          <!-- Column 1: Write Path -->
+          <rect x="16" y="16" width="346" height="528" rx="16" fill="var(--bg-subtle)" fill-opacity="0.38" stroke="var(--accent-green-bd)" stroke-dasharray="6 4" />
+          <text x="34" y="42" fill="var(--accent-green)" font-size="12.5" font-weight="700" class="mono">WRITE PATH · 3-SPEED LIFECYCLE</text>
+
+          <rect x="36" y="58" width="306" height="44" rx="9" fill="var(--bg-card)" stroke="var(--border-strong)" />
+          <text x="189" y="78" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">CLI 턴 종료 (run_end · recordTurn)</text>
+          <text x="189" y="94" text-anchor="middle" fill="var(--text-dim)" font-size="10.8" class="mono">run.events · 편집 파일 · AskUserQuestion</text>
+
+          <rect x="36" y="118" width="306" height="54" rx="9" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" stroke-width="1.5" />
+          <text x="189" y="140" text-anchor="middle" fill="var(--accent-green)" font-size="13" font-weight="700">L0: 즉시 기록 (0토큰)</text>
+          <text x="189" y="159" text-anchor="middle" fill="var(--text-muted)" font-size="11">project_activity(60건) + .baton/sessions/*.md</text>
+
+          <rect x="36" y="188" width="306" height="44" rx="9" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="189" y="208" text-anchor="middle" fill="var(--text)" font-size="12.2" font-weight="700">10초 디바운스 + 프로젝트 직렬 큐</text>
+          <text x="189" y="223" text-anchor="middle" fill="var(--text-dim)" font-size="10.8" class="mono">projectQueues · 동시 쓰기 충돌 방지</text>
+
+          <rect x="36" y="248" width="218" height="48" rx="9" fill="var(--bg-card)" stroke="var(--accent-cyan-bd)" />
+          <text x="145" y="269" text-anchor="middle" fill="var(--accent-cyan)" font-size="12.2" font-weight="700">0토큰 프리필터</text>
+          <text x="145" y="286" text-anchor="middle" fill="var(--text-dim)" font-size="10.5" class="mono">isWorthExtracting()</text>
+
+          <rect x="268" y="254" width="74" height="36" rx="8" fill="var(--bg-subtle)" stroke="var(--border)" />
+          <text x="305" y="276" text-anchor="middle" fill="var(--text-dim)" font-size="11" font-weight="700">L1 스킵</text>
+
+          <rect x="36" y="314" width="306" height="56" rx="9" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" stroke-width="1.5" />
+          <text x="189" y="336" text-anchor="middle" fill="var(--accent-green)" font-size="13" font-weight="700">L1: 경량 AI 증분 추출 (Haiku)</text>
+          <text x="189" y="355" text-anchor="middle" fill="var(--text-muted)" font-size="11">add 최대 2건 · update 우선 · 90% 한도 시 스킵</text>
+
+          <rect x="36" y="388" width="306" height="58" rx="9" fill="var(--accent-amber-bg)" stroke="var(--accent-amber-bd)" stroke-width="1.5" />
+          <text x="189" y="410" text-anchor="middle" fill="var(--accent-amber)" font-size="13" font-weight="700">L2: Auto-Dream 통합 (조건부)</text>
+          <text x="189" y="427" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">12회+6h 또는 25건 초과+30m · 병합/모순해소/아카이브</text>
+
+          <rect x="36" y="464" width="306" height="62" rx="9" fill="var(--accent-amber-bg)" stroke="var(--accent-amber-bd)" stroke-width="1.5" />
+          <text x="189" y="486" text-anchor="middle" fill="var(--accent-amber)" font-size="12.8" font-weight="700">코드 레벨 상한 강제 (항상 실행)</text>
+          <text x="189" y="503" text-anchor="middle" fill="var(--text-muted)" font-size="10.8" class="mono">enforceMemoryLimits()</text>
+          <text x="189" y="518" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">활성 30개 감쇠 컷 · state 5개 + gh 이슈 상태 검증</text>
+
+          <!-- Write arrows -->
+          <line x1="189" y1="102" x2="189" y2="116" stroke="var(--accent-green)" stroke-width="1.8" marker-end="url(#m-green)" />
+          <line x1="189" y1="172" x2="189" y2="186" stroke="var(--accent-green)" stroke-width="1.8" marker-end="url(#m-green)" />
+          <line x1="189" y1="232" x2="189" y2="246" stroke="var(--accent-green)" stroke-width="1.8" marker-end="url(#m-green)" />
+          <line x1="254" y1="272" x2="266" y2="272" stroke="var(--text-dim)" stroke-width="1.5" marker-end="url(#m-dim)" />
+          <line x1="145" y1="296" x2="145" y2="312" stroke="var(--accent-green)" stroke-width="1.8" marker-end="url(#m-green)" />
+          <line x1="189" y1="370" x2="189" y2="386" stroke="var(--accent-amber)" stroke-width="1.8" marker-end="url(#m-amber)" />
+          <line x1="189" y1="446" x2="189" y2="462" stroke="var(--accent-amber)" stroke-width="1.8" marker-end="url(#m-amber)" />
+
+          <!-- Column 2: Storage & Mirror -->
+          <rect x="394" y="96" width="276" height="368" rx="16" fill="var(--bg-card)" stroke="var(--accent-blue-bd)" stroke-width="1.6" />
+          <text x="532" y="124" text-anchor="middle" fill="var(--accent-blue)" font-size="12.5" font-weight="700" class="mono">STORAGE &amp; MIRROR</text>
+
+          <rect x="414" y="144" width="236" height="126" rx="11" fill="var(--accent-blue-bg)" stroke="var(--accent-blue-bd)" />
+          <text x="532" y="168" text-anchor="middle" fill="var(--accent-blue)" font-size="13.5" font-weight="700">SQLite (원본 DB)</text>
+          <text x="532" y="191" text-anchor="middle" fill="var(--text-muted)" font-size="11.2" class="mono">project_memory</text>
+          <text x="532" y="209" text-anchor="middle" fill="var(--text-muted)" font-size="11.2" class="mono">project_activity</text>
+          <text x="532" y="227" text-anchor="middle" fill="var(--text-muted)" font-size="11.2" class="mono">project_memory_state</text>
+          <text x="532" y="245" text-anchor="middle" fill="var(--text-muted)" font-size="11.2" class="mono">kv (mem_seen:&lt;tool&gt;:&lt;id&gt;)</text>
+
+          <rect x="414" y="294" width="236" height="148" rx="11" fill="var(--bg-subtle)" stroke="var(--border-strong)" />
+          <text x="532" y="318" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">디스크 미러 (.baton/)</text>
+          <text x="532" y="340" text-anchor="middle" fill="var(--text-muted)" font-size="11.2" class="mono">.baton/memory.md</text>
+          <text x="532" y="358" text-anchor="middle" fill="var(--text-muted)" font-size="11.2" class="mono">.baton/memory/*.md</text>
+          <text x="532" y="376" text-anchor="middle" fill="var(--text-muted)" font-size="11.2" class="mono">.baton/sessions/*.md</text>
+          <text x="532" y="396" text-anchor="middle" fill="var(--text-dim)" font-size="10.5">.gitignore("*") 자동 오염 방지</text>
+          <text x="532" y="416" text-anchor="middle" fill="var(--accent-cyan)" font-size="10.8" font-weight="700">Worktree 자동 복사 동기화</text>
+
+          <line x1="532" y1="270" x2="532" y2="292" stroke="var(--accent-blue)" stroke-width="1.8" marker-end="url(#m-blue)" />
+
+          <!-- Column 3: Read Path -->
+          <rect x="702" y="16" width="382" height="528" rx="16" fill="var(--bg-subtle)" fill-opacity="0.38" stroke="var(--accent-purple-bd)" stroke-dasharray="6 4" />
+          <text x="720" y="42" fill="var(--accent-purple)" font-size="12.5" font-weight="700" class="mono">READ PATH · 3-LAYER DISCLOSURE</text>
+
+          <rect x="722" y="58" width="342" height="52" rx="9" fill="var(--bg-card)" stroke="var(--border-strong)" />
+          <text x="893" y="80" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">새 사용자 요청 (withMemory)</text>
+          <text x="893" y="98" text-anchor="middle" fill="var(--text-dim)" font-size="10.8">BM25 Smart Recall (&lt;1ms) + 세션 seq 확인</text>
+
+          <!-- Full vs Delta split -->
+          <rect x="722" y="132" width="164" height="126" rx="10" fill="var(--accent-purple-bg)" stroke="var(--accent-purple-bd)" stroke-width="1.5" />
+          <text x="804" y="154" text-anchor="middle" fill="var(--accent-purple)" font-size="12.5" font-weight="700">Layer 1 · Full</text>
+          <text x="804" y="172" text-anchor="middle" fill="var(--text)" font-size="11.2" font-weight="700">세션 첫 턴 (4,000자)</text>
+          <text x="804" y="192" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">Pinned → Feedback</text>
+          <text x="804" y="208" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">→ Recall → Core → State</text>
+          <text x="804" y="224" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">→ Activity → Servers</text>
+          <text x="804" y="242" text-anchor="middle" fill="var(--text-dim)" font-size="10.2">+ Claude 브리지</text>
+
+          <rect x="900" y="132" width="164" height="126" rx="10" fill="var(--accent-cyan-bg)" stroke="var(--accent-cyan-bd)" stroke-width="1.5" />
+          <text x="982" y="154" text-anchor="middle" fill="var(--accent-cyan)" font-size="12.5" font-weight="700">Layer 1 · Delta</text>
+          <text x="982" y="172" text-anchor="middle" fill="var(--text)" font-size="11.2" font-weight="700">후속 턴 (변경분만)</text>
+          <text x="982" y="192" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">seen.seq 이후 추가/수정</text>
+          <text x="982" y="208" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">삭제(removed) 알림</text>
+          <text x="982" y="224" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">고신뢰 Recall (≥4.5)</text>
+          <text x="982" y="244" text-anchor="middle" fill="var(--accent-green)" font-size="10.8" font-weight="700">변경 없으면 0토큰</text>
+
+          <rect x="722" y="280" width="342" height="58" rx="10" fill="var(--bg-card)" stroke="var(--accent-purple-bd)" />
+          <text x="893" y="303" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="700">&lt;baton-memory&gt; 블록을 요청 뒤에 부착</text>
+          <text x="893" y="322" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">CLI 프리뷰·자동 제목 보존 · cleanPrompt()로 재귀 오염 차단</text>
+
+          <rect x="722" y="362" width="342" height="66" rx="10" fill="var(--bg-card)" stroke="var(--border-strong)" />
+          <text x="893" y="386" text-anchor="middle" fill="var(--accent-purple)" font-size="13" font-weight="700">Layer 2: .baton/memory.md</text>
+          <text x="893" y="406" text-anchor="middle" fill="var(--text-muted)" font-size="11">전체 인덱스 및 주제별 파일 · 필요 시 CLI가 직접 열람</text>
+
+          <rect x="722" y="452" width="342" height="68" rx="10" fill="var(--bg-card)" stroke="var(--border-strong)" />
+          <text x="893" y="476" text-anchor="middle" fill="var(--accent-purple)" font-size="13" font-weight="700">Layer 3: .baton/sessions/*.md</text>
+          <text x="893" y="496" text-anchor="middle" fill="var(--text-muted)" font-size="11">타 CLI 세션의 상세 참조 로그 (최대 16,000자)</text>
+
+          <!-- Read internal arrows -->
+          <path d="M 850 110 L 804 130" fill="none" stroke="var(--accent-purple)" stroke-width="1.8" marker-end="url(#m-purple)" />
+          <path d="M 936 110 L 982 130" fill="none" stroke="var(--accent-purple)" stroke-width="1.8" marker-end="url(#m-purple)" />
+          <path d="M 804 258 L 850 278" fill="none" stroke="var(--accent-purple)" stroke-width="1.8" marker-end="url(#m-purple)" />
+          <path d="M 982 258 L 936 278" fill="none" stroke="var(--accent-purple)" stroke-width="1.8" marker-end="url(#m-purple)" />
+          <line x1="893" y1="338" x2="893" y2="360" stroke="var(--accent-purple)" stroke-width="1.8" marker-end="url(#m-purple)" />
+          <line x1="893" y1="428" x2="893" y2="450" stroke="var(--accent-purple)" stroke-width="1.8" marker-end="url(#m-purple)" />
+
+          <!-- Cross-column Connectors -->
+          <path d="M 342 495 L 376 495 L 376 208 L 412 208" fill="none" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#m-blue)" />
+          <path d="M 650 194 L 682 194 L 682 84 L 720 84" fill="none" stroke="var(--accent-purple)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#m-purple)" />
+          <path d="M 650 396 L 720 396" fill="none" stroke="var(--accent-blue)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#m-blue)" />
+        </svg>
+      </div>
+    </section>
+
+    <!-- ============================================================ 03. 쓰기 경로 & 3단 기억 계층 -->
+    <section id="write-path">
+      <div class="sec-head">
+        <h2><span class="sec-num">03</span> 쓰기 경로 (L0 / L1 / L2) &amp; 3단 기억 계층</h2>
+      </div>
+      <p class="sec-desc">
+        모든 턴을 무작정 LLM으로 요약하면 비용과 잡음이 폭증합니다. Baton은 <strong>즉시 기록(L0) → 선별 추출(L1) → 주기적 통합·강제 상한(L2)</strong> 3단 속도로 분리해 처리합니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <strong>그림 2. 3-Speed Write 단계별 속도 · 비용 · 실행 조건 비교</strong>
+          <span style="font-family: var(--font-mono); font-size: 12px;">L0 (0ms) → L1 (10s) → L2 (6h / 30m)</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 260" role="img" aria-label="L0 L1 L2 3단계 쓰기 파이프라인">
+          <defs>
+            <marker id="w-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-dim)" />
+            </marker>
+          </defs>
+
+          <!-- L0 -->
+          <rect x="20" y="20" width="320" height="220" rx="14" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" stroke-width="1.6" />
+          <rect x="36" y="34" width="110" height="24" rx="12" fill="var(--bg-card)" stroke="var(--accent-green-bd)" />
+          <text x="91" y="50" text-anchor="middle" fill="var(--accent-green)" font-size="11" font-weight="700" class="mono">SPEED 0 · 즉시</text>
+          <text x="36" y="82" fill="var(--text)" font-size="16" font-weight="700">L0: 즉시 활동 기록</text>
+          <text x="36" y="102" fill="var(--accent-green)" font-size="12" font-weight="700" class="mono">비용: 0토큰 · 디스크 레이스 없음</text>
+          <text x="36" y="128" fill="var(--text-muted)" font-size="12">• run.events에서 프롬프트·편집 파일·응답 추출</text>
+          <text x="36" y="150" fill="var(--text-muted)" font-size="12">• project_activity 최근 60건 + seq 갱신</text>
+          <text x="36" y="172" fill="var(--text-muted)" font-size="12">• L1 미완료 시에도 타 세션에 직전 턴 즉시 전달</text>
+          <text x="36" y="194" fill="var(--text-muted)" font-size="12">• .baton/sessions/&lt;tool&gt;-&lt;id8&gt;.md (16KB) 갱신</text>
+          <text x="36" y="222" fill="var(--text-dim)" font-size="11" class="mono">워터마크: pending_turn_seq ↔ extracted_turn_seq</text>
+
+          <!-- Arrow 1 -->
+          <line x1="342" y1="130" x2="376" y2="130" stroke="var(--text-dim)" stroke-width="2" marker-end="url(#w-arr)" />
+
+          <!-- L1 -->
+          <rect x="380" y="20" width="320" height="220" rx="14" fill="var(--accent-blue-bg)" stroke="var(--accent-blue-bd)" stroke-width="1.6" />
+          <rect x="396" y="34" width="126" height="24" rx="12" fill="var(--bg-card)" stroke="var(--accent-blue-bd)" />
+          <text x="459" y="50" text-anchor="middle" fill="var(--accent-blue)" font-size="11" font-weight="700" class="mono">SPEED 1 · 10초 묶음</text>
+          <text x="396" y="82" fill="var(--text)" font-size="16" font-weight="700">L1: 디바운스 증분 추출</text>
+          <text x="396" y="102" fill="var(--accent-blue)" font-size="12" font-weight="700" class="mono">비용: 경량 모델 (Haiku · 90% 한도 시 스킵)</text>
+          <text x="396" y="128" fill="var(--text-muted)" font-size="12">• 0토큰 프리필터 통과 턴만 AI 호출</text>
+          <text x="396" y="150" fill="var(--text-muted)" font-size="12">• 호출당 신규 add 최대 2건 · update 우선</text>
+          <text x="396" y="172" fill="var(--text-muted)" font-size="12">• 항목 목표 300자 / 하드캡 400자 문장 절단</text>
+          <text x="396" y="194" fill="var(--text-muted)" font-size="12">• 수동 "이 대화 기억하기"로 즉시 실행 가능</text>
+          <text x="396" y="222" fill="var(--text-dim)" font-size="11" class="mono">직렬화: projectQueues · clipItemText()</text>
+
+          <!-- Arrow 2 -->
+          <line x1="702" y1="130" x2="736" y2="130" stroke="var(--text-dim)" stroke-width="2" marker-end="url(#w-arr)" />
+
+          <!-- L2 -->
+          <rect x="740" y="20" width="320" height="220" rx="14" fill="var(--accent-amber-bg)" stroke="var(--accent-amber-bd)" stroke-width="1.6" />
+          <rect x="756" y="34" width="144" height="24" rx="12" fill="var(--bg-card)" stroke="var(--accent-amber-bd)" />
+          <text x="828" y="50" text-anchor="middle" fill="var(--accent-amber)" font-size="11" font-weight="700" class="mono">SPEED 2 · 주기적 정리</text>
+          <text x="756" y="82" fill="var(--text)" font-size="16" font-weight="700">L2: Auto-Dream + 코드 안전망</text>
+          <text x="756" y="102" fill="var(--accent-amber)" font-size="12" font-weight="700" class="mono">조건: 12회+6h 또는 25건 초과+30m</text>
+          <text x="756" y="128" fill="var(--text-muted)" font-size="12">• 최근 git 커밋 10건 + 활동 15건 함께 대조</text>
+          <text x="756" y="150" fill="var(--text-muted)" font-size="12">• 중복 병합 · 모순 해소(PINNED&gt;feedback&gt;최신)</text>
+          <text x="756" y="172" fill="var(--text-muted)" font-size="12">• gh 이슈 상태 조회 → closed 즉시 아카이브</text>
+          <text x="756" y="194" fill="var(--text-muted)" font-size="12">• 활성 30개 초과 시 감쇠 점수로 코드 직접 컷</text>
+          <text x="756" y="222" fill="var(--text-dim)" font-size="11" class="mono">수동 API: POST /api/projects/:pid/memory/dream</text>
+        </svg>
+      </div>
+
+      <div class="grid-2">
+        <div class="callout cyan">
+          <h4>0토큰 프리필터 통과 조건 (<code>isWorthExtracting</code>)</h4>
+          <ul>
+            <li><code>AskUserQuestion</code>으로 사용자가 명시적 선택을 한 턴</li>
+            <li>사용자 발화에 결정·규칙·금지·원인·주의·아키텍처 신호어 포함 (영문 단어 경계 적용으로 <code>support</code>→<code>port</code>, <code>author</code>→<code>auth</code> 오탐 차단)</li>
+            <li>응답에 <code>root cause</code>, <code>gotcha</code>, <code>workaround</code>, <code>원인</code>, <code>함정</code> 신호 포함</li>
+            <li>파일 편집 있음 + 400자 이상, 또는 전체 턴 1,500자 이상</li>
+          </ul>
+        </div>
+        <div class="callout amber">
+          <h4>코드 레벨 안전망 (<code>enforceMemoryLimits</code>)</h4>
+          <ul>
+            <li><strong><code>state</code> 상한 5개 + GitHub 이슈 연동(10분 캐시)</strong>: <code>#이슈</code>가 <code>open</code>이면 14일 넘어도 유지, 모두 <code>closed</code>면 즉시 아카이브, 이슈 미참조 시 14일 미갱신 후 아카이브</li>
+            <li><strong>활성 지식 상한 30개</strong>: 초과 시 <code>KIND_WEIGHT × 0.5^(경과일 / 7)</code> 점수 하위 항목을 코드가 직접 아카이브 (<code>feedback: 1.5</code>, <code>decision/gotcha: 1.0</code>, <code>reference: 0.9</code>)</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3 class="subsec">3단 기억 계층 (Memory Tiers)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>계층</th>
+              <th>DB 표현</th>
+              <th>기본 주입</th>
+              <th><code>.baton/memory.md</code></th>
+              <th>AI 수정/삭제</th>
+              <th>역할 및 특징</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge b-rose">Rule (고정)</span></td>
+              <td><code>pinned = 1</code></td>
+              <td>최우선 (전용 1,200자)</td>
+              <td>최상단 표시</td>
+              <td><span class="badge b-rose">금지</span></td>
+              <td>사용자가 확정한 절대 규칙. Dream 모순 해소에서도 최우선</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-green">Active (활성)</span></td>
+              <td><code>tier = 'active'</code></td>
+              <td>우선순위·예산 내 주입</td>
+              <td>주제별 미러링</td>
+              <td><span class="badge b-green">허용</span></td>
+              <td>활성 지식 최대 30개, 진행 상태(<code>state</code>) 최대 5개 유지</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-blue">Archived (보관)</span></td>
+              <td><code>tier = 'archived'</code></td>
+              <td>기본 미주입</td>
+              <td>숨김</td>
+              <td>미노출</td>
+              <td><strong>아카이브 시 <code>seq</code>를 올리지 않아</strong> 진행 중 세션에 취소 오알림 방지. 180일 이내에는 Smart Recall 고점수(<code>+1.0</code> 임계치)일 때만 소환</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ 04. 읽기 경로 -->
+    <section id="read-path">
+      <div class="sec-head">
+        <h2><span class="sec-num">04</span> 읽기 경로: Layer 1 예산 배분 &amp; Full vs Delta</h2>
+      </div>
+      <p class="sec-desc">
+        단순 최신순 정렬은 중요한 사용자 규칙을 밀어냅니다. 첫 턴(Full)은 <strong>4,000자 예산을 역할별로 고정 배분</strong>하고,
+        후속 턴(Delta)은 <strong>타 세션 변경분만</strong> 전달해 프롬프트 캐시와 토큰 효율을 지킵니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <strong>그림 3. Layer 1 (4,000자) 예산 스택과 Full / Delta 주입 분기</strong>
+          <span style="font-family: var(--font-mono); font-size: 12px;">withMemory() · TAIL_RESERVE = 600자</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 340" role="img" aria-label="Full 4000자 예산 배분 및 Delta 분기 도식">
+          <defs>
+            <marker id="r-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-purple)" />
+            </marker>
+          </defs>
+
+          <!-- Top: Full Mode Budget Bar -->
+          <text x="20" y="28" fill="var(--text)" font-size="14" font-weight="700">① 세션 첫 턴 — Full Mode 고정 우선순위 예산 배분 (최대 4,000자)</text>
+          <text x="20" y="46" fill="var(--text-dim)" font-size="11.5">하단 활동·개발 서버 영역을 위해 항상 최소 600자(TAIL_RESERVE)를 사전 확보한 뒤 순서대로 채웁니다.</text>
+
+          <!-- Segmented bar (width total 1040, x=20..1060) -->
+          <rect x="20" y="64" width="175" height="68" rx="8" fill="var(--accent-rose-bg)" stroke="var(--accent-rose-bd)" stroke-width="1.5" />
+          <text x="107" y="88" text-anchor="middle" fill="var(--accent-rose)" font-size="11.5" font-weight="700">1. Pinned</text>
+          <text x="107" y="106" text-anchor="middle" fill="var(--text)" font-size="11" class="mono">≤ 1,200자</text>
+          <text x="107" y="122" text-anchor="middle" fill="var(--text-dim)" font-size="10">고정 절대 규칙</text>
+
+          <rect x="201" y="64" width="185" height="68" rx="8" fill="var(--accent-amber-bg)" stroke="var(--accent-amber-bd)" stroke-width="1.5" />
+          <text x="293" y="88" text-anchor="middle" fill="var(--accent-amber)" font-size="11.5" font-weight="700">2. Feedback</text>
+          <text x="293" y="106" text-anchor="middle" fill="var(--text)" font-size="11" class="mono">≤ 1,400자</text>
+          <text x="293" y="122" text-anchor="middle" fill="var(--text-dim)" font-size="10">사용자 교정·선호</text>
+
+          <rect x="392" y="64" width="160" height="68" rx="8" fill="var(--accent-purple-bg)" stroke="var(--accent-purple-bd)" stroke-width="1.5" />
+          <text x="472" y="88" text-anchor="middle" fill="var(--accent-purple)" font-size="11.5" font-weight="700">3. Smart Recall</text>
+          <text x="472" y="106" text-anchor="middle" fill="var(--text)" font-size="11" class="mono">≤ 1,100자</text>
+          <text x="472" y="122" text-anchor="middle" fill="var(--text-dim)" font-size="10">BM25 매칭 (최대4)</text>
+
+          <rect x="558" y="64" width="138" height="68" rx="8" fill="var(--accent-blue-bg)" stroke="var(--accent-blue-bd)" stroke-width="1.5" />
+          <text x="627" y="88" text-anchor="middle" fill="var(--accent-blue)" font-size="11.5" font-weight="700">4. Core 지식</text>
+          <text x="627" y="106" text-anchor="middle" fill="var(--text)" font-size="11" class="mono">잔여 52%</text>
+          <text x="627" y="122" text-anchor="middle" fill="var(--text-dim)" font-size="10">decision·gotcha</text>
+
+          <rect x="702" y="64" width="94" height="68" rx="8" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" stroke-width="1.5" />
+          <text x="749" y="88" text-anchor="middle" fill="var(--accent-green)" font-size="11.5" font-weight="700">5. State</text>
+          <text x="749" y="106" text-anchor="middle" fill="var(--text)" font-size="11" class="mono">최대 5건</text>
+          <text x="749" y="122" text-anchor="middle" fill="var(--text-dim)" font-size="10">진행 상태</text>
+
+          <rect x="802" y="64" width="144" height="68" rx="8" fill="var(--accent-cyan-bg)" stroke="var(--accent-cyan-bd)" stroke-width="1.5" />
+          <text x="874" y="88" text-anchor="middle" fill="var(--accent-cyan)" font-size="11.2" font-weight="700">6-7. 활동·서버</text>
+          <text x="874" y="106" text-anchor="middle" fill="var(--text)" font-size="11" class="mono">≥ 600자 보장</text>
+          <text x="874" y="122" text-anchor="middle" fill="var(--text-dim)" font-size="10">타 세션 · Dev포트</text>
+
+          <rect x="952" y="64" width="108" height="68" rx="8" fill="var(--bg-subtle)" stroke="var(--border-strong)" />
+          <text x="1006" y="88" text-anchor="middle" fill="var(--text)" font-size="11" font-weight="700">8. Claude</text>
+          <text x="1006" y="106" text-anchor="middle" fill="var(--text-muted)" font-size="10.5" class="mono">≤ 900자</text>
+          <text x="1006" y="122" text-anchor="middle" fill="var(--text-dim)" font-size="9.8">비-Claude 브리지</text>
+
+          <!-- Divider -->
+          <line x1="20" y1="162" x2="1060" y2="162" stroke="var(--border)" stroke-dasharray="4 4" />
+
+          <!-- Bottom: Delta Mode Decision Flow -->
+          <text x="20" y="192" fill="var(--text)" font-size="14" font-weight="700">② 후속 턴 — Delta Mode (kv: mem_seen:&lt;tool&gt;:&lt;sessionId&gt; 기준)</text>
+
+          <rect x="20" y="212" width="230" height="106" rx="11" fill="var(--bg-subtle)" stroke="var(--border-strong)" />
+          <text x="135" y="238" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="700">세션 마지막 확인 지점 비교</text>
+          <text x="135" y="260" text-anchor="middle" fill="var(--text-muted)" font-size="11" class="mono">seen.seq / serversSig</text>
+          <text x="135" y="280" text-anchor="middle" fill="var(--text-muted)" font-size="11" class="mono">recalledIds</text>
+          <text x="135" y="302" text-anchor="middle" fill="var(--text-dim)" font-size="10.5">타 세션·사용자·Dream 변경 조회</text>
+
+          <line x1="250" y1="242" x2="314" y2="242" stroke="var(--accent-green)" stroke-width="2" />
+          <line x1="250" y1="286" x2="314" y2="286" stroke="var(--accent-purple)" stroke-width="2" marker-end="url(#r-arr)" />
+
+          <!-- No change branch -->
+          <rect x="316" y="212" width="330" height="52" rx="10" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" stroke-width="1.6" />
+          <text x="481" y="234" text-anchor="middle" fill="var(--accent-green)" font-size="12.5" font-weight="700">변경 없음 → 프롬프트 무수정 (0토큰 추가)</text>
+          <text x="481" y="252" text-anchor="middle" fill="var(--text-muted)" font-size="11">프롬프트 캐시 100% 유지</text>
+
+          <!-- Changed branch -->
+          <rect x="316" y="274" width="744" height="48" rx="10" fill="var(--accent-purple-bg)" stroke="var(--accent-purple-bd)" stroke-width="1.5" />
+          <text x="688" y="295" text-anchor="middle" fill="var(--accent-purple)" font-size="12" font-weight="700">변경분만 최소 블록 주입: ① 신규·수정 항목  ② 삭제(removed=1) 알림  ③ 타 세션 활동  ④ 포트 변경  ⑤ 미노출 고신뢰 Recall (≥4.5, 최대2)</text>
+          <text x="688" y="313" text-anchor="middle" fill="var(--text-muted)" font-size="10.8">※ 아카이브(archived) 항목은 seq를 올리지 않으므로 Delta 취소 알림을 발생시키지 않음</text>
+        </svg>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>계층</th>
+              <th>전달 형태 / 위치</th>
+              <th>크기 · 조건</th>
+              <th>역할</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge b-purple">Layer 1</span></td>
+              <td><code>&lt;baton-memory&gt;</code> 인라인 블록</td>
+              <td>Full ≤ 4,000자 / Delta 0~변경분</td>
+              <td>사용자 프롬프트 <strong>뒤</strong>에 부착해 즉시 맥락 제공 (대화 프리뷰·자동 제목 방해 없음)</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-blue">Layer 2</span></td>
+              <td><code>.baton/memory.md</code> &amp; <code>memory/*.md</code></td>
+              <td>프로젝트 전체 활성 항목</td>
+              <td><code>decisions</code>·<code>feedback</code>·<code>gotchas</code>·<code>state</code> 주제별 미러. 필요 시 CLI가 직접 열람</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-cyan">Layer 3</span></td>
+              <td><code>.baton/sessions/&lt;tool&gt;-&lt;id8&gt;.md</code></td>
+              <td>세션당 최대 16,000자</td>
+              <td>타 CLI 세션의 중립 상세 참조 로그. Layer 1에서는 파일 경로 힌트만 노출</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ 05. 세부 메커니즘 & 안전장치 -->
+    <section id="mechanics">
+      <div class="sec-head">
+        <h2><span class="sec-num">05</span> BM25 Smart Recall · 데이터 모델 · 안전장치</h2>
+      </div>
+      <p class="sec-desc">
+        외부 벡터 DB나 임베딩 API 없이 <strong>1ms 미만으로 한/영·코드 식별자를 함께 검색</strong>하는 Smart Recall 파이프라인과 SQLite 스키마·보안 장치입니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <strong>그림 4. &lt;1ms 한/영 하이브리드 BM25 Smart Recall 파이프라인 (<code>recallRelevant</code>)</strong>
+          <span style="font-family: var(--font-mono); font-size: 12px;">Zero Vector DB · In-Memory</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 185" role="img" aria-label="BM25 Smart Recall 파이프라인">
+          <defs>
+            <marker id="b-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-cyan)" />
+            </marker>
+          </defs>
+
+          <rect x="16" y="28" width="212" height="128" rx="11" fill="var(--bg-subtle)" stroke="var(--accent-cyan-bd)" stroke-width="1.5" />
+          <text x="122" y="54" text-anchor="middle" fill="var(--accent-cyan)" font-size="12.5" font-weight="700">1. 토크나이저</text>
+          <text x="122" y="72" text-anchor="middle" fill="var(--text-dim)" font-size="10.5" class="mono">tokenizeSearch()</text>
+          <text x="122" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 경로/camel/snake 분해</text>
+          <text x="122" y="114" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 한국어 조사 제거 어간</text>
+          <text x="122" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 불용어·메타태그 제거</text>
+
+          <line x1="228" y1="92" x2="254" y2="92" stroke="var(--accent-cyan)" stroke-width="1.8" marker-end="url(#b-arr)" />
+
+          <rect x="256" y="28" width="236" height="128" rx="11" fill="var(--accent-blue-bg)" stroke="var(--accent-blue-bd)" stroke-width="1.5" />
+          <text x="374" y="54" text-anchor="middle" fill="var(--accent-blue)" font-size="12.5" font-weight="700">2. IDF + 매칭 점수 합산</text>
+          <text x="374" y="72" text-anchor="middle" fill="var(--text-dim)" font-size="10.5" class="mono">scoreDocument()</text>
+          <text x="374" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 완전 토큰 일치: 3.0 × idf</text>
+          <text x="374" y="114" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 부분 문자열 일치: 2.0 × idf</text>
+          <text x="374" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 태그 일치: 1.2 × idf</text>
+
+          <line x1="492" y1="92" x2="518" y2="92" stroke="var(--accent-cyan)" stroke-width="1.8" marker-end="url(#b-arr)" />
+
+          <rect x="520" y="28" width="268" height="128" rx="11" fill="var(--accent-purple-bg)" stroke="var(--accent-purple-bd)" stroke-width="1.5" />
+          <text x="654" y="54" text-anchor="middle" fill="var(--accent-purple)" font-size="12.5" font-weight="700">3. 공출현 · 최신성 보정</text>
+          <text x="654" y="80" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 공출현 보너스 (2+ 토큰 동시 출현):</text>
+          <text x="654" y="98" text-anchor="middle" fill="var(--text)" font-size="10.8" class="mono">× (1 + 0.25 × min(matched-1, 3))</text>
+          <text x="654" y="122" text-anchor="middle" fill="var(--text-muted)" font-size="11">• 최신성 가중:</text>
+          <text x="654" y="140" text-anchor="middle" fill="var(--text)" font-size="10.8" class="mono">× (1 + 0.15 / (1 + ageDays/14))</text>
+
+          <line x1="788" y1="92" x2="814" y2="92" stroke="var(--accent-cyan)" stroke-width="1.8" marker-end="url(#b-arr)" />
+
+          <rect x="816" y="28" width="248" height="128" rx="11" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" stroke-width="1.5" />
+          <text x="940" y="54" text-anchor="middle" fill="var(--accent-green)" font-size="12.5" font-weight="700">4. 임계치 필터 &amp; 소환</text>
+          <text x="940" y="82" text-anchor="middle" fill="var(--text-muted)" font-size="11">• Full Mode: 최대 4건 (1,100자)</text>
+          <text x="940" y="102" text-anchor="middle" fill="var(--text-muted)" font-size="11">• Delta Mode: minScore ≥ 4.5 (최대 2건)</text>
+          <text x="940" y="122" text-anchor="middle" fill="var(--text-muted)" font-size="11">• Archived: 180일 내 +1.0 임계치</text>
+          <text x="940" y="142" text-anchor="middle" fill="var(--accent-green)" font-size="10.8" font-weight="700">세션당 중복 소환 차단 (recalledIds)</text>
+        </svg>
+      </div>
+
+      <h3 class="subsec">SQLite 데이터 모델</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>테이블</th>
+              <th>주요 컬럼</th>
+              <th>역할</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>project_memory</code></td>
+              <td><code>kind</code>, <code>text</code>, <code>tags</code>, <code>source_key</code>, <code>branch</code>, <code>pinned</code>, <code>tier</code>, <code>archived_at</code>, <code>seq</code>, <code>removed</code>, <code>removed_reason</code></td>
+              <td>메모리 항목 원본 (Rule / Active / Archived / Removed)</td>
+            </tr>
+            <tr>
+              <td><code>project_activity</code></td>
+              <td><code>key</code>, <code>tool</code>, <code>branch</code>, <code>ts</code>, <code>seq</code>, <code>line</code>, <code>detail</code>, <code>files</code></td>
+              <td>L0 턴 활동 로그 (프로젝트당 최근 60건 유지)</td>
+            </tr>
+            <tr>
+              <td><code>project_memory_state</code></td>
+              <td><code>seq</code>, <code>extractions_since_dream</code>, <code>last_dream_at</code>, <code>pending_turn_seq</code>, <code>extracted_turn_seq</code></td>
+              <td>프로젝트별 단조 시퀀스, Dream 카운터, L0↔L1 워터마크</td>
+            </tr>
+            <tr>
+              <td><code>kv</code></td>
+              <td><code>mem_seen:&lt;tool&gt;:&lt;sessionId&gt;</code> → <code>{ project, seq, serversSig, recalledIds }</code></td>
+              <td>세션별 Delta 기준점 및 이미 소환된 항목 ID 추적</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="subsec">격리 · 보안 · 운영 안전장치</h3>
+      <div class="grid-3">
+        <div class="callout blue">
+          <h4>프로젝트 자격 검사 (<code>memoryProject</code>)</h4>
+          <p><code>HOME</code>, <code>~/workspace</code>, <code>workspaceRoots</code>, <code>/tmp</code>, <code>.claude/worktrees</code>, <code>.codex</code> 등 비프로젝트·임시 폴더는 자동 제외. Baton worktree는 원본 프로젝트 메모리를 공유.</p>
+        </div>
+        <div class="callout cyan">
+          <h4>Worktree 파일 동기화 (<code>copyMemoryFilesTo</code>)</h4>
+          <p>현재 작업 폴더 밖을 읽지 못하는 CLI(Antigravity 등)를 위해 프롬프트 주입 시 원본 프로젝트의 <code>.baton/memory*.md</code>와 참조된 <code>sessions/*.md</code>를 해당 worktree로 자동 복사.</p>
+        </div>
+        <div class="callout rose">
+          <h4>시크릿 마스킹 (<code>redactSecrets</code>)</h4>
+          <p>Anthropic/OpenAI(<code>sk-</code>), GitHub(<code>ghp_</code>, <code>github_pat_</code>), Google(<code>AIza</code>), AWS(<code>AKIA</code>), Slack(<code>xox</code>), <code>Bearer</code>, <code>API_KEY/PASSWORD</code> 패턴을 L0·L1·수동·브리지 전 경로에서 마스킹.</p>
+        </div>
+        <div class="callout amber">
+          <h4>프롬프트 재귀 오염 방지 (<code>cleanPrompt</code>)</h4>
+          <p><code>&lt;baton-memory&gt;</code> 및 <code>&lt;baton-workspace&gt;</code> 블록을 제거해 UI 표시와 후속 L0/L1 추출에 주입된 메모리가 다시 섞이는 루프를 차단.</p>
+        </div>
+        <div class="callout green">
+          <h4>전역 · 프로젝트별 제어</h4>
+          <p>전역 설정(<code>sharedMemory</code>) 및 프로젝트별 <code>memory_off</code> 토글로 언제든 켜고 끌 수 있으며, 레이트 리밋 90% 이상 시 L1 추출을 자동 스킵.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ 06. 한계 & 관련 파일 -->
+    <section id="roadmap">
+      <div class="sec-head">
+        <h2><span class="sec-num">06</span> 현재 한계 · 향후 과제 및 검증 파일</h2>
+      </div>
+      <p class="sec-desc">운영 중 확인된 트레이드오프와 후속 개선 과제는 GitHub 이슈로 추적하며, 결정론적 단위·통합 검증 스크립트로 회귀를 방지합니다.</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>추적 이슈</th>
+              <th>개선 영역</th>
+              <th>세부 내용</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><a href="https://github.com/SongKye/baton/issues/221" target="_blank" rel="noopener"><code>#221</code></a></td>
+              <td>Stale 정리 시차 · Smart Recall 정밀도</td>
+              <td>• 이슈 번호 없이 브랜치/PR만 언급된 <code>state</code>의 머지 후 조기 아카이브<br>• 특정 파일·라인 버그 <code>gotcha</code>에 대해 최근 변경 파일 기반 Dream 재검증 힌트 검토<br>• 머지 완료 스펙형 항목의 근거·제약 중심 압축 및 부분 문자열 잡음(<code>minScore</code>·불용어) 튜닝</td>
+            </tr>
+            <tr>
+              <td><a href="https://github.com/SongKye/baton/issues/156" target="_blank" rel="noopener"><code>#156</code></a></td>
+              <td>CLI/모델 전용 지시 분리</td>
+              <td>특정 CLI·모델 전용 지시(서명, 도구 전용 옵션 등)가 프로젝트 공통 규칙으로 저장되어 타 CLI에 오적용되는 문제 방지</td>
+            </tr>
+            <tr>
+              <td><a href="https://github.com/SongKye/baton/issues/140" target="_blank" rel="noopener"><code>#140</code></a></td>
+              <td>후속 단계 확장</td>
+              <td>보관함(archived) 탐색·복원 UI, 회상 적중 기반 활용도 추적 등</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>역할</th>
+              <th>관련 파일</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>핵심 구현 (L0/L1/L2 · BM25 · 안전망)</td>
+              <td><code>server/memory.js</code></td>
+            </tr>
+            <tr>
+              <td>Claude 자동 메모리 브리지 · 세션 참조 로그</td>
+              <td><code>server/handoff.js</code></td>
+            </tr>
+            <tr>
+              <td>프롬프트 주입 및 API 연동</td>
+              <td><code>server/index.js</code>, <code>server/routines.js</code>, <code>server/schedule.js</code></td>
+            </tr>
+            <tr>
+              <td>결정론적 단위·통합 검증</td>
+              <td><code>scripts/memory-check.mjs</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <pre class="cmd">node scripts/memory-check.mjs</pre>
+    </section>
+
+    <footer>
+      <span>Baton Shared Memory Architecture Reference · Source: <code>server/memory.js</code>, <code>server/handoff.js</code></span>
+      <span><a href="./" target="_top">← 문서 허브</a> · 마크다운 원문: <a href="./#doc=shared-memory.md" target="_top">docs/shared-memory.md</a> · 전체 코어 구조: <a href="./#doc=architecture.html" target="_top">docs/architecture.html</a></span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('themeToggle');
+      if (!btn) return;
+      function syncLabel() {
+        var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        btn.textContent = cur === 'dark' ? '라이트 모드' : '다크 모드';
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        var next = cur === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('baton-docs-theme', next); } catch (_) {}
+        syncLabel();
+      });
+    })();
+  </script>
+</body>
+</html>

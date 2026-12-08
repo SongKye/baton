@@ -44,10 +44,19 @@
       "tags": ["extensions", "interceptApi", "diagram"]
     },
     {
-      "path": "shared-memory.md",
+      "path": "shared-memory.html",
       "category": "architecture",
       "title": "Shared Memory 아키텍처 & 방법론",
-      "summary": "멀티 CLI·병렬 worktree 환경의 3-Speed Write / 3-Layer Read 프로젝트 공유 메모리 설계",
+      "summary": "3-Speed Write / 3-Layer Read 흐름, 4,000자 예산 스택, BM25 Smart Recall 파이프라인을 SVG 도식과 표로 정리",
+      "format": "html",
+      "lang": "ko",
+      "tags": ["memory", "architecture", "diagram", "bm25"]
+    },
+    {
+      "path": "shared-memory.md",
+      "category": "architecture",
+      "title": "Shared Memory 아키텍처 원문 (MD)",
+      "summary": "프로젝트 공유 메모리 설계 배경, 실증 벤치마크 및 세부 메커니즘 마크다운 원문",
       "format": "md",
       "lang": "ko",
       "tags": ["memory", "architecture", "mermaid"]
