@@ -363,6 +363,21 @@ try {
   assert(!codexToml.includes('[mcp_servers.editable]'), 'old name removed on rename');
   assert(codexToml.includes('[mcp_servers.editable-v2]') && codexToml.includes('good-secret-123') && codexToml.includes('safe'), 'renamed entry keeps secret and applies edits');
 
+  // ---- cancelling an install job while probing stops it cleanly and writes nothing
+  const slowForm = { name: 'slow-cancel', target: `"${process.execPath}" -e "setInterval(()=>{},1000)"`, pairs: '', inputs: [] };
+  const slowJob = await mc.startInstall({ form: slowForm, values: {}, tools: ['opencode'], scope: 'global' });
+  assert.equal(slowJob.kind, 'install');
+  assert.equal(mc.cancelMcpJob(slowJob.id), true, 'cancel during probe returns true');
+  const cancelledJob = await poll(slowJob.id);
+  assert.equal(cancelledJob.kind, 'install');
+  assert.equal(cancelledJob.status, 'cancelled', JSON.stringify(cancelledJob));
+  assert(!json(J('.config/opencode/opencode.json')).mcp['slow-cancel'], 'cancelled install does not write config');
+
+  // ---- client regression guard: mcpText & skillText helpers used by result/done screens exist
+  const appSrc = read(path.resolve(path.dirname(new URL(import.meta.url).pathname), '../public/app.js'));
+  assert(/const\s+mcpText\s*=/.test(appSrc), 'public/app.js defines mcpText used by drawResult');
+  assert(/const\s+skillText\s*=/.test(appSrc), 'public/app.js defines skillText used by skill try cards');
+
   // ---- Claude Code plugin usage matching avoids ghost "unlisted" duplicates
   const { matchesUsageServer } = await import('../server/mcp.js');
   assert(matchesUsageServer({ name: 'computer-use-linux', scope: 'plugin', plugin: 'computer-use-linux@marketplace' }, 'plugin_computer-use-linux_computer-use-linux'));

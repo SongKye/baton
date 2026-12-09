@@ -66,9 +66,13 @@ function killTree(child) {
 }
 
 // ---------------------------------------------------------------- stdio
-function probeStdio(spec, { cwd, timeoutMs, secrets }) {
+function probeStdio(spec, { cwd, timeoutMs, secrets, signal }) {
   return new Promise((resolve) => {
     const t0 = Date.now();
+    if (signal?.aborted) {
+      resolve({ status: 'fail', ms: 0, cancelled: true, error: tr('취소했어요'), log: '' });
+      return;
+    }
     if (!runnable(spec.command)) {
       resolve({ status: 'fail', ms: 0, missing: spec.command, error: tr('{cmd} 명령을 찾을 수 없어요', { cmd: spec.command }), hint: installHint(spec.command) || tr('먼저 설치해주세요'), log: '' });
       return;
@@ -86,19 +90,22 @@ function probeStdio(spec, { cwd, timeoutMs, secrets }) {
     let buf = '', errLog = '', done = false, stage = 'init';
     const tools = [];
     let server = null, instructions = '';
+    const onAbort = () => finish({ status: 'fail', cancelled: true, error: tr('취소했어요') });
     const finish = (r) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       try { child.stdin.end(); } catch { /* closed */ }
       killTree(child);
       const log = scrub(tail(errLog), secrets);
-      resolve({ ms: Date.now() - t0, server, tools, instructions, log, ...r, error: r.error ? scrub(r.error, secrets) : undefined, hint: r.hint ?? (r.status === 'fail' ? explain(r.error, errLog) : undefined) });
+      resolve({ ms: Date.now() - t0, server, tools, instructions, log, ...r, error: r.error ? scrub(r.error, secrets) : undefined, hint: r.hint ?? (r.status === 'fail' && !r.cancelled ? explain(r.error, errLog) : undefined) });
     };
     const send = (m) => { try { child.stdin.write(`${JSON.stringify(m)}\n`); } catch { /* closed */ } };
     const timer = setTimeout(() => finish({ status: 'fail', error: stage === 'init'
       ? tr('{s}초 동안 서버가 응답하지 않았어요', { s: Math.round(timeoutMs / 1000) })
       : tr('서버가 도구 목록을 보내지 않았어요') }), timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
     child.on('error', (e) => finish({ status: 'fail', error: e.code === 'ENOENT' ? tr('{cmd} 명령을 찾을 수 없어요', { cmd: spec.command }) : e.message, hint: e.code === 'ENOENT' ? installHint(spec.command) : undefined }));
     child.on('close', (code) => finish({ status: 'fail', error: tr('서버가 바로 종료됐어요 (code {code})', { code }) }));
     child.stdin.on('error', () => {});
@@ -271,31 +278,36 @@ async function probeLegacySse(spec, { signal, secrets }) {
   } finally { stop(); signal?.removeEventListener('abort', stop); }
 }
 
-async function probeHttp(spec, { timeoutMs, secrets }) {
+async function probeHttp(spec, { timeoutMs, secrets, signal }) {
   const t0 = Date.now();
+  if (signal?.aborted) return { status: 'fail', cancelled: true, ms: 0, tools: [], server: null, error: tr('취소했어요'), log: '' };
   const ctl = new AbortController();
+  const onAbort = () => ctl.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     let r = spec.transport === 'sse' ? null : await probeStreamable(spec, { signal: ctl.signal, secrets });
     // Older servers only speak the SSE transport: a POST there is usually 404/405 or not JSON-RPC at all.
-    if (!r || (r.status === 'fail' && (r.http === 404 || r.http === 405 || r.http === 400 || /sse\/?$/i.test(new URL(spec.url).pathname)))) {
+    if (!signal?.aborted && (!r || (r.status === 'fail' && (r.http === 404 || r.http === 405 || r.http === 400 || /sse\/?$/i.test(new URL(spec.url).pathname))))) {
       const s = await probeLegacySse(spec, { signal: ctl.signal, secrets }).catch((e) => ({ status: 'fail', error: e.message }));
       if (s.status !== 'fail' || !r) r = s;
     }
+    if (signal?.aborted) return { status: 'fail', cancelled: true, ms: Date.now() - t0, tools: [], server: null, error: tr('취소했어요'), log: '' };
     return { ms: Date.now() - t0, tools: [], server: null, ...r, error: r.error ? scrub(r.error, secrets) : undefined, hint: r.hint ?? (r.status === 'fail' ? explain(r.error) : undefined), body: undefined, log: r.body || '' };
   } catch (e) {
+    if (signal?.aborted) return { status: 'fail', cancelled: true, ms: Date.now() - t0, tools: [], server: null, error: tr('취소했어요'), log: '' };
     const msg = ctl.signal.aborted ? tr('{s}초 동안 서버가 응답하지 않았어요', { s: Math.round(timeoutMs / 1000) }) : (e.cause?.code || e.cause?.message || e.message);
     return { status: 'fail', ms: Date.now() - t0, tools: [], server: null, error: scrub(msg, secrets), hint: explain(`${e.message} ${e.cause?.code || ''} ${e.cause?.message || ''}`), log: '' };
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); }
 }
 
 /**
  * spec: { transport: 'stdio'|'http'|'sse', command, args, env, url, headers }
  * -> { status: 'ok'|'auth'|'fail', ms, server: {name, version}|null, tools: [name], instructions, error?, hint?, log, missing? }
  */
-export async function probeServer(spec, { cwd = HOME, timeoutMs, secrets = [] } = {}) {
+export async function probeServer(spec, { cwd = HOME, timeoutMs, secrets = [], signal } = {}) {
   const all = [...secrets, ...Object.values(spec.env || {}), ...Object.values(spec.headers || {}).map((v) => String(v).replace(/^(Bearer|Basic|Token)\s+/i, ''))];
-  if (spec.transport === 'stdio') return probeStdio(spec, { cwd, timeoutMs: timeoutMs || 90_000, secrets: all });
+  if (spec.transport === 'stdio') return probeStdio(spec, { cwd, timeoutMs: timeoutMs || 90_000, secrets: all, signal });
   if (!/^https?:\/\//i.test(spec.url || '')) return { status: 'fail', ms: 0, tools: [], error: tr('URL이 올바르지 않아요') };
-  return probeHttp(spec, { timeoutMs: timeoutMs || 25_000, secrets: all });
+  return probeHttp(spec, { timeoutMs: timeoutMs || 25_000, secrets: all, signal });
 }
