@@ -1106,6 +1106,8 @@
  "설정 파일로 확인": "checked via its config file",
  "서버를 실행해서 도구 목록을 받아보는 중…": "Starting the server and asking for its tools…",
  "{name} 등록하고 테스트하는 중…": "Adding and testing {name}…",
+ "MCP 등록 요청을 보내는 중…": "Submitting the MCP installation request…",
+ "등록 요청 결과를 받지 못했어요. 다시 시도하기 전에 MCP 목록을 확인해주세요.": "Baton didn't receive the installation response. Check the MCP list before trying again.",
  "서버를 직접 실행해 보고, CLI마다 등록한 뒤 잘 보이는지 확인해요": "Runs the server itself, adds it to each CLI, then checks each CLI sees it",
  "연결 테스트에 실패해서 아직 아무 데도 등록하지 않았어요": "The connection test failed, so nothing has been added yet",
  "{name} 연결됐어요": "{name} is connected",
