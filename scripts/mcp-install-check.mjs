@@ -378,6 +378,9 @@ try {
   const appSrc = read(fileURLToPath(new URL('../public/app.js', import.meta.url)));
   assert(/const\s+mcpText\s*=/.test(appSrc), 'public/app.js defines mcpText used by drawResult');
   assert(/const\s+skillText\s*=/.test(appSrc), 'public/app.js defines skillText used by skill try cards');
+  assert(appSrc.includes('id="mcpterm"') && appSrc.includes("$('#mcpterm').onclick"), 'MCP list exposes terminal install card wired to TERM.open');
+  assert(appSrc.includes('id="mndirectform"') && appSrc.includes('id="mnpastewrap"'), 'MCP direct tab renders inline config form with collapsible quick-paste helper');
+  assert(!appSrc.includes('id="mnmanual"'), 'legacy blank-form detour button is removed from direct tab');
 
   // ---- Claude Code plugin usage matching avoids ghost "unlisted" duplicates
   const { matchesUsageServer } = await import('../server/mcp.js');
