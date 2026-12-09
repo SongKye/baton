@@ -1873,6 +1873,15 @@ export function createRoutinesUI(ctx) {
           <p class="small muted">${t('세션에서 답하면 이 단계가 계속 진행돼요.')}</p>
           ${sk ? `<div class="rt-banner-acts"><a class="btn sm primary" href="${sessHref(sk)}">${t('세션에서 답변하기')}</a></div>` : ''}
         </div>`;
+      } else if (run.status === 'running' && run.pauseReason === 'waiting_approval') {
+        const sk = det.sessionKey || '';
+        const detail = det.summary ? `${det.tool || 'tool'}: ${det.summary}` : (det.tool || '');
+        bannerHtml = `<div class="card rt-banner warn">
+          <b>${glyph('lock', 'inl')}${t('도구 실행 승인을 기다리고 있어요')}</b>
+          ${detail ? `<p class="small"><code>${esc(detail)}</code></p>` : ''}
+          <p class="small muted">${t('세션에서 허용하거나 거절하면 이 단계가 계속 진행돼요.')}</p>
+          ${sk ? `<div class="rt-banner-acts"><a class="btn sm primary" href="${sessHref(sk)}">${t('세션에서 승인하기')}</a></div>` : ''}
+        </div>`;
       } else if (run.status === 'interrupted' || run.status === 'failed') {
         const latest = curAttempts.at(-1);
         const links = latest?.artifacts || [];

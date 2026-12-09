@@ -342,6 +342,11 @@ async function child(tool) {
           questions++;
           runner.answerRun(run.id, ev.requestId, Object.fromEntries(ev.questions.map((q) => [q.question, options.answer])));
         }
+        if (ev.t === 'approval') {
+          runner.respondApproval(run.id, ev.requestId, options.approve
+            ? { behavior: 'allow', scope: 'once' }
+            : { behavior: 'deny', reason: 'Non-interactive smoke test cannot approve tools.' });
+        }
         if (ev.t !== 'done') return;
         clearTimeout(timer);
         if (!ev.ok) return reject(new Error(`run failed: ${ev.error || 'unknown'}${run.stderr ? `\nstderr: ${run.stderr.slice(-600)}` : ''}`));

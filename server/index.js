@@ -9,7 +9,7 @@ import { ROOT, HOME, DAY, clip, shortHome } from './util.js';
 import * as store from './store.js';
 import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, getSessionLiveState, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
 import { gitInfo, gitDirtyCount, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
-import { startRun, getRun, stopRun, answerRun, listRuns, publicRun, runTitle, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
+import { startRun, getRun, stopRun, answerRun, respondApprovalResult, getPendingApprovalInput, listRuns, publicRun, runTitle, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
 import { permissionCatalogs, isValidPerm, normalizePerm, permTier, readCliPermConfig, writeCliPermConfig } from './permissions.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
@@ -645,6 +645,22 @@ route('POST', '/api/workspaces/remove', async (req) => {
 route('GET', '/api/runs', async () => ({ runs: listRuns() }));
 route('POST', '/api/runs/:id/stop', async (req, url, { id }) => ({ ok: stopRun(id) }));
 route('POST', '/api/runs/:id/answer', async (req, url, { id }) => { const b = await body(req); return answerRun(id, String(b.requestId || ''), b.answers && typeof b.answers === 'object' ? b.answers : null) ? { ok: true } : [409, { error: tr('이미 답했거나 끝난 질문이에요') }]; });
+route('GET', '/api/runs/:id/approval/:requestId', async (req, url, { id, requestId }) => {
+  let reqId;
+  try { reqId = decodeURIComponent(requestId); } catch { return [400, { error: tr('잘못된 요청이에요') }]; }
+  const data = getPendingApprovalInput(id, reqId);
+  return data || [404, { error: tr('이미 처리했거나 끝난 승인 요청이에요') }];
+});
+route('POST', '/api/runs/:id/approval', async (req, url, { id }) => {
+  const b = await body(req);
+  const behavior = b?.behavior === 'allow' || b?.behavior === 'deny' ? b.behavior : null;
+  if (!behavior) return [400, { error: tr('허용 또는 거절을 선택해주세요') }];
+  const scope = b.scope == null ? 'once' : String(b.scope);
+  const destination = typeof b.destination === 'string' && b.destination ? b.destination : null;
+  const reason = typeof b.reason === 'string' ? b.reason : '';
+  const r = respondApprovalResult(id, String(b.requestId || ''), { behavior, scope, destination, reason });
+  return r.ok ? { ok: true } : [r.status || 409, { error: r.error, ...(r.code ? { code: r.code } : {}) }];
+});
 
 route('GET', '/api/projects', async () => {
   const projects = await projectsList();
@@ -1468,6 +1484,14 @@ bus.on('run_ask', (run) => {
   const q = run.pendingAsk?.input?.questions?.[0]?.question || run.deferredAsk?.questions?.[0]?.question || '';
   const url = run.sessionId ? `/#/s/${run.tool}/${encodeURIComponent(run.sessionId)}` : '/#/';
   notify({ kind: 'ask', title: fromLine(run.tool, run.model), body: `❓ ${clip(runTitle(run) || run.prompt, 40)}\n${clip(q, 140)}`, url, tag: `ask-${run.sessionId || run.id}` }).catch(() => {});
+});
+bus.on('run_approval', (run, approval) => {
+  if (run.listeners.size > 0 || !runNotifies(run)) return;
+  const tool = approval?.tool || 'tool';
+  const summary = approval?.summary || '';
+  const detail = summary ? `${tool}: ${summary}` : tool;
+  const url = run.sessionId ? `/#/s/${run.tool}/${encodeURIComponent(run.sessionId)}` : '/#/';
+  notify({ kind: 'approval', title: fromLine(run.tool, run.model), body: `🔐 ${clip(runTitle(run) || run.prompt, 40)}\n${tr('권한 승인 필요')} · ${clip(detail, 120)}`, url, tag: `approval-${run.sessionId || run.id}` }).catch(() => {});
 });
 
 // ---------- remember how a session's last run ended (limit / blocked / error / pending MCP ask) until the next run ----------

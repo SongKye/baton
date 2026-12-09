@@ -105,6 +105,11 @@ function respond(prompt) {
   } else if (prompt.includes('__WAIT_SLOW__')) {
     setTimeout(() => finish(true, 'SLOW_DONE'), 150);
     return;
+  } else if (prompt.includes('__LIVE_APPROVAL_MULTI__')) {
+    emit({ type: 'control_request', request_id: 'rt-appr-a', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-a', input: { command: 'echo cmd-A' } } });
+    emit({ type: 'control_request', request_id: 'rt-appr-b', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-b', input: { command: 'echo cmd-B' } } });
+    emit({ type: 'control_request', request_id: 'rt-ask-q', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Confirm deploy?', header: 'Deploy', options: [{ label: 'Yes' }] }] } } });
+    return;
   }
   finish(ok, out);
 }
@@ -123,10 +128,19 @@ function finish(ok, out) {
   }
 }
 if (tool === 'claude' && args.includes('--input-format')) {
+  let multiReplies = 0;
+  let waitingMulti = false;
   const rl = readline.createInterface({ input: process.stdin });
   rl.on('line', (line) => {
     const m = JSON.parse(line);
-    if (m.type === 'user') { rl.close(); process.stdin.destroy(); respond(m.message.content[0].text); }
+    if (m.type === 'user') {
+      const txt = m.message.content[0].text;
+      if (txt.includes('__LIVE_APPROVAL_MULTI__')) { waitingMulti = true; respond(txt); }
+      else { rl.close(); process.stdin.destroy(); respond(txt); }
+    } else if (m.type === 'control_response' && waitingMulti) {
+      multiReplies++;
+      if (multiReplies >= 3) { rl.close(); process.stdin.destroy(); finish(true, 'MULTI_RESOLVED'); }
+    }
   });
 } else {
   let buf = '';
@@ -410,6 +424,34 @@ if (tool === 'claude' && args.includes('--input-format')) {
   assert.equal(answered.status, 'completed');
   assert.equal(answered.steps[0].outputText, 'ANSWERED_RESULT_42');
   assert(answered.steps[1].renderedPrompt.includes('ANSWERED_RESULT_42'));
+
+  // 8g-2. Parallel live approvals + blocking question recompute routine banner from remaining pending items.
+  {
+    const { answerRun, respondApprovalResult } = await import('../server/runner.js');
+    const rt = routines.createRoutine({
+      name: 'Parallel Approvals Banner',
+      steps: [{ name: 'Run', tool: 'claude', perm: 'auto', sessionMode: 'new', prompt: '__LIVE_APPROVAL_MULTI__' }],
+    });
+    const started = await routines.startRoutineRun(rt.id, { cwd: repoDir, inputs: {} });
+    const waitingQ = await waitForRun(started.id, (r) => r.pauseReason === 'waiting_answer');
+    const runId = waitingQ.steps[0].runId;
+    assert.equal(waitingQ.pauseDetail?.question, 'Confirm deploy?');
+    // Resolve approval B first: blocking question is still active so waiting_answer stays.
+    assert.equal(respondApprovalResult(runId, 'rt-appr-b', { behavior: 'allow', scope: 'once' }).ok, true);
+    let cur = routines.getRoutineRun(started.id);
+    assert.equal(cur.pauseReason, 'waiting_answer');
+    assert.equal(cur.pauseDetail?.question, 'Confirm deploy?');
+    // Answer the blocking question: banner must switch to remaining approval A (not already-resolved B!).
+    assert.equal(answerRun(runId, 'rt-ask-q', { 'Confirm deploy?': 'Yes' }), true);
+    cur = routines.getRoutineRun(started.id);
+    assert.equal(cur.pauseReason, 'waiting_approval');
+    assert.equal(cur.pauseDetail?.summary, 'echo cmd-A');
+    // Resolve remaining approval A: banner clears and routine finishes.
+    assert.equal(respondApprovalResult(runId, 'rt-appr-a', { behavior: 'allow', scope: 'once' }).ok, true);
+    const doneMulti = await settle(started.id);
+    assert.equal(doneMulti.status, 'completed');
+    assert.equal(doneMulti.pauseReason, null);
+  }
 
   // 8h. Antigravity gets the prompt on the command line: its handoff budget is smaller and "full" isn't offered.
   assert(routines.handoffBudget('agy') < routines.handoffBudget('claude'));

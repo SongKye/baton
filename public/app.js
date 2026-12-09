@@ -1,6 +1,6 @@
 // Baton — mobile-first PWA front-end (no build step).
 import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=5';
-import { createRoutinesUI } from './routines.js?v=9';
+import { createRoutinesUI } from './routines.js?v=10';
 import { createTerminalDock } from './terminal.js?v=4';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
 import { parseServerProposal } from './server-card-parser.js?v=1';
@@ -1021,6 +1021,7 @@ function attentionInfo(att) {
   if (!att?.kind) return null;
   if (att.kind === 'question') return { label: t('질문 대기'), glyph: 'helpCircle', cls: 'ask', fallback: t('AI가 답변을 기다리고 있어요') };
   if (att.kind === 'permission') {
+    if (att.live) return { label: t('승인 대기'), glyph: 'lock', cls: 'ask', fallback: t('도구 실행 승인을 기다리고 있어요') };
     if (att.fullBlocked) return { label: t('실행 차단'), glyph: 'lock', cls: 'warn', fallback: t('전체 허용에서도 CLI 정책에 막힌 작업이 있어요') };
     return { label: t('권한 필요'), glyph: 'lock', cls: 'warn', fallback: t('권한이 없어 실행하지 못한 작업이 있어요') };
   }
@@ -1037,7 +1038,7 @@ function sessionRow(s, { showProject = true, focusAttention = false } = {}) {
   const flags = [];
   const attInfo = attentionInfo(s.attention);
   if (attInfo) flags.push(attentionFlag(s.attention));
-  if (s.running && s.attention?.kind !== 'question') flags.push(`<span class="flag run">${t('응답 중')}</span>`);
+  if (s.running && !s.attention?.live) flags.push(`<span class="flag run">${t('응답 중')}</span>`);
   else if (!s.running && s.terminal && s.background) flags.push(`<span class="flag warn">${t('백그라운드에서 작업 중')}</span>`);
   else if (!s.running && s.terminal) flags.push(`<span class="flag warn">${s.terminal === 'busy' ? t('PC에서 작업 중') : t('PC에서 열림')}</span>`);
   if (s.automated) flags.push(`<span class="flag">${t('자동')}</span>`);
@@ -3716,14 +3717,17 @@ function liveRun(container, runId, { onSession, onDone } = {}) {
   container.append(el);
   drawRunPill();
   const segs = []; // {type:'text', text, el} | {type:'tools', items, el}
-  let lastI = -1, es = null, closed = false, started = Date.now(), thinking = false, rafPending = false, waiting = false;
+  let lastI = -1, es = null, closed = false, started = Date.now(), thinking = false, rafPending = false, waitingAsk = false;
   const asks = new Map();
+  const approvals = new Map();
+  const openApprovals = new Set();
   const status = document.createElement('div');
   status.className = 'live-status';
   el.append(status);
   const timer = setInterval(() => drawStatus(), 1000);
   function drawStatus() {
-    status.innerHTML = `<div class="spinner"></div><span>${waiting ? t('답을 기다리는 중') : thinking ? t('생각하는 중') : t('응답 중')}</span><span class="timer">${fmtDur(Date.now() - started)}</span><button class="btn sm ghost stop">${t('중지')}</button>`;
+    const label = openApprovals.size ? t('승인을 기다리는 중') : waitingAsk ? t('답을 기다리는 중') : thinking ? t('생각하는 중') : t('응답 중');
+    status.innerHTML = `<div class="spinner"></div><span>${label}</span><span class="timer">${fmtDur(Date.now() - started)}</span><button class="btn sm ghost stop">${t('중지')}</button>`;
     $('.stop', status).onclick = async () => { await api(`/api/runs/${runId}/stop`, { method: 'POST' }).catch(() => {}); };
   }
   drawStatus();
@@ -3799,14 +3803,31 @@ function liveRun(container, runId, { onSession, onDone } = {}) {
         const card = askCard(runId, ev);
         el.insertBefore(card, status);
         asks.set(ev.requestId, card);
-        waiting = true; drawStatus();
+        waitingAsk = true; drawStatus();
         setTimeout(() => card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
       }
     } else if (ev.t === 'ask_done') {
-      asks.get(ev.requestId)?.answered(ev.answers);
-      waiting = false; drawStatus();
+      asks.get(ev.requestId)?.answered(ev.canceled ? undefined : ev.answers);
+      waitingAsk = false; drawStatus();
+    } else if (ev.t === 'approval') {
+      thinking = false;
+      if (!approvals.has(ev.requestId)) {
+        const card = approvalCard(runId, ev);
+        el.insertBefore(card, status);
+        approvals.set(ev.requestId, card);
+        openApprovals.add(ev.requestId);
+        drawStatus();
+        setTimeout(() => card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
+      }
+    } else if (ev.t === 'approval_done') {
+      approvals.get(ev.requestId)?.resolved(ev);
+      openApprovals.delete(ev.requestId);
+      drawStatus();
     } else if (ev.t === 'done') {
+      waitingAsk = false;
+      openApprovals.clear();
       for (const c of asks.values()) c.answered?.(undefined);
+      for (const c of approvals.values()) c.resolved?.(null);
       finish(ev);
     }
   };
@@ -3947,6 +3968,259 @@ function askCard(runId, ev) {
         : Object.entries(ans).map(([q, a]) => `<div class="ask-ans"><span>${esc(q)}</span><b>${esc(a)}</b></div>`).join('');
     card.innerHTML = `<div class="ask-top">✓ ${t('AI의 질문')}</div>${rows}`;
     card.answered = () => {};
+  };
+  return card;
+}
+
+function approvalModeLabel(mode) {
+  if (mode === 'acceptEdits') return t('파일 수정 자동 허용');
+  if (mode === 'bypassPermissions') return t('전체 허용');
+  if (mode === 'plan') return t('계획 모드');
+  if (mode === 'default') return t('기본 모드');
+  return mode || '';
+}
+
+function approvalDestLabel(dest) {
+  if (dest === 'userSettings') return t('사용자 설정에 항상 허용');
+  if (dest === 'projectSettings') return t('프로젝트 공유 설정에 허용');
+  return t('이 프로젝트에서 항상 허용');
+}
+
+function approvalSuggestionLabels(list) {
+  const labels = [];
+  for (const s of list || []) {
+    if (!s || typeof s !== 'object') continue;
+    if (Array.isArray(s.rules)) for (const r of s.rules) if (r) labels.push(String(r));
+    if (Array.isArray(s.directories)) for (const d of s.directories) if (d) labels.push(`${t('폴더')}: ${d}`);
+    if (s.mode) labels.push(approvalModeLabel(s.mode));
+  }
+  return [...new Set(labels)];
+}
+
+function approvalSuggestionMeta(ev) {
+  const list = Array.isArray(ev?.suggestions) ? ev.suggestions : [];
+  const turnLabels = approvalSuggestionLabels(list);
+  const singleMode = list.length === 1 && list[0]?.type === 'setMode' ? list[0].mode : '';
+  const turnLabel = singleMode === 'acceptEdits'
+    ? t('이번 응답 중 파일 수정 자동 허용')
+    : singleMode === 'bypassPermissions'
+      ? t('이번 응답 중 전체 허용')
+      : t('이번 응답 중 허용');
+
+  let alwaysOptions = [];
+  if (!ev?.suppressAlwaysAllow) {
+    if (Array.isArray(ev?.alwaysOptions)) {
+      alwaysOptions = ev.alwaysOptions
+        .filter((o) => o && typeof o.destination === 'string' && Array.isArray(o.suggestions) && o.suggestions.length)
+        .map((o) => ({ destination: o.destination, label: approvalDestLabel(o.destination), labels: approvalSuggestionLabels(o.suggestions) }));
+    } else {
+      const dests = [...new Set(list.filter((s) => ['localSettings', 'projectSettings', 'userSettings'].includes(s?.destination)).map((s) => s.destination))];
+      alwaysOptions = dests.map((dest) => ({
+        destination: dest,
+        label: approvalDestLabel(dest),
+        labels: approvalSuggestionLabels(list.filter((s) => s?.destination === dest)),
+      }));
+    }
+  }
+  return { hasTurn: list.length > 0, turnLabels, turnLabel, alwaysOptions };
+}
+
+function approvalInputHtml(ev, { expandDetails = false } = {}) {
+  const tool = ev.tool || 'tool';
+  const input = ev.input && typeof ev.input === 'object' && !Array.isArray(ev.input) ? ev.input : {};
+  const keys = Object.keys(input);
+  const parts = [];
+  let shownPrimary = false;
+  let extraKeys = keys;
+  const openAttr = expandDetails ? ' open' : '';
+
+  if (tool === 'Bash' && typeof input.command === 'string' && input.command.trim()) {
+    parts.push(`<pre class="appr-code">${esc(input.command)}</pre>`);
+    shownPrimary = true;
+    extraKeys = keys.filter((k) => k !== 'command' && k !== 'description');
+  } else if ((tool === 'Edit' || tool === 'MultiEdit') && typeof input.file_path === 'string' && input.file_path) {
+    parts.push(`<div class="appr-target-row"><code class="appr-target">${esc(input.file_path)}</code></div>`);
+    shownPrimary = true;
+    if (input.replace_all === true) {
+      parts.push(`<div class="appr-meta"><b>${t('치환 범위')}</b> ${t('파일 내 모든 일치 항목')} (<code>replace_all</code>)</div>`);
+    }
+    if (typeof input.old_string === 'string' || typeof input.new_string === 'string') {
+      const oldLines = input.old_string ? input.old_string.split('\n').map((l) => `- ${l}`).join('\n') : '';
+      const newLines = input.new_string ? input.new_string.split('\n').map((l) => `+ ${l}`).join('\n') : '';
+      const diffText = [oldLines, newLines].filter(Boolean).join('\n');
+      if (diffText) parts.push(`<details class="appr-details"${openAttr}><summary>${t('변경 내용 미리보기')}</summary><pre>${esc(diffText)}</pre></details>`);
+      const hiddenKeys = ['file_path', 'old_string', 'new_string', ...(typeof input.replace_all === 'boolean' ? ['replace_all'] : [])];
+      extraKeys = keys.filter((k) => !hiddenKeys.includes(k));
+    } else {
+      extraKeys = keys.filter((k) => k !== 'file_path');
+    }
+  } else if (tool === 'Write' && typeof input.file_path === 'string' && input.file_path) {
+    parts.push(`<div class="appr-target-row"><code class="appr-target">${esc(input.file_path)}</code></div>`);
+    shownPrimary = true;
+    if (typeof input.content === 'string') {
+      if (input.content) parts.push(`<details class="appr-details"${openAttr}><summary>${t('작성 내용 미리보기')}</summary><pre>${esc(input.content)}</pre></details>`);
+      else parts.push(`<div class="appr-meta"><b>${t('작성 내용')}</b> ${t('(빈 파일)')}</div>`);
+    }
+    extraKeys = keys.filter((k) => k !== 'file_path' && k !== 'content');
+  } else if (tool === 'WebFetch' && typeof input.url === 'string' && input.url) {
+    parts.push(`<div class="appr-target-row"><code class="appr-target">${esc(input.url)}</code></div>`);
+    shownPrimary = true;
+    extraKeys = keys.filter((k) => k !== 'url');
+  } else if (ev.summary) {
+    parts.push(`<pre class="appr-code">${esc(ev.summary)}</pre>`);
+    shownPrimary = true;
+  }
+
+  if (ev.description && ev.description !== ev.summary) {
+    parts.push(`<div class="appr-meta">${esc(ev.description)}</div>`);
+  }
+  if (ev.blockedPath) {
+    parts.push(`<div class="appr-meta"><b>${t('보호 경로')}</b> <code>${esc(ev.blockedPath)}</code></div>`);
+  }
+  if (ev.reason) {
+    parts.push(`<div class="appr-meta"><b>${t('사유')}</b> ${esc(ev.reason)}</div>`);
+  }
+  if (keys.length && (!shownPrimary || extraKeys.length > 0)) {
+    parts.push(`<details class="appr-details"${openAttr}><summary>${t('요청 인자 보기')}</summary><pre>${esc(JSON.stringify(input, null, 2))}</pre></details>`);
+  }
+  return parts.join('');
+}
+
+/** Claude Code live tool permission prompt during a run: responds via /api/runs/:id/approval -> stdin control_response. */
+function approvalCard(runId, ev) {
+  const card = document.createElement('div');
+  card.className = 'appr-card';
+  const toolTitle = ev.displayName || ev.tool || 'tool';
+  const sug = approvalSuggestionMeta(ev);
+  const fullNote = ev.perm === 'full'
+    ? `<div class="appr-full-note">${t('전체 허용 모드에서도 CLI 보호 정책 확인이 필요한 요청이에요')}</div>`
+    : '';
+  const sugRows = [];
+  if (sug.alwaysOptions.length) {
+    for (const opt of sug.alwaysOptions) {
+      if (opt.labels.length) {
+        sugRows.push(`<div class="appr-sug"><span class="appr-sug-lbl">${esc(opt.label)}</span><span class="appr-sug-vals">${opt.labels.map((x) => `<code>${esc(x)}</code>`).join(' ')}</span></div>`);
+      }
+    }
+    const alwaysSet = new Set(sug.alwaysOptions.flatMap((o) => o.labels));
+    const hasExtraTurn = sug.turnLabels.some((x) => !alwaysSet.has(x));
+    if (hasExtraTurn && sug.turnLabels.length) {
+      sugRows.push(`<div class="appr-sug"><span class="appr-sug-lbl">${esc(sug.turnLabel)}</span><span class="appr-sug-vals">${sug.turnLabels.map((x) => `<code>${esc(x)}</code>`).join(' ')}</span></div>`);
+    }
+  } else if (sug.hasTurn && sug.turnLabels.length) {
+    sugRows.push(`<div class="appr-sug"><span class="appr-sug-lbl">${esc(sug.turnLabel)}</span><span class="appr-sug-vals">${sug.turnLabels.map((x) => `<code>${esc(x)}</code>`).join(' ')}</span></div>`);
+  }
+  const truncHtml = ev.inputTruncated
+    ? `<div class="appr-trunc" data-ref="trunc"><span>⚠️ ${t('입력이 길어 일부가 생략됐어요. 실행할 전체 내용을 확인한 뒤 허용할 수 있어요.')}</span><button type="button" class="btn sm" data-act="load-full">${t('전체 내용 불러오기')}</button></div>`
+    : '';
+  card.innerHTML = `<div class="appr-top"><span>🔐 ${t('권한 승인이 필요해요')}</span><span class="appr-tool">${esc(toolTitle)}</span></div>
+    ${fullNote}
+    <div class="appr-body" data-ref="body">${approvalInputHtml(ev)}</div>
+    ${truncHtml}
+    ${sugRows.join('')}
+    <input class="appr-reason" placeholder="${t('거절 시 사유나 대안 입력 (선택 · Enter로 거절)')}" autocomplete="off">
+    <div class="appr-act">
+      <button type="button" class="btn sm ghost danger" data-act="deny">${t('거절')}</button>
+      <span class="sp"></span>
+      ${sug.alwaysOptions.map((opt) => `<button type="button" class="btn sm ghost" data-act="always" data-dest="${esc(opt.destination)}">${esc(opt.label)}</button>`).join('')}
+      ${sug.hasTurn ? `<button type="button" class="btn sm" data-act="session">${esc(sug.turnLabel)}</button>` : ''}
+      <button type="button" class="btn sm primary" data-act="once">${t('이번 한 번 허용')}</button>
+    </div>`;
+
+  let busy = false;
+  let done = false;
+  let truncated = Boolean(ev.inputTruncated);
+  let loadingFull = false;
+  const inp = $('.appr-reason', card);
+  const allowButtons = () => $$('[data-act="once"], [data-act="session"], [data-act="always"]', card);
+  const syncDisabled = () => {
+    const allDisabled = busy || done;
+    $$('button, input', card).forEach((x) => { x.disabled = allDisabled; });
+    if (!allDisabled) {
+      if (truncated) allowButtons().forEach((b) => { b.disabled = true; });
+      const loadBtn = $('[data-act="load-full"]', card);
+      if (loadBtn) loadBtn.disabled = loadingFull;
+    }
+  };
+  syncDisabled();
+
+  const loadFullBtn = $('[data-act="load-full"]', card);
+  if (loadFullBtn) {
+    loadFullBtn.onclick = async () => {
+      if (loadingFull || busy || done) return;
+      loadingFull = true;
+      syncDisabled();
+      try {
+        const full = await api(`/api/runs/${runId}/approval/${encodeURIComponent(ev.requestId)}`);
+        if (done || !card.isConnected) return;
+        ev.input = full.input;
+        ev.inputTruncated = false;
+        truncated = false;
+        loadingFull = false;
+        const bodyEl = $('[data-ref="body"]', card);
+        if (bodyEl) bodyEl.innerHTML = approvalInputHtml(ev, { expandDetails: true });
+        $('[data-ref="trunc"]', card)?.remove();
+        syncDisabled();
+      } catch (e) {
+        loadingFull = false;
+        if (!done && card.isConnected) { syncDisabled(); toast(e.message, true); }
+      }
+    };
+  }
+
+  const submit = async (behavior, scope = 'once', destination = null) => {
+    if (busy || done) return;
+    if (behavior === 'allow' && truncated) return;
+    busy = true;
+    syncDisabled();
+    const reason = behavior === 'deny' ? inp.value.trim() : '';
+    try {
+      await api(`/api/runs/${runId}/approval`, {
+        body: {
+          requestId: ev.requestId,
+          behavior,
+          scope,
+          ...(destination ? { destination } : {}),
+          ...(reason ? { reason } : {}),
+        },
+      });
+    } catch (e) {
+      busy = false;
+      if (!done && card.isConnected) { syncDisabled(); toast(e.message, true); }
+    }
+  };
+  $('[data-act="once"]', card).onclick = () => submit('allow', 'once');
+  const sessionBtn = $('[data-act="session"]', card);
+  if (sessionBtn) sessionBtn.onclick = () => submit('allow', 'session');
+  $$('[data-act="always"]', card).forEach((btn) => { btn.onclick = () => submit('allow', 'always', btn.dataset.dest || null); });
+  $('[data-act="deny"]', card).onclick = () => submit('deny');
+  inp.onkeydown = (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    submit('deny');
+  };
+
+  card.resolved = (res) => {
+    if (done) return;
+    done = true;
+    card.classList.add('done');
+    const summaryText = ev.summary || (ev.tool === 'Bash' && ev.input?.command) || ev.input?.file_path || '';
+    const summaryRow = summaryText ? `<code class="appr-done-cmd">${esc(String(summaryText).slice(0, 220))}</code>` : '';
+    if (!res) {
+      card.innerHTML = `<div class="appr-top"><span>🔒 ${t('권한 승인 요청')} · ${esc(toolTitle)}</span></div><div class="small muted">${t('응답이 끝나서 닫혔어요')}</div>`;
+    } else if (res.behavior === 'canceled') {
+      card.innerHTML = `<div class="appr-top"><span>🔒 ${t('권한 승인 요청')} · ${esc(toolTitle)}</span></div>${summaryRow}<div class="small muted">${t('요청이 취소됐어요')}</div>`;
+    } else if (res.behavior === 'allow') {
+      const scopeText = res.scope === 'always'
+        ? (res.destination === 'userSettings' ? t('사용자 설정 저장') : res.destination === 'projectSettings' ? t('프로젝트 설정 저장') : t('프로젝트 규칙 저장'))
+        : res.scope === 'session' ? t('이번 응답 중') : t('이번 한 번');
+      card.classList.add('ok');
+      card.innerHTML = `<div class="appr-top"><span>✓ ${t('허용했어요')} (${esc(scopeText)}) · ${esc(toolTitle)}</span></div>${summaryRow}`;
+    } else {
+      card.classList.add('denied');
+      card.innerHTML = `<div class="appr-top"><span>✕ ${t('거절했어요')} · ${esc(toolTitle)}</span></div>${summaryRow}${res.reason ? `<div class="small muted">${t('사유')}: ${esc(res.reason)}</div>` : ''}`;
+    }
+    card.resolved = () => {};
   };
   return card;
 }
@@ -9483,8 +9757,11 @@ function outcomeCard(session, o, lim, { deniedOpen = false } = {}) {
     const effectivePerm = o.perm || session?.lastPerm || null;
     const hasCfg = Boolean(permConfigOf(session.tool));
     if (effectivePerm === 'full') {
+      const fullHint = session.tool === 'claude'
+        ? t('실행 중 승인 창을 띄울 수 없는 CLI 보호 정책이나 거부(deny) 규칙에 의해 차단됐어요. 사용자 전역 설정이나 이 프로젝트 폴더의 설정 규칙을 확인해 주세요.')
+        : t('Baton은 아직 실행 중 개별 승인 팝업을 띄우지 못해요. 사용자 전역 설정이나 이 프로젝트 폴더의 설정 규칙·보호 경로를 확인하거나, 터미널에서 직접 실행해 주세요.');
       return `<div class="done-card denied oc">${close}<div>${t('🔒 전체 허용 모드에서도 CLI 보호 정책이나 설정 규칙에 막힌 작업이 있어요')}${!detailList && fallbackTools ? `: <b>${esc(fallbackTools)}</b>` : ''}${when}</div>${detailList}
-        <div class="oc-hint">${t('Baton은 아직 실행 중 개별 승인 팝업을 띄우지 못해요. 사용자 전역 설정이나 이 프로젝트 폴더의 설정 규칙·보호 경로를 확인하거나, 터미널에서 직접 실행해 주세요.')}</div>
+        <div class="oc-hint">${fullHint}</div>
         ${hasCfg ? `<div class="row"><button class="btn sm" data-open-perm-cfg>${t('사용자 전역 설정 파일 보기')}</button></div>` : ''}</div>`;
     }
     if (!effectivePerm) {

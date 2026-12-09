@@ -47,6 +47,11 @@ export function attentionOf(s, { run = null, pendingAsk = null, outcome = null, 
       const at = run.pendingAsk?.at || run.deferredAsk?.at || run.startedAt || Date.now();
       return { kind: 'question', detail: oneLineClip(qs[0]?.question), at, live: true };
     }
+    const appr = run.pendingApprovals?.size ? run.pendingApprovals.values().next().value : null;
+    if (appr) {
+      const detail = appr.summary ? `${appr.tool}: ${appr.summary}` : appr.tool;
+      return { kind: 'permission', detail: oneLineClip(detail), at: appr.at || run.startedAt || Date.now(), live: true };
+    }
     return null;
   }
   if (pendingAsk?.questions?.length) {

@@ -24,7 +24,7 @@ ${extract('function toolsHtml(', 'function msgsHtml(')}
 ${extract('function liveRun(', 'function chatLayout(')}
 window.finishedCount = 0;
 window.live = liveRun(document.querySelector('#chat'), new URL(location.href).searchParams.get('run'), {onDone: ev => {window.final = ev; window.finishedCount++;}});`;
-  const requests = [], answers = [], streams = new Map();
+  const requests = [], answers = [], approvals = [], streams = new Map();
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://local');
     if (url.pathname === '/client.js') { res.setHeader('content-type', 'text/javascript'); res.end(client); return; }
@@ -39,6 +39,18 @@ window.live = liveRun(document.querySelector('#chat'), new URL(location.href).se
       const data = JSON.parse(body); answers.push(data);
       const ok = runner.answerRun(answer[1], data.requestId, data.answers);
       res.statusCode = ok ? 200 : 400; res.end(JSON.stringify(ok ? { ok } : { error: 'question already answered' })); return;
+    }
+    const approvalInput = url.pathname.match(/^\/api\/runs\/([^/]+)\/approval\/([^/]+)$/);
+    if (approvalInput && req.method === 'GET') {
+      const data = runner.getPendingApprovalInput(approvalInput[1], decodeURIComponent(approvalInput[2]));
+      res.statusCode = data ? 200 : 404; res.end(JSON.stringify(data || { error: 'approval not found' })); return;
+    }
+    const approval = url.pathname.match(/^\/api\/runs\/([^/]+)\/approval$/);
+    if (approval) {
+      let body = ''; for await (const b of req) body += b;
+      const data = JSON.parse(body); approvals.push(data);
+      const r = runner.respondApprovalResult(approval[1], data.requestId, data);
+      res.statusCode = r.ok ? 200 : (r.status || 409); res.end(JSON.stringify(r.ok ? { ok: true } : { error: r.error, code: r.code })); return;
     }
     res.statusCode = 404; res.end('{}');
   });
@@ -80,6 +92,52 @@ window.live = liveRun(document.querySelector('#chat'), new URL(location.href).se
       const duplicate = await fetch(`${base}api/runs/${ask.id}/answer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(answers.at(-1)) });
       assert.equal(duplicate.status, 400);
       await second.close();
+
+      // Live tool approval card: reload survival, multi-tab sync, session suggestion allow, and deny with reason
+      const appr = start('claude', 'approval', {}, { perm: 'auto' }), apprDone = finished(appr);
+      await page.goto(`${base}?run=${appr.id}`); await page.locator('.appr-card [data-act="session"]').waitFor();
+      await page.reload(); await page.locator('.appr-card [data-act="session"]').waitFor();
+      assert.equal(await page.locator('.appr-card').count(), 1, 'pending approval survives a page reload');
+      const secondAppr = await context.newPage(); secondAppr.on('pageerror', e => errors.push(e.message));
+      await secondAppr.goto(`${base}?run=${appr.id}`); await secondAppr.locator('.appr-card [data-act="session"]').waitFor();
+      const apprBefore = approvals.length;
+      await page.locator('.appr-card [data-act="session"]').click(); assert((await apprDone).ok);
+      await page.waitForFunction(() => window.final); await secondAppr.waitForFunction(() => window.final);
+      assert.equal(approvals.length, apprBefore + 1);
+      assert.equal(approvals.at(-1).behavior, 'allow');
+      assert.equal(approvals.at(-1).scope, 'session');
+      assert.equal(await secondAppr.locator('.appr-card.done.ok').count(), 1);
+      const dupAppr = await fetch(`${base}api/runs/${appr.id}/approval`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(approvals.at(-1)) });
+      assert.equal(dupAppr.status, 409);
+      await secondAppr.close();
+
+      const apprDeny = start('claude', 'approval', {}, { perm: 'auto' }), apprDenyDone = finished(apprDeny);
+      await page.goto(`${base}?run=${apprDeny.id}`); await page.locator('.appr-reason').waitFor();
+      await page.locator('.appr-reason').fill('Skip force push');
+      await page.locator('.appr-reason').press('Enter');
+      assert((await apprDenyDone).ok);
+      await page.waitForFunction(() => window.final);
+      assert.equal(await page.locator('.appr-card.done.denied').count(), 1);
+      assert((await page.locator('.appr-card.done.denied').textContent()).includes('Skip force push'));
+
+      // Truncated long input requires loading full content before allowing
+      const apprLong = start('claude', 'approval_long', {}, { perm: 'auto' }), apprLongDone = finished(apprLong);
+      await page.goto(`${base}?run=${apprLong.id}`); await page.locator('[data-act="load-full"]').waitFor();
+      assert.equal(await page.locator('.appr-card [data-act="once"]').isDisabled(), true, 'allow disabled while truncated');
+      await page.locator('[data-act="load-full"]').click();
+      await page.waitForFunction(() => document.querySelector('.appr-code')?.textContent?.includes('TAIL_MARKER_END'));
+      assert.equal(await page.locator('.appr-card [data-act="once"]').isDisabled(), false, 'allow enabled after loading full input');
+      await page.locator('.appr-card [data-act="once"]').click();
+      assert((await apprLongDone).ok);
+      await page.waitForFunction(() => window.final);
+
+      // Canceled approval closes automatically while remaining approval stays interactive
+      const apprCancel = start('claude', 'approval_cancel', {}, { perm: 'auto' }), apprCancelDone = finished(apprCancel);
+      await page.goto(`${base}?run=${apprCancel.id}`); await page.locator('.appr-card [data-act="once"]').waitFor();
+      assert.equal(await page.locator('.appr-card.done').count(), 1, 'withdrawn request is closed');
+      await page.locator('.appr-card:not(.done) [data-act="once"]').click();
+      assert((await apprCancelDone).ok);
+      await page.waitForFunction(() => window.final);
 
       const toolFile = path.join(home, `browser-tool-${viewport.width}`);
       const tool = start('claude', 'delayed-tool', { releaseFile: toolFile }), toolDone = finished(tool);
