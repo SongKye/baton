@@ -8,6 +8,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { selfIsolate } from './lib-test-home.mjs';
 
@@ -374,7 +375,7 @@ try {
   assert(!json(J('.config/opencode/opencode.json')).mcp['slow-cancel'], 'cancelled install does not write config');
 
   // ---- client regression guard: mcpText & skillText helpers used by result/done screens exist
-  const appSrc = read(path.resolve(path.dirname(new URL(import.meta.url).pathname), '../public/app.js'));
+  const appSrc = read(fileURLToPath(new URL('../public/app.js', import.meta.url)));
   assert(/const\s+mcpText\s*=/.test(appSrc), 'public/app.js defines mcpText used by drawResult');
   assert(/const\s+skillText\s*=/.test(appSrc), 'public/app.js defines skillText used by skill try cards');
 
