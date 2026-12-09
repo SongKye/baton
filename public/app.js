@@ -7994,7 +7994,9 @@ async function viewMcpNew(_, params) {
       state.job = { id: j.id, kind: 'install', startedAt: j.startedAt, back: 'review' };
       state.result = j;
       state.stage = 'installing';
-    }).catch((e) => { state.error = e.message; }).finally(() => {
+    }).catch((e) => {
+      if (e.status >= 400 && e.status < 500) state.error = e.message;
+    }).finally(() => {
       pendingMcpInstall = null;
       sessionStorage.setItem(MCP_KEY, JSON.stringify(state));
     });
