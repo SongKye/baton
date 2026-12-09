@@ -1865,6 +1865,11 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
         // answered in the chat: the step keeps going
         const cur = db.prepare('SELECT pause_reason FROM routine_runs WHERE id = ?').get(routineRunId);
         if (cur?.pause_reason === 'waiting_answer') setRunRow(routineRunId, { pause_reason: null, pause_detail: null });
+      } else if (ev.t === 'approval_done') {
+        if (!run.pendingApprovals?.size) {
+          const cur = db.prepare('SELECT pause_reason FROM routine_runs WHERE id = ?').get(routineRunId);
+          if (cur?.pause_reason === 'waiting_approval') setRunRow(routineRunId, { pause_reason: null, pause_detail: null });
+        }
       } else if (ev.t === 'text' && ev.text) {
         tracker.curBlock += ev.text;
       } else if (ev.t === 'text_end') {
@@ -2577,6 +2582,24 @@ bus.on('run_ask', (run) => {
     kind: 'routine_paused',
     title: `❓ ${tr('루틴 답변 필요')} · ${clip(runRow.routine_name, 36)}`,
     body: clip(question || tr('{n}단계에서 AI가 질문했어요', { n: tracker.stepIndex + 1 }), 140),
+  });
+});
+
+bus.on('run_approval', (run, approval) => {
+  const tracker = activeSteps.get(run.id);
+  if (!tracker || !approval) return;
+  const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(tracker.routineRunId);
+  if (!runRow || runRow.status !== 'running') return;
+  const detailText = approval.summary ? `${approval.tool}: ${approval.summary}` : approval.tool;
+  const sessionKey = run.sessionId ? `${run.tool}:${run.sessionId}` : null;
+  setRunRow(runRow.id, {
+    pause_reason: 'waiting_approval',
+    pause_detail: JSON.stringify({ stepIndex: tracker.stepIndex, sessionKey, tool: approval.tool, summary: approval.summary || '' }),
+  });
+  notifyRoutine(runRow, {
+    kind: 'routine_paused',
+    title: `🔐 ${tr('루틴 승인 필요')} · ${clip(runRow.routine_name, 36)}`,
+    body: clip(detailText || tr('{n}단계에서 권한 승인이 필요해요', { n: tracker.stepIndex + 1 }), 140),
   });
 });
 

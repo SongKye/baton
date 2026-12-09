@@ -38,9 +38,22 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   assert.equal(defQ?.live, true);
   assert.equal(defQ?.detail, 'Choose a database');
 
-  // Active run without ask hides previous outcome
+  // Live Claude tool approval
+  const liveAppr = attentionOf(base, {
+    run: {
+      startedAt: now - 5000,
+      pendingApprovals: new Map([['req-1', { tool: 'Bash', summary: 'git push --force origin main', at: now - 500 }]]),
+    },
+    outcome: { kind: 'error', error: 'old', at: now - 10_000 },
+  });
+  assert.equal(liveAppr?.kind, 'permission');
+  assert.equal(liveAppr?.live, true);
+  assert.equal(liveAppr?.detail, 'Bash: git push --force origin main');
+  assert.equal(liveAppr?.at, now - 500);
+
+  // Active run without ask or approval hides previous outcome
   assert.equal(attentionOf(base, {
-    run: { startedAt: now },
+    run: { startedAt: now, pendingApprovals: new Map() },
     outcome: { kind: 'denied', denied: ['Bash'], at: now - 1000 },
   }), null);
 

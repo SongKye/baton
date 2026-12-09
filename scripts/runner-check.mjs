@@ -178,27 +178,132 @@ if (!process.argv.includes('--child')) {
     assert((await ended).ok);
     assert.equal((await indexer.attentionList()).some((s) => s.key === `claude:${run.sessionId}`), false, 'answered run leaves the list');
   }
-  const denied = start('claude', 'deny');
-  const deniedEnd = await finished(denied);
-  assert(deniedEnd.ok);
-  assert(denied.events.some((e) => e.t === 'text' && e.text.includes('deny')));
-  assert.deepEqual(deniedEnd.denied, ['Bash']);
-  assert.equal(deniedEnd.deniedDetails?.[0]?.summary, 'git push --force origin main');
-  assert.equal(deniedEnd.deniedDetails?.[0]?.reason, 'Protected branch rule');
-  assert.equal(deniedEnd.perm, 'plan');
-  const deniedFull = start('claude', 'deny_full', {}, { perm: 'full' });
-  const deniedFullEnd = await finished(deniedFull);
-  assert(deniedFullEnd.ok);
-  assert.equal(deniedFullEnd.perm, 'full');
-  assert(deniedFull.events.some((e) => e.t === 'text' && e.text.includes('even in full-access mode')));
-  // Multiple same-tool denials match strictly by tool_use_id, recover missing tool_input, and retain unmatched control denials
-  const reordered = await finished(start('claude', 'deny_reordered', {}, { perm: 'auto' }));
-  assert(reordered.ok);
-  assert.deepEqual(reordered.deniedDetails, [
-    { tool: 'Bash', summary: 'printf second', reason: 'Reason two' },
-    { tool: 'Bash', summary: 'printf first', reason: 'Reason one' },
-    { tool: 'Bash', summary: 'printf orphan', reason: 'Reason three' },
-  ], JSON.stringify(reordered.deniedDetails));
+  // Permission suggestion sanitization & scope mapping
+  {
+    const raw = [
+      { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'git push:*' }, { toolName: 'Read', ruleContent: null }], behavior: 'allow', destination: 'localSettings' },
+      { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'rm:*' }], behavior: 'deny', destination: 'localSettings' },
+      { type: 'addDirectories', directories: ['/tmp/work'], destination: 'localSettings' },
+      { type: 'removeRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'session' },
+    ];
+    assert.equal(runner.buildUpdatedPermissions(raw, 'once'), null);
+    const sess = runner.buildUpdatedPermissions(raw, 'session');
+    assert.equal(sess?.length, 2, JSON.stringify(sess));
+    assert.equal(sess[0].destination, 'session');
+    assert.equal(sess[1].destination, 'session');
+    assert.equal('ruleContent' in sess[0].rules[1], false, 'null ruleContent must be stripped');
+    const always = runner.buildUpdatedPermissions(raw, 'always');
+    assert.equal(always?.[0]?.destination, 'localSettings');
+    assert.equal(always?.[1]?.destination, 'localSettings');
+  }
+  // Live Claude tool approvals: allow once, allow session (suggestions -> session), allow always (localSettings), deny with reason
+  for (const decision of [
+    { behavior: 'allow', scope: 'once' },
+    { behavior: 'allow', scope: 'session' },
+    { behavior: 'allow', scope: 'always' },
+    { behavior: 'deny', reason: 'Use staging branch instead' },
+  ]) {
+    let busFired = 0;
+    const onBus = () => { busFired++; };
+    runner.bus.on('run_approval', onBus);
+    try {
+      const run = start('claude', 'approval', {}, { perm: 'auto' });
+      const end = await finished(run, (ev) => {
+        if (ev.t !== 'approval') return;
+        assert.equal(ev.tool, 'Bash');
+        assert.equal(ev.summary, 'git push --force origin main');
+        assert.equal(ev.reason, 'Protected branch rule');
+        assert.equal(ev.suggestions?.[0]?.rules?.[0], 'Bash(git push:*)');
+        assert.equal(runner.publicRun(run).waiting, true);
+        assert.equal(runner.publicRun(run).waitingKind, 'approval');
+        assert.equal(runner.respondApproval(run.id, 'wrong-id', decision), false);
+        assert.equal(runner.respondApproval(run.id, ev.requestId, { behavior: 'invalid' }), false);
+        assert.equal(runner.respondApproval(run.id, ev.requestId, decision), true);
+        assert.equal(runner.respondApproval(run.id, ev.requestId, decision), false);
+      });
+      assert.equal(busFired, 1, 'run_approval bus event fires once');
+      assert(end.ok);
+      assert.deepEqual(end.denied, [], 'interactively handled approval must not trigger post-turn denied banner');
+      const reply = JSON.parse(run.events.filter((e) => e.t === 'text').map((e) => e.text).join(''));
+      assert.equal(reply.response.behavior, decision.behavior);
+      if (decision.behavior === 'allow') {
+        assert.equal(reply.response.updatedInput?.command, 'git push --force origin main');
+        if (decision.scope === 'once') assert.equal(reply.response.updatedPermissions, undefined);
+        else if (decision.scope === 'session') assert.equal(reply.response.updatedPermissions?.[0]?.destination, 'session');
+        else if (decision.scope === 'always') assert.equal(reply.response.updatedPermissions?.[0]?.destination, 'localSettings');
+      } else {
+        assert(reply.response.message.includes('Use staging branch instead'), reply.response.message);
+      }
+      assert(run.events.some((e) => e.t === 'approval_done' && e.behavior === decision.behavior));
+      assert.equal(runner.respondApproval(run.id, 'question-1', decision), false);
+    } finally {
+      runner.bus.off('run_approval', onBus);
+    }
+  }
+  {
+    // "Needs you": a brand-new Claude run waiting on tool approval appears in Home inbox and leaves once resolved.
+    const indexer = await import('../server/indexer.js');
+    let apprEv = null, gotAppr;
+    const waited = new Promise((r) => { gotAppr = r; });
+    const run = start('claude', 'approval', {}, { perm: 'auto' });
+    const ended = finished(run, (ev) => { if (ev.t === 'approval') { apprEv = ev; gotAppr(); } });
+    await waited;
+    const summary = await indexer.attentionSummary();
+    const list = await indexer.attentionList();
+    const row = list.find((s) => s.key === `claude:${run.sessionId}`);
+    assert.equal(summary.count, list.length, 'badge count matches Home list for live approval');
+    assert.equal(summary.sig, indexer.attentionSig(list));
+    assert.ok(row?.runOnly, 'unindexed approval-waiting run is listed');
+    assert.equal(row.attention.kind, 'permission');
+    assert.equal(row.attention.live, true);
+    assert.equal(row.attention.detail, 'Bash: git push --force origin main');
+    assert.equal(runner.respondApproval(run.id, apprEv.requestId, { behavior: 'allow', scope: 'once' }), true);
+    assert((await ended).ok);
+    assert.equal((await indexer.attentionList()).some((s) => s.key === `claude:${run.sessionId}`), false, 'resolved approval leaves Home list');
+  }
+  {
+    // Full-access mode: safety-policy can_use_tool can be approved mid-turn without aborting or triggering denied banner.
+    const run = start('claude', 'approval_full', {}, { perm: 'full' });
+    const end = await finished(run, (ev) => {
+      if (ev.t !== 'approval') return;
+      assert.equal(ev.perm, 'full');
+      assert.equal(ev.blockedPath, '.git/config');
+      assert.deepEqual(ev.suggestions, []);
+      assert.equal(runner.respondApproval(run.id, ev.requestId, { behavior: 'allow', scope: 'session' }), true);
+    });
+    assert(end.ok);
+    assert.equal(end.perm, 'full');
+    assert.deepEqual(end.denied, []);
+    const doneEv = run.events.find((e) => e.t === 'approval_done');
+    assert.equal(doneEv?.scope, 'once', 'empty suggestions fall back to once');
+  }
+  {
+    // Multiple concurrent approvals resolved out-of-order: user-denied tu-1 excluded from deniedDetails, unprompted tu-hard retained.
+    const seen = [];
+    const run = start('claude', 'approval_multi', {}, { perm: 'auto' });
+    const end = await finished(run, (ev) => {
+      if (ev.t !== 'approval') return;
+      seen.push(ev);
+      if (seen.length === 2) {
+        assert.equal(runner.respondApproval(run.id, 'req-2', { behavior: 'allow', scope: 'once' }), true);
+        assert.equal(runner.publicRun(run).waiting, true, 'still waiting while req-1 is open');
+        assert.equal(runner.respondApproval(run.id, 'req-1', { behavior: 'deny', reason: 'Skip first' }), true);
+        assert.equal(runner.publicRun(run).waiting, false, 'no longer waiting once all approvals resolved');
+      }
+    });
+    assert(end.ok);
+    assert.deepEqual(end.deniedDetails, [
+      { tool: 'Bash', summary: 'cat /etc/shadow', reason: 'Hard deny rule' },
+    ], JSON.stringify(end.deniedDetails));
+  }
+  {
+    // Unprompted hard denials from settings.json still populate denied + deniedDetails for post-turn banner.
+    const hard = await finished(start('claude', 'hard_deny', {}, { perm: 'full' }));
+    assert(hard.ok);
+    assert.equal(hard.perm, 'full');
+    assert.deepEqual(hard.denied, ['Bash']);
+    assert.deepEqual(hard.deniedDetails, [{ tool: 'Bash', summary: 'rm -rf /', reason: 'Denied by settings.json' }]);
+  }
   const pidFile = path.join(os.homedir(), 'child.pid');
   const stopped = start('codex', 'hang', { pidFile }, { sessionId: 'busy' });
   assert.throws(() => start('codex', 'tools', {}, { sessionId: 'busy' }), (e) => e.code === 'BUSY');

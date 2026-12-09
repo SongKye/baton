@@ -54,17 +54,41 @@ function run(input) {
     }, 20);
     return;
   }
-  if (scenario.name === 'ask' || scenario.name === 'deny' || scenario.name === 'deny_full') {
+  if (scenario.name === 'ask' || scenario.name === 'approval' || scenario.name === 'approval_full') {
     const req = scenario.name === 'ask'
       ? { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Pick?', header: 'Pick', options: [{ label: 'Yes' }, { label: 'No' }] }] } }
-      : { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-1', input: { command: 'git push --force origin main' }, decision_reason: 'Protected branch rule' };
+      : {
+          subtype: 'can_use_tool',
+          tool_name: 'Bash',
+          tool_use_id: 'tu-1',
+          input: { command: 'git push --force origin main', description: 'Force push branch' },
+          decision_reason: 'Protected branch rule',
+          blocked_path: scenario.name === 'approval_full' ? '.git/config' : undefined,
+          permission_suggestions: scenario.name === 'approval_full' ? [] : [
+            { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'git push:*' }], behavior: 'allow', destination: 'localSettings' },
+          ],
+        };
     emit({ type: 'control_request', request_id: 'question-1', request: req });
     return;
   }
-  if (scenario.name === 'deny_reordered' && tool === 'claude') {
+  if (scenario.name === 'approval_multi' && tool === 'claude') {
     emit({ type: 'control_request', request_id: 'req-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-1', input: { command: 'printf first' }, decision_reason: 'Reason one' } });
     emit({ type: 'control_request', request_id: 'req-2', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-2', input: { command: 'printf second' }, decision_reason: 'Reason two' } });
-    emit({ type: 'control_request', request_id: 'req-3', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-3', input: { command: 'printf orphan' }, decision_reason: 'Reason three' } });
+    return;
+  }
+  if (scenario.name === 'hard_deny' && tool === 'claude') {
+    emit({
+      type: 'result',
+      session_id: sid,
+      is_error: false,
+      result: 'Blocked by settings deny rule',
+      usage: { input_tokens: 1, output_tokens: 2 },
+      permission_denials: [
+        { tool_name: 'Bash', tool_use_id: 'tu-hard', tool_input: { command: 'rm -rf /' }, reason: 'Denied by settings.json' },
+      ],
+    });
+    lines?.close();
+    process.stdin.destroy();
     return;
   }
   if (scenario.name === 'agy_denied' && tool === 'agy') {
@@ -122,15 +146,16 @@ function run(input) {
   done(scenario.name !== 'error', scenario.name !== 'no-newline');
 }
 if (tool === 'claude' && args.includes('--input-format')) {
-  let ctrlReplies = 0;
+  const ctrlReplies = [];
   lines = readline.createInterface({ input: process.stdin });
   lines.on('line', (line) => {
     const e = JSON.parse(line);
     if (e.type === 'user') run(e.message.content[0].text);
     if (e.type === 'control_response') {
-      if (scenario?.name === 'deny_reordered') {
-        ctrlReplies++;
-        if (ctrlReplies < 3) return;
+      if (scenario?.name === 'approval_multi') {
+        ctrlReplies.push(e.response);
+        if (ctrlReplies.length < 2) return;
+        text(JSON.stringify(ctrlReplies));
         emit({
           type: 'result',
           session_id: sid,
@@ -138,8 +163,9 @@ if (tool === 'claude' && args.includes('--input-format')) {
           result: 'OK',
           usage: { input_tokens: 1, output_tokens: 2 },
           permission_denials: [
-            { tool_name: 'Bash', tool_use_id: 'tu-2' },
+            // tu-1 was interactively denied by the user; tu-hard was hard-blocked without a prompt
             { tool_name: 'Bash', tool_use_id: 'tu-1', tool_input: { command: 'printf first' } },
+            { tool_name: 'Bash', tool_use_id: 'tu-hard', tool_input: { command: 'cat /etc/shadow' }, reason: 'Hard deny rule' },
           ],
         });
         lines?.close();
@@ -147,6 +173,19 @@ if (tool === 'claude' && args.includes('--input-format')) {
         return;
       }
       text(JSON.stringify(e.response));
+      if (scenario?.name === 'approval' && e.response?.response?.behavior === 'deny') {
+        emit({
+          type: 'result',
+          session_id: sid,
+          is_error: false,
+          result: 'OK',
+          usage: { input_tokens: 1, output_tokens: 2 },
+          permission_denials: [{ tool_name: 'Bash', tool_use_id: 'tu-1', tool_input: { command: 'git push --force origin main' } }],
+        });
+        lines?.close();
+        process.stdin.destroy();
+        return;
+      }
       done();
     }
   });

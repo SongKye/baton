@@ -7,6 +7,10 @@
 //   {t:'tool', name, summary}    tool call started
 //   {t:'tool_done', error}       tool call finished
 //   {t:'mcp', servers}           MCP servers the CLI loaded for this run ([{name, status}], Claude only)
+//   {t:'ask', ...}               agent asked the user a question
+//   {t:'ask_done', ...}          question answered or skipped
+//   {t:'approval', ...}          agent requested permission to run a tool (Claude Code can_use_tool)
+//   {t:'approval_done', ...}     permission request allowed or denied
 //   {t:'done', ok, error, result, cost, usage, durationMs}
 import fs from 'node:fs';
 import os from 'node:os';
@@ -84,10 +88,13 @@ export function runTitle(r) {
   return r.sessionId ? sessionTitle(`${r.tool}:${r.sessionId}`, r.title) : r.title;
 }
 export function publicRun(r) {
+  const waitingAsk = Boolean(r.pendingAsk?.input?.questions?.length || r.deferredAsk?.questions?.length);
+  const waitingApproval = Boolean(r.pendingApprovals?.size);
   return {
     id: r.id, tool: r.tool, sessionId: r.sessionId, cwd: r.cwd, status: r.status, startedAt: r.startedAt,
     endedAt: r.endedAt, prompt: clip(r.prompt, 200), model: r.model, perm: r.perm, error: r.error, title: runTitle(r),
-    waiting: Boolean(r.pendingAsk?.input?.questions?.length || r.deferredAsk?.questions?.length),
+    waiting: waitingAsk || waitingApproval,
+    waitingKind: waitingAsk ? 'question' : waitingApproval ? 'approval' : null,
   };
 }
 
@@ -260,10 +267,118 @@ function normalizeDeniedDetails(list) {
   return out;
 }
 
+function isAllowPermissionSuggestion(s) {
+  if (!isPlainObj(s) || typeof s.type !== 'string') return false;
+  if (s.type === 'addRules' || s.type === 'replaceRules') {
+    if (s.behavior && s.behavior !== 'allow') return false;
+    return Array.isArray(s.rules) && s.rules.some((r) => isPlainObj(r) && typeof r.toolName === 'string' && r.toolName.trim());
+  }
+  if (s.type === 'addDirectories') {
+    return Array.isArray(s.directories) && s.directories.some((d) => typeof d === 'string' && d.trim());
+  }
+  if (s.type === 'setMode') {
+    return typeof s.mode === 'string' && s.mode.trim().length > 0;
+  }
+  return false;
+}
+
+export function describePermissionSuggestion(s) {
+  const destination = typeof s.destination === 'string' ? s.destination : '';
+  if (s.type === 'addRules' || s.type === 'replaceRules') {
+    const rules = (s.rules || [])
+      .filter((r) => isPlainObj(r) && typeof r.toolName === 'string' && r.toolName.trim())
+      .map((r) => {
+        const name = cleanOneLine(r.toolName, 80);
+        const content = typeof r.ruleContent === 'string' ? cleanOneLine(r.ruleContent, 160) : '';
+        return content ? `${name}(${content})` : name;
+      });
+    return { type: s.type, destination, rules };
+  }
+  if (s.type === 'addDirectories') {
+    const directories = (s.directories || [])
+      .filter((d) => typeof d === 'string' && d.trim())
+      .map((d) => cleanOneLine(d, 200));
+    return { type: s.type, destination, directories };
+  }
+  if (s.type === 'setMode') {
+    return { type: s.type, destination, mode: cleanOneLine(s.mode, 60) };
+  }
+  return { type: String(s.type || ''), destination };
+}
+
+function sanitizePermissionUpdate(s, { destinationOverride = null } = {}) {
+  const dest = destinationOverride || (typeof s.destination === 'string' && s.destination ? s.destination : 'session');
+  if (s.type === 'addRules' || s.type === 'replaceRules') {
+    const rules = (s.rules || [])
+      .filter((r) => isPlainObj(r) && typeof r.toolName === 'string' && r.toolName.trim())
+      .map((r) => {
+        const entry = { toolName: r.toolName.trim() };
+        if (typeof r.ruleContent === 'string' && r.ruleContent.length) entry.ruleContent = r.ruleContent;
+        return entry;
+      });
+    if (!rules.length) return null;
+    return { type: s.type, rules, behavior: s.behavior || 'allow', destination: dest };
+  }
+  if (s.type === 'addDirectories') {
+    const directories = (s.directories || []).filter((d) => typeof d === 'string' && d.trim());
+    if (!directories.length) return null;
+    return { type: 'addDirectories', directories, destination: dest };
+  }
+  if (s.type === 'setMode') {
+    const mode = typeof s.mode === 'string' ? s.mode.trim() : '';
+    if (!mode) return null;
+    return { type: 'setMode', mode, destination: dest };
+  }
+  return null;
+}
+
+export function buildUpdatedPermissions(rawSuggestions, scope) {
+  if (scope !== 'session' && scope !== 'always') return null;
+  if (!Array.isArray(rawSuggestions) || !rawSuggestions.length) return null;
+  const destinationOverride = scope === 'session' ? 'session' : null;
+  const out = rawSuggestions
+    .filter(isAllowPermissionSuggestion)
+    .map((s) => sanitizePermissionUpdate(s, { destinationOverride }))
+    .filter(Boolean);
+  return out.length ? out : null;
+}
+
+function clipApprovalValue(v, depth = 0) {
+  if (v == null || typeof v === 'boolean' || typeof v === 'number') return v;
+  if (typeof v === 'string') return v.length > 4000 ? `${v.slice(0, 4000)}…` : v;
+  if (depth >= 4) return '[…]';
+  if (Array.isArray(v)) return v.slice(0, 30).map((x) => clipApprovalValue(x, depth + 1));
+  if (typeof v === 'object') {
+    const out = {};
+    let n = 0;
+    for (const [k, val] of Object.entries(v)) {
+      if (n++ >= 40) break;
+      out[k] = clipApprovalValue(val, depth + 1);
+    }
+    return out;
+  }
+  return String(v);
+}
+
 // ---------- stream parsers ----------
 function claudeParser(run) {
   const toolIdx = new Map();
-  const controlDenials = [];
+  const handledApprovalIds = new Set();
+  const handledApprovalsFallback = [];
+  run._markApprovalHandled = (pending) => {
+    if (!pending) return;
+    if (pending.toolUseId) handledApprovalIds.add(pending.toolUseId);
+    else handledApprovalsFallback.push({ tool: pending.tool, summary: pending.summary || '' });
+  };
+  const consumeHandledDenial = (dId, tool, summary) => {
+    if (dId && handledApprovalIds.has(dId)) return true;
+    const idx = handledApprovalsFallback.findIndex((x) => x.tool === tool && (!summary || !x.summary || x.summary === summary));
+    if (idx >= 0) {
+      handledApprovalsFallback.splice(idx, 1);
+      return true;
+    }
+    return false;
+  };
   return (e) => {
     if (e.type === 'system' && e.subtype === 'init') {
       run.structuredAsk = true;
@@ -302,42 +417,75 @@ function claudeParser(run) {
         })) });
         bus.emit('run_ask', run);
       } else if (r.subtype === 'can_use_tool') {
-        const tool = r.tool_name || 'tool';
-        const summary = toolSummaryFromInput(tool, r.input);
-        const reason = cleanOneLine(r.decision_reason || (r.blocked_path ? r.blocked_path : ''), 200);
-        controlDenials.push({ tool, summary, reason, toolUseId: r.tool_use_id || '' });
-        // same as before the control protocol: anything that needs an approval prompt is declined
-        const message = run.perm === 'full'
-          ? 'Baton cannot show interactive approval prompts for this tool, even in full-access mode. Explain what action needed approval and stop or continue without it.'
-          : 'Baton cannot show approval prompts for this tool. Continue without it, or ask the user to change the permission mode.';
-        run.control({ behavior: 'deny', message }, e.request_id);
+        // Live tool approval card: pause this tool call until the user allows or denies it (respondApproval).
+        const tool = cleanOneLine(r.tool_name || 'tool', 80) || 'tool';
+        const displayName = cleanOneLine(r.display_name || r.title || '', 120);
+        const rawInput = isPlainObj(r.input) ? r.input : {};
+        const summary = toolSummaryFromInput(tool, rawInput);
+        const description = cleanOneLine(r.description || (typeof rawInput.description === 'string' ? rawInput.description : ''), 240);
+        const reason = cleanOneLine(r.decision_reason || '', 240);
+        const blockedPath = cleanOneLine(r.blocked_path || '', 260);
+        const rawSuggestions = Array.isArray(r.permission_suggestions)
+          ? r.permission_suggestions.filter(isAllowPermissionSuggestion)
+          : [];
+        const suggestions = rawSuggestions.map(describePermissionSuggestion);
+        const approval = {
+          requestId: e.request_id,
+          tool,
+          displayName,
+          summary,
+          description,
+          reason,
+          blockedPath,
+          input: rawInput,
+          toolUseId: typeof r.tool_use_id === 'string' ? r.tool_use_id : '',
+          rawSuggestions,
+          suggestions,
+          perm: run.perm,
+          at: Date.now(),
+        };
+        run.pendingApprovals.set(e.request_id, approval);
+        run.emit({
+          t: 'approval',
+          requestId: e.request_id,
+          tool,
+          ...(displayName && displayName !== tool ? { displayName } : {}),
+          summary,
+          ...(description ? { description } : {}),
+          ...(reason ? { reason } : {}),
+          ...(blockedPath ? { blockedPath } : {}),
+          input: clipApprovalValue(rawInput),
+          suggestions,
+          perm: run.perm,
+          at: approval.at,
+        });
+        bus.emit('run_approval', run, approval);
       } else run.control(null, e.request_id, 'unsupported control request');
     } else if (e.type === 'result') {
       if (e.session_id) run.setSession(e.session_id);
       const rawDenials = Array.isArray(e.permission_denials) ? e.permission_denials : [];
-      const usedCtrl = new Set();
-      const details = rawDenials.map((d) => {
+      const pendingList = [...run.pendingApprovals.values()];
+      const usedPending = new Set();
+      const details = [];
+      for (const d of rawDenials) {
         const tool = d.tool_name || d.name || 'tool';
         let summary = toolSummaryFromInput(tool, d.tool_input ?? d.input);
         let reason = cleanOneLine(d.reason || d.message || '', 200);
         const dId = d.tool_use_id || '';
+        // Skip denials the user already interactively resolved via a live approval card.
+        if (consumeHandledDenial(dId, tool, summary)) continue;
         let idx = -1;
         if (dId) {
-          idx = controlDenials.findIndex((c, i) => !usedCtrl.has(i) && c.toolUseId === dId);
+          idx = pendingList.findIndex((c, i) => !usedPending.has(i) && c.toolUseId === dId);
         } else {
-          idx = controlDenials.findIndex((c, i) => !usedCtrl.has(i) && !c.toolUseId && c.tool === tool && (!summary || !c.summary || c.summary === summary));
-          if (idx < 0) idx = controlDenials.findIndex((c, i) => !usedCtrl.has(i) && c.tool === tool && (!summary || !c.summary || c.summary === summary));
+          idx = pendingList.findIndex((c, i) => !usedPending.has(i) && !c.toolUseId && c.tool === tool && (!summary || !c.summary || c.summary === summary));
+          if (idx < 0) idx = pendingList.findIndex((c, i) => !usedPending.has(i) && c.tool === tool && (!summary || !c.summary || c.summary === summary));
         }
         if (idx >= 0) {
-          usedCtrl.add(idx);
-          if (!summary) summary = controlDenials[idx].summary;
-          if (!reason) reason = controlDenials[idx].reason;
+          usedPending.add(idx);
+          if (!summary) summary = pendingList[idx].summary;
+          if (!reason) reason = pendingList[idx].reason || pendingList[idx].blockedPath;
         }
-        return { tool, summary, reason };
-      });
-      for (let i = 0; i < controlDenials.length; i++) {
-        if (usedCtrl.has(i)) continue;
-        const { tool, summary, reason } = controlDenials[i];
         details.push({ tool, summary, reason });
       }
       run.result = {
@@ -517,7 +665,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
   const run = {
     id: runId, tool, sessionId: sessionId || null, cwd, prompt, model: model || null, reqModel: model || null, effort: effort || null, images: images?.length || 0, perm: validPerm,
     title: title || null, status: 'running', startedAt: Date.now(), endedAt: null, events: eventLog.events, eventLog, result: null, error: null,
-    stderr: '', listeners: new Set(), child: null, lastText: '', askToken, askTokenFile, askMcp: Boolean(askMcp), structuredAsk: false, deferredAsk: null, user: user || null,
+    stderr: '', listeners: new Set(), child: null, lastText: '', askToken, askTokenFile, askMcp: Boolean(askMcp), structuredAsk: false, deferredAsk: null, pendingApprovals: new Map(), user: user || null,
   };
   if (askToken) runByAskToken.set(askToken, run);
   run.emit = (ev) => {
@@ -601,6 +749,8 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
     if (run.status !== 'running') return;
     if (buf.trim()) { parseLine(buf); buf = ''; }
     if (child.pid) childPids.delete(child.pid);
+    run.pendingAsk = null;
+    run.pendingApprovals.clear();
     run.endedAt = Date.now();
     const res = run.result || {};
     let ok = res.ok === true && code === 0;
@@ -650,6 +800,50 @@ export function answerRun(id, requestId, answers) {
     ? run.control({ behavior: 'allow', updatedInput: { ...ask.input, answers } }, requestId)
     : run.control({ behavior: 'deny', message: 'The user skipped this question. Continue with your best judgment and say what you assumed.' }, requestId);
   run.emit({ t: 'ask_done', requestId, answers: answers || null });
+  return ok;
+}
+
+/**
+ * The user's response to a live Claude Code `can_use_tool` permission request.
+ * decision = { behavior: 'allow' | 'deny', scope?: 'once' | 'session' | 'always', reason?: string }.
+ */
+export function respondApproval(id, requestId, decision = {}) {
+  const run = runs.get(id);
+  const pending = run?.pendingApprovals?.get(requestId);
+  if (!run || run.status !== 'running' || !pending || !run.child?.stdin?.writable) return false;
+  const behavior = decision?.behavior === 'allow' ? 'allow' : decision?.behavior === 'deny' ? 'deny' : null;
+  if (!behavior) return false;
+  run.pendingApprovals.delete(requestId);
+
+  let ok = false;
+  let resolvedScope = null;
+  let resolvedReason = '';
+  if (behavior === 'allow') {
+    const scope = ['once', 'session', 'always'].includes(decision.scope) ? decision.scope : 'once';
+    const updatedPermissions = buildUpdatedPermissions(pending.rawSuggestions, scope);
+    resolvedScope = updatedPermissions ? scope : 'once';
+    const payload = {
+      behavior: 'allow',
+      updatedInput: pending.input,
+      ...(updatedPermissions ? { updatedPermissions } : {}),
+    };
+    ok = run.control(payload, requestId);
+    run._markApprovalHandled?.(pending, 'allow');
+  } else {
+    resolvedReason = cleanOneLine(decision.reason || '', 400);
+    const message = resolvedReason
+      ? `The user denied this tool request with reason: ${resolvedReason}`
+      : 'The user denied this tool request. Do not retry the same action without asking; explain or choose an alternative.';
+    ok = run.control({ behavior: 'deny', message }, requestId);
+    run._markApprovalHandled?.(pending, 'deny');
+  }
+  run.emit({
+    t: 'approval_done',
+    requestId,
+    behavior,
+    ...(resolvedScope ? { scope: resolvedScope } : {}),
+    ...(resolvedReason ? { reason: resolvedReason } : {}),
+  });
   return ok;
 }
 
