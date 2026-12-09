@@ -2466,5 +2466,10 @@
  "선택한 허용 범위를 적용할 수 없어요": "The selected permission scope is not available for this request",
  "이 요청은 항상 허용할 수 없어요": "Always-allow is not permitted for this request",
  "권한 승인 필요": "Approval needed",
- "{n}단계에서 권한 승인이 필요해요": "Step {n} needs permission approval"
+ "{n}단계에서 권한 승인이 필요해요": "Step {n} needs permission approval",
+ "치환 범위": "Replace scope",
+ "파일 내 모든 일치 항목": "All matches in file",
+ "작성 내용": "Content",
+ "(빈 파일)": "(empty file)",
+ "잘못된 요청이에요": "Invalid request"
 }

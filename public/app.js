@@ -4041,20 +4041,25 @@ function approvalInputHtml(ev, { expandDetails = false } = {}) {
   } else if ((tool === 'Edit' || tool === 'MultiEdit') && typeof input.file_path === 'string' && input.file_path) {
     parts.push(`<div class="appr-target-row"><code class="appr-target">${esc(input.file_path)}</code></div>`);
     shownPrimary = true;
+    if (input.replace_all === true) {
+      parts.push(`<div class="appr-meta"><b>${t('치환 범위')}</b> ${t('파일 내 모든 일치 항목')} (<code>replace_all</code>)</div>`);
+    }
     if (typeof input.old_string === 'string' || typeof input.new_string === 'string') {
       const oldLines = input.old_string ? input.old_string.split('\n').map((l) => `- ${l}`).join('\n') : '';
       const newLines = input.new_string ? input.new_string.split('\n').map((l) => `+ ${l}`).join('\n') : '';
       const diffText = [oldLines, newLines].filter(Boolean).join('\n');
       if (diffText) parts.push(`<details class="appr-details"${openAttr}><summary>${t('변경 내용 미리보기')}</summary><pre>${esc(diffText)}</pre></details>`);
-      extraKeys = keys.filter((k) => !['file_path', 'old_string', 'new_string', 'replace_all'].includes(k));
+      const hiddenKeys = ['file_path', 'old_string', 'new_string', ...(typeof input.replace_all === 'boolean' ? ['replace_all'] : [])];
+      extraKeys = keys.filter((k) => !hiddenKeys.includes(k));
     } else {
       extraKeys = keys.filter((k) => k !== 'file_path');
     }
   } else if (tool === 'Write' && typeof input.file_path === 'string' && input.file_path) {
     parts.push(`<div class="appr-target-row"><code class="appr-target">${esc(input.file_path)}</code></div>`);
     shownPrimary = true;
-    if (typeof input.content === 'string' && input.content) {
-      parts.push(`<details class="appr-details"${openAttr}><summary>${t('작성 내용 미리보기')}</summary><pre>${esc(input.content)}</pre></details>`);
+    if (typeof input.content === 'string') {
+      if (input.content) parts.push(`<details class="appr-details"${openAttr}><summary>${t('작성 내용 미리보기')}</summary><pre>${esc(input.content)}</pre></details>`);
+      else parts.push(`<div class="appr-meta"><b>${t('작성 내용')}</b> ${t('(빈 파일)')}</div>`);
     }
     extraKeys = keys.filter((k) => k !== 'file_path' && k !== 'content');
   } else if (tool === 'WebFetch' && typeof input.url === 'string' && input.url) {

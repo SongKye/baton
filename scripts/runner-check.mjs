@@ -198,6 +198,13 @@ if (!process.argv.includes('--child')) {
     assert(always.every((u) => u.destination === 'localSettings'));
     assert.equal(runner.buildUpdatedPermissions(raw, 'always', { suppressAlwaysAllow: true }), null);
     assert.equal(runner.buildUpdatedPermissions(raw, 'always', { destination: 'userSettings' }), null);
+    // Long rule patterns (>160 chars) and directory paths (>200 chars) are preserved verbatim in describePermissionSuggestion
+    const longRule = 'npm run ' + 'a'.repeat(210) + ':tail-rule';
+    const longDir = '/workspace/' + 'nested/'.repeat(35) + 'final-dir';
+    const descRule = runner.describePermissionSuggestion({ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: longRule }], behavior: 'allow', destination: 'localSettings' });
+    assert.equal(descRule.rules[0], `Bash(${longRule})`, 'long ruleContent must not be truncated');
+    const descDir = runner.describePermissionSuggestion({ type: 'addDirectories', directories: [longDir], destination: 'localSettings' });
+    assert.equal(descDir.directories[0], longDir, 'long directory path must not be truncated');
   }
   // Live Claude tool approvals: allow once, allow session (suggestions -> session), allow always (localSettings), deny with reason
   for (const decision of [

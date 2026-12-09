@@ -288,20 +288,19 @@ export function describePermissionSuggestion(s) {
     const rules = (s.rules || [])
       .filter((r) => isPlainObj(r) && typeof r.toolName === 'string' && r.toolName.trim())
       .map((r) => {
-        const name = cleanOneLine(r.toolName, 80);
-        const content = typeof r.ruleContent === 'string' ? cleanOneLine(r.ruleContent, 160) : '';
+        const name = r.toolName.trim();
+        const content = typeof r.ruleContent === 'string' && r.ruleContent.length ? r.ruleContent : '';
         return content ? `${name}(${content})` : name;
       });
     return { type: s.type, destination, rules };
   }
   if (s.type === 'addDirectories') {
     const directories = (s.directories || [])
-      .filter((d) => typeof d === 'string' && d.trim())
-      .map((d) => cleanOneLine(d, 200));
+      .filter((d) => typeof d === 'string' && d.trim());
     return { type: s.type, destination, directories };
   }
   if (s.type === 'setMode') {
-    return { type: s.type, destination, mode: cleanOneLine(s.mode, 60) };
+    return { type: s.type, destination, mode: typeof s.mode === 'string' ? s.mode.trim() : '' };
   }
   return { type: String(s.type || ''), destination };
 }

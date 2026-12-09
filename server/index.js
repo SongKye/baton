@@ -646,7 +646,9 @@ route('GET', '/api/runs', async () => ({ runs: listRuns() }));
 route('POST', '/api/runs/:id/stop', async (req, url, { id }) => ({ ok: stopRun(id) }));
 route('POST', '/api/runs/:id/answer', async (req, url, { id }) => { const b = await body(req); return answerRun(id, String(b.requestId || ''), b.answers && typeof b.answers === 'object' ? b.answers : null) ? { ok: true } : [409, { error: tr('이미 답했거나 끝난 질문이에요') }]; });
 route('GET', '/api/runs/:id/approval/:requestId', async (req, url, { id, requestId }) => {
-  const data = getPendingApprovalInput(id, decodeURIComponent(requestId));
+  let reqId;
+  try { reqId = decodeURIComponent(requestId); } catch { return [400, { error: tr('잘못된 요청이에요') }]; }
+  const data = getPendingApprovalInput(id, reqId);
   return data || [404, { error: tr('이미 처리했거나 끝난 승인 요청이에요') }];
 });
 route('POST', '/api/runs/:id/approval', async (req, url, { id }) => {
