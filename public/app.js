@@ -3682,6 +3682,7 @@ function drawOpts(root, tool, state) {
       return raw;
     };
     state.raw = apply({ ...state.raw });
+    if (k === 'perm') state.permVersion = (state.permVersion || 0) + 1;
     if (state.sessionId) store.set(sessionPrefsKey(tool, state.sessionId), state.raw);
     store.set(`prefs:${tool}`, apply(rawComposerPrefs(tool)));
     drawOpts(root, tool, state);
@@ -4361,10 +4362,13 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = 
   return {
     /** The model/effort/perm shown under this message box (= what the next message sends). */
     getPrefs: () => prefsFromRaw(tool, prefs.raw),
+    /** Monotonic counter bumped whenever the user or session code changes this composer's permission mode. */
+    getPermVersion: () => prefs.permVersion || 0,
     /** Update this session's permission mode without altering other tabs or new-chat defaults. */
     setPerm(perm) {
       if (!permCatalog(tool).some((o) => o.id === perm)) return false;
       prefs.raw = { ...prefs.raw, perm, permPinned: true };
+      prefs.permVersion = (prefs.permVersion || 0) + 1;
       drawOpts(root, tool, prefs);
       this.remember();
       return true;
@@ -4410,7 +4414,7 @@ function mountChatPane(root, opts = {}) {
   let live = null, session = null, start = 0, busy = false, links = { from: [], to: [] };
   let loadVersion = 0, sending = false;
   let loadedOlder = false;
-  let outcome = null, lim = null;
+  let outcome = null, lim = null, deniedExpandedKey = null;
   const msgsEl = $('[data-ref="msgs"]', root), scroll = $('[data-ref="scroll"]', root), alertsEl = $('[data-ref="calerts"]', root);
   const wsCtl = $('[data-ref="ws-ctl"]', root);
 
@@ -4447,6 +4451,11 @@ function mountChatPane(root, opts = {}) {
     const readOnly = gone || folderMissing;
     const compEl = $('.composer', root);
     if (compEl) compEl.hidden = readOnly;
+    const ocKey = outcome?.kind === 'denied' ? String(outcome.at ?? 'denied') : null;
+    const prevMore = $('.oc-denied-more-wrap', alertsEl);
+    if (prevMore && ocKey && prevMore.dataset.ocAt === ocKey) {
+      deniedExpandedKey = prevMore.open ? ocKey : null;
+    }
     const parts = [];
     // Its work area (#137) was removed: readable, but Baton won't continue it in the original folder.
     if (gone) parts.push(`<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 대화의 작업 공간({branch})은 정리됐어요. 기록은 볼 수 있지만 이어서 보낼 수는 없어요.', { branch: esc(session.workspace.branch) })}</span><button type="button" class="btn sm" data-ws-gone-new>${t('새 세션')}</button></div>`);
@@ -4455,19 +4464,27 @@ function mountChatPane(root, opts = {}) {
     if (!readOnly && session.terminal) parts.push(session.background
       ? `<div class="banner warn">${t('⏳ 다른 도구가 백그라운드에서 이 세션을 실행 중이에요. 진행 상황은 여기서 볼 수 있고, 끝난 뒤에 보내면 이어서 작업할 수 있어요.')}</div>`
       : `<div class="banner warn">${t('⚠️ 이 세션은 PC 터미널에서도 열려 있어요. 여기서 보내면 기록이 갈라질 수 있으니 PC 쪽이 쉬고 있을 때 보내세요.')}</div>`);
-    if (!readOnly && !busy && outcome) parts.push(outcomeCard(session, outcome, lim));
+    const deniedOpen = Boolean(ocKey && deniedExpandedKey === ocKey);
+    if (!readOnly && !busy && outcome) parts.push(outcomeCard(session, outcome, lim, { deniedOpen }));
     if (!readOnly && !busy && outcome?.kind !== 'limited') parts.push(limitWarn(session, lim));
     alertsEl.innerHTML = parts.join('');
+    const moreEl = $('.oc-denied-more-wrap', alertsEl);
+    if (moreEl) {
+      moreEl.addEventListener('toggle', () => {
+        deniedExpandedKey = moreEl.open && ocKey ? ocKey : null;
+      });
+    }
     $$('[data-handoff]', alertsEl).forEach((b) => (b.onclick = () => handoffSheet(session, links, outcome?.kind === 'limited' ? { reason: t('한도에 걸렸어요. 어디서 이어갈까요?') } : {})));
     $$('[data-newhere], [data-ws-gone-new]', alertsEl).forEach((b) => (b.onclick = () => newSessionHere(session)));
     $$('[data-sched-now]', alertsEl).forEach((b) => (b.onclick = async () => { if (await scheduleSheet(session)) load({ keepScroll: true }); }));
     const retryBtns = $$('[data-retryfull], [data-retryfull-session]', alertsEl);
     const runRetry = async (persistSession) => {
       if (busy || sending) return;
+      const permVer = comp.getPermVersion();
       retryBtns.forEach((x) => { x.disabled = true; });
       const ok = await send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...comp.getPrefs(), perm: 'full' });
       if (ok) {
-        if (persistSession) comp.setPerm('full');
+        if (persistSession && !destroyed && comp.getPermVersion() === permVer) comp.setPerm('full');
       } else {
         retryBtns.forEach((x) => { if (x.isConnected) x.disabled = false; });
       }
@@ -4484,7 +4501,7 @@ function mountChatPane(root, opts = {}) {
       }
     }));
     $$('[data-oc-close]', alertsEl).forEach((b) => (b.onclick = () => {
-      outcome = null; renderAlerts();
+      outcome = null; deniedExpandedKey = null; renderAlerts();
       api(`/api/sessions/${tool}/${encodeURIComponent(id)}/outcome`, { method: 'DELETE' }).then(() => loadState()).catch(() => {});
     }));
     if (stick) scroll.scrollTop = scroll.scrollHeight;
@@ -4600,7 +4617,7 @@ function mountChatPane(root, opts = {}) {
   };
 
   const attachRun = (runId, promptText, imgs) => {
-    busy = true; comp.setBusy(true); outcome = null; renderAlerts();
+    busy = true; comp.setBusy(true); outcome = null; deniedExpandedKey = null; renderAlerts();
     if (promptText) msgsEl.insertAdjacentHTML('beforeend', userBubble(promptText, imgs));
     live = liveRun(msgsEl, runId, {
       onDone: async (ev) => {
@@ -9441,7 +9458,7 @@ function limitWarn(session, lim) {
 }
 
 /** How the session's last run ended (limit hit / tools blocked / error): stays until the next run or ✕. */
-function outcomeCard(session, o, lim) {
+function outcomeCard(session, o, lim, { deniedOpen = false } = {}) {
   const name = TOOL[session.tool].name;
   const when = `<span class="muted"> · ${ago(o.at)}</span>`;
   const close = `<button class="oc-x" data-oc-close aria-label="${t('닫기')}" title="${t('닫기')}">✕</button>`;
@@ -9461,7 +9478,7 @@ function outcomeCard(session, o, lim) {
     const shown = details.slice(0, 4);
     const extra = details.slice(4);
     const detailList = shown.length
-      ? `<div class="oc-denied-list">${shown.map(renderItem).join('')}${extra.length ? `<details class="oc-denied-more-wrap"><summary class="oc-denied-more">${t('외 {n}건 더 보기', { n: extra.length })}</summary><div class="oc-denied-extra">${extra.map(renderItem).join('')}</div></details>` : ''}</div>`
+      ? `<div class="oc-denied-list">${shown.map(renderItem).join('')}${extra.length ? `<details class="oc-denied-more-wrap" data-oc-at="${esc(String(o.at ?? 'denied'))}"${deniedOpen ? ' open' : ''}><summary class="oc-denied-more">${t('외 {n}건 더 보기', { n: extra.length })}</summary><div class="oc-denied-extra">${extra.map(renderItem).join('')}</div></details>` : ''}</div>`
       : '';
     const effectivePerm = o.perm || session?.lastPerm || null;
     const hasCfg = Boolean(permConfigOf(session.tool));
