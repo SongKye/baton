@@ -4017,6 +4017,9 @@ const mentionScore = (text, q, desc = '') => {
   return -1;
 };
 const mentionPath = (p) => (/\s/.test(p) ? `@"${p}"` : `@${p}`);
+// Prompt prefixes used by Skills/MCP "try it now" cards.
+const skillText = (tool, name) => (tool === 'claude' ? `/${name}` : tool === 'codex' ? `$${name}` : t('「{name}」 스킬을 써서', { name }));
+const mcpText = (name) => t('「{name}」 MCP를 써서', { name });
 // Inline text inserted at the cursor: Claude Code slash commands only trigger at index 0, Codex $skill works anywhere.
 const mentionText = (tool, r, atStart) => {
   if (r.kind === 'dir' || r.kind === 'file') return mentionPath(r.x);
@@ -7539,6 +7542,7 @@ async function viewMcps() {
   v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
   $('#madd').onclick = () => { location.hash = '#/mcp/new'; };
   let d = await api('/api/mcp');
+  if (!v.isConnected) return;
   const f = store.get('mcpfilter', { tool: '', used: false });
   if (f.tool && !TOOL[f.tool]) f.tool = '';
   let q = sessionStorage.getItem('mcpq') || '';
@@ -7585,7 +7589,7 @@ async function viewMcps() {
           <div class="card list">${items.map((s) => mcpRow(s, { showTool: !f.tool, showOrigin: true })).join('')}</div></div>`;
       }).join('')
       : (!q.trim() && !f.used && !f.tool
-        ? `<div class="section"><div class="card ext-empty"><div class="ext-empty-i">${glyph('plug')}</div><div class="ext-empty-b"><b>${t('직접 추가한 MCP 서버가 아직 없어요')}</b><span>${t('프리셋에서 고르거나 설정 JSON·명령을 붙여넣으면 여러 CLI에 한 번에 등록돼요.')}</span><div class="pact"><a class="btn sm primary" href="#/mcp/new?tab=preset">${glyph('book')}${t('프리셋에서 고르기')}</a><a class="btn sm" href="#/mcp/new?tab=direct">${glyph('code')}${t('붙여넣기 · 직접 입력')}</a></div></div></div></div>`
+        ? `<div class="section"><div class="card ext-empty"><div class="ext-empty-i">${glyph('plug')}</div><div class="ext-empty-b"><b>${t('직접 추가한 MCP 서버가 아직 없어요')}</b><span>${t('프리셋에서 고르거나 직접 입력하면 여러 CLI에 한 번에 등록돼요.')}</span><div class="pact"><a class="btn sm primary" href="#/mcp/new?tab=preset">${glyph('book')}${t('프리셋에서 고르기')}</a><a class="btn sm" href="#/mcp/new?tab=direct">${glyph('sliders')}${t('직접 입력')}</a></div></div></div></div>`
         : (!sys.length ? `<div class="empty"><b>${d.servers.length ? t('조건에 맞는 MCP 서버가 없어요') : t('설정된 MCP 서버가 없어요')}</b></div>` : ''));
 
     const sysHtml = sysGroups.length
@@ -7612,9 +7616,11 @@ async function viewMcps() {
     const fd = $('[data-extfold="mcp-sys"]', v);
     if (fd) fd.ontoggle = () => { if (!q.trim() && !f.used) store.set('fold:mcp-sys', fd.open); };
   };
-  v.innerHTML = `<a class="card tool-card sk-new" href="#/mcp/new"><div class="ti">${glyph('plug')}</div><div class="tb"><b>${t('MCP 서버 추가')}</b><span>${t('프리셋·설정 붙여넣기·직접 입력으로 여러 CLI에 한 번에 등록해요')}</span></div><span class="muted">›</span></a>
+  v.innerHTML = `<a class="card tool-card sk-new" href="#/mcp/new"><div class="ti">${glyph('plug')}</div><div class="tb"><b>${t('MCP 서버 추가')}</b><span>${t('프리셋·직접 입력·AI로 여러 CLI에 한 번에 등록해요')}</span></div><span class="muted">›</span></a>
+    <a class="card tool-card sk-new sk-term" href="#/mcp" id="mcpterm"><div class="ti">${glyph('terminal')}</div><div class="tb"><b>${t('터미널 명령으로 MCP 설치')}</b><span>${t('MCP 설치 명령(claude mcp add …, codex mcp add …)을 터미널에서 그대로 실행해요. 등록한 서버는 새로고침하면 목록에 나타나요')}</span></div><span class="muted">›</span></a>
     ${searchBox('mcpq', q, t('서버 이름·도구·명령·위치 검색'))}<div class="chips" id="mcpf"></div><div id="mcplist"></div>`;
   $('#mcpq').oninput = (e) => { q = e.target.value; sessionStorage.setItem('mcpq', q); draw(); };
+  $('#mcpterm').onclick = (e) => { e.preventDefault(); TERM.open(G.state?.defaultCwd || '~'); };
   const chips = () => {
     const has = new Set(d.servers.map((s) => s.tool));
     $('#mcpf').innerHTML = [['', t('전체')], ...TOOL_IDS().filter((k) => has.has(k) || INSTALLED().includes(k)).map((k) => [k, TOOL[k].name])].map(([k, l]) => `<button class="chip ${f.tool === k ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')
@@ -7746,14 +7752,11 @@ function mcpProbeCardHtml(r, { showAiFix = false } = {}) {
 
 // ---------------------------------------------------------------- NEW / EDIT MCP SERVER
 const MCP_KEY = 'mcpnew';
+const MCP_EDIT_KEY = 'mcpedit';
 const MCP_SECRETS = {};
+const MCP_EDIT_SECRETS = {};
+let pendingMcpInstall = null;
 const MCP_SECRET_KEY_RE = /(token|secret|password|passwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|credential|cookie|authorization|auth|bearer)/i;
-const MCP_EXAMPLES = () => [
-  [t('설정 JSON'), '{\n  "mcpServers": {\n    "my-server": {\n      "command": "npx",\n      "args": ["-y", "@example/mcp-server"],\n      "env": { "EXAMPLE_API_KEY": "..." }\n    }\n  }\n}'],
-  [t('설치 명령'), 'claude mcp add --transport http my-server https://mcp.example.com/mcp --header "Authorization: Bearer ..."'],
-  [t('npx 실행'), 'npx -y @modelcontextprotocol/server-filesystem ~/workspace'],
-  [t('원격 URL'), 'https://mcp.context7.com/mcp'],
-];
 const MCP_PRESET_CATS = () => [
   ['', t('전체')],
   ['dev', t('개발·문서')],
@@ -7810,6 +7813,10 @@ function mcpJsonToForm(text, prev) {
       if (ents.length) { [name, raw] = ents[0]; break; }
     }
   }
+  if (!(raw.command || raw.url || raw.serverUrl || raw.httpUrl)) {
+    const ents = Object.entries(parsed).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v) && (v.command || v.url || v.serverUrl || v.httpUrl));
+    if (ents.length) [name, raw] = ents[0];
+  }
   const url = raw.url || raw.serverUrl || raw.httpUrl || '';
   let cmd = raw.command || '', args = Array.isArray(raw.args) ? raw.args.map(String) : [];
   if (Array.isArray(cmd)) { args = cmd.slice(1).map(String); cmd = String(cmd[0] || ''); }
@@ -7832,27 +7839,63 @@ async function viewMcpNew(_, params) {
   const fromProject = params.get('project') || '';
   const fromSetup = params.get('from') === 'setup';
   const paramTab = params.get('tab') || '';
+  const urlStep = params.get('step') || '';
+  const directEntry = Boolean(editId || params.get('preset') || params.get('manual'));
   const origin = ['edit', 'project', 'preset', 'manual', 'tab'].map((k) => params.get(k) || '').join('|');
   const backHref = editId ? `#/mcp/${encodeURIComponent(editId)}` : fromProject ? `#/p/${encodeURIComponent(fromProject)}` : fromSetup ? '#/setup' : '#/mcp';
-  const v = shell({ title: editId ? t('MCP 설정 편집') : t('MCP 추가'), fab: false, refresh: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
+  const v = shell({ title: editId ? t('MCP 설정 편집') : t('MCP 추가'), fab: false, refresh: false, right: `<button type="button" class="icon-btn" id="mnback" aria-label="${t('뒤로')}">${ICON.back}</button>` });
+  $('#mnback') && ($('#mnback').onclick = () => { location.hash = backHref; });
   const installed = INSTALLED().filter((x) => TOOL[x]);
-  let S = null;
-  try { S = JSON.parse(sessionStorage.getItem(MCP_KEY) || 'null'); } catch { S = null; }
-  if (S && ((S.editId || '') !== editId || (origin !== '||||' && S.origin !== origin) || (S.stage === 'result' && S.result?.status === 'done' && mcpOutcome(S.result) === 'ok'))) S = null;
+  const sessionKey = editId ? MCP_EDIT_KEY : MCP_KEY;
+  const secrets = editId ? MCP_EDIT_SECRETS : MCP_SECRETS;
+  const clearSecrets = () => { for (const k of Object.keys(secrets)) delete secrets[k]; };
+  const clearSession = () => { sessionStorage.removeItem(sessionKey); clearSecrets(); };
+  const buildStepHash = (step = '') => {
+    const q = new URLSearchParams();
+    if (fromProject) q.set('project', fromProject);
+    if (fromSetup) q.set('from', 'setup');
+    if (paramTab) q.set('tab', paramTab);
+    if (step) q.set('step', step);
+    const qs = q.toString();
+    return `#/mcp/new${qs ? `?${qs}` : ''}`;
+  };
+  const pendingInstall = editId ? null : pendingMcpInstall;
+  const readSession = (key) => {
+    try { return JSON.parse(sessionStorage.getItem(key) || 'null'); } catch { return null; }
+  };
+  let S = pendingInstall?.state || readSession(sessionKey);
+  if (!S && editId) {
+    const legacy = readSession(MCP_KEY);
+    if (legacy?.editId === editId) {
+      S = legacy;
+      sessionStorage.removeItem(MCP_KEY);
+    }
+  }
+  const hasInstallState = !editId && (S?.stage === 'submitting' || (S?.stage === 'installing' && S.job?.kind === 'install'));
+  if (S && ((S.editId || '') !== editId || (!hasInstallState && origin !== '||||' && S.origin !== origin) || (S.stage === 'result' && S.result?.status === 'done' && mcpOutcome(S.result) === 'ok'))) S = null;
   const fresh = () => ({
     origin, editId: '', edit: null, stage: 'ask', tab: paramTab || (params.get('manual') ? 'direct' : 'preset'),
-    presetQ: '', presetCat: '', request: '', aiRequest: '', editTab: 'form',
+    presetQ: '', presetCat: '', aiRequest: '', editTab: 'form',
     scope: fromProject ? 'project' : store.get('mcpscope', 'global'), project: fromProject ? shortPath(fromProject) : store.get('mcpproject', ''),
     share: false, tools: store.get('mcptools', installed).filter((x) => installed.includes(x)), writer: store.get('mcpwriter', ''),
-    draft: null, values: {}, trustCodex: false, job: null, result: null, feedback: '', error: '', probe: null,
+    draft: null, values: {}, trustCodex: '', job: null, result: null, feedback: '', error: '', probe: null,
   });
   if (S && (!Array.isArray(S.tools) || (S.draft && !S.draft.form))) S = null;
   if (!S) S = fresh();
+  else if (hasInstallState) S.origin = origin;
+  if (typeof S.trustCodex !== 'string') S.trustCodex = '';
+  const isCodexTrusted = () => S.scope === 'project' && Boolean(S.project) && S.trustCodex === S.project;
+  const isJobActive = () => S.stage === 'submitting' || Boolean(S.job && (S.stage === 'writing' || S.stage === 'installing'));
+  // Stepping back to #/mcp/new (without step=config) or re-entering fresh discards any non-running draft cleanly.
+  if (!directEntry && urlStep !== 'config' && !isJobActive() && (S.stage !== 'ask' || S.draft || S.result)) {
+    S.stage = 'ask'; S.draft = null; S.values = {}; S.trustCodex = ''; S.probe = null; S.result = null; S.error = ''; S.feedback = '';
+    clearSecrets();
+  }
   if (!S.tools.length) S.tools = installed.slice();
-  const keep = () => sessionStorage.setItem(MCP_KEY, JSON.stringify(S));
+  const keep = () => sessionStorage.setItem(sessionKey, JSON.stringify(S));
   let projects = null;
   const loadProjects = async () => { if (!projects) { try { projects = (await api('/api/projects')).items.filter((p) => p.id && !p.missing && shortPath(p.id) !== '~'); } catch { projects = []; } } return projects; };
-  if (S.scope === 'project' && !S.project) { const ps = await loadProjects(); S.project = ps[0] ? shortPath(ps[0].id) : ''; }
+  if (S.scope === 'project' && !S.project) { const ps = await loadProjects(); if (!v.isConnected) return; S.project = ps[0] ? shortPath(ps[0].id) : ''; }
   let presetList = null, existingRep = null;
   const loadPresets = async () => {
     if (!presetList) {
@@ -7863,116 +7906,260 @@ async function viewMcpNew(_, params) {
     }
     return presetList;
   };
-  const fromPreset = (p) => ({ form: JSON.parse(JSON.stringify(p.form)), summary: p.desc, docs: p.docs, notes: p.missing ? [t('이 서버는 {x}가 필요해요. 먼저 설치해주세요.', { x: p.missing })] : [], assumptions: [], tryPrompts: [], source: 'preset', presetId: p.id });
+  const fromPreset = (p) => ({
+    form: JSON.parse(JSON.stringify(p.form)),
+    origForm: JSON.parse(JSON.stringify(p.form)),
+    summary: p.desc, docs: p.docs,
+    notes: p.missing ? [t('이 서버는 {x}가 필요해요. 먼저 설치해주세요.', { x: p.missing })] : [],
+    assumptions: [], tryPrompts: [], source: 'preset', presetId: p.id,
+  });
   const blank = () => ({ form: { name: '', transport: 'stdio', target: '', pairs: '', inputs: [], oauth: false }, source: 'manual', notes: [], assumptions: [], tryPrompts: [] });
 
   if (editId && !S.editId) {
     v.innerHTML = '<div class="section"><div class="skeleton" style="height:300px"></div></div>';
     const src = await api(`/api/mcp/${encodeURIComponent(editId)}/source`);
+    if (!v.isConnected) return;
     S = {
       ...fresh(), editId, stage: 'review', scope: src.scope === 'user' ? 'global' : 'project',
       project: src.projectShort || '', share: Boolean(src.share), tools: [src.tool],
-      edit: { tool: src.tool, scope: src.scope, project: src.project, projectShort: src.projectShort, file: src.file, secretKeys: src.secretKeys || [], origName: src.name },
+      edit: { tool: src.tool, scope: src.scope, project: src.project, projectShort: src.projectShort, file: src.file, secretKeys: src.secretKeys || [], origName: src.name, origForm: JSON.parse(JSON.stringify(src.form)) },
       draft: { form: src.form, source: 'edit', notes: [], assumptions: [], tryPrompts: [] },
     };
     keep();
   }
   if (!S.draft && params.get('preset')) {
     const p = (await loadPresets()).find((x) => x.id === params.get('preset'));
+    if (!v.isConnected) return;
     if (p) { S.draft = fromPreset(p); S.stage = 'review'; }
   }
   if (!S.draft && params.get('manual')) { S.draft = blank(); S.stage = 'review'; }
   keep();
 
-  let timer = null, parseTimer = null;
-  G.cleanup = () => { clearInterval(timer); clearTimeout(prevTimer); clearTimeout(parseTimer); };
+  let timer = null, polling = false, pushedStep = false, active = true;
+  let invalidJson = null;
+  const alive = () => active && v.isConnected;
+  G.cleanup = () => {
+    active = false;
+    clearInterval(timer);
+    clearTimeout(prevTimer);
+    const leftMcpNew = (location.hash || '').split('?')[0] !== '#/mcp/new';
+    if (leftMcpNew && !isJobActive()) clearSession();
+  };
   const ctx = () => ({ tools: S.tools, scope: S.scope, project: S.project, share: S.share && S.scope === 'project' && S.tools.includes('claude') });
+
+  const enterReview = () => {
+    if (!alive()) return;
+    S.stage = 'review';
+    keep();
+    if (!directEntry && !location.hash.includes('step=config')) {
+      const next = buildStepHash('config');
+      pushedStep = true;
+      G.skipHash = next;
+      location.hash = next;
+    }
+    draw();
+  };
+  const goAsk = () => {
+    S.draft = null; S.values = {}; S.trustCodex = ''; S.probe = null; S.result = null; S.error = ''; S.feedback = ''; S.stage = 'ask';
+    clearSecrets();
+    keep();
+    const askHash = buildStepHash('');
+    if (pushedStep && location.hash.includes('step=config')) { pushedStep = false; history.back(); return; }
+    if (location.hash !== askHash) { location.hash = askHash; return; }
+    draw();
+  };
+  const resetForm = (redraw = drawReview) => {
+    const hadErr = Boolean(S.error);
+    invalidJson = null;
+    S.values = {};
+    clearSecrets();
+    S.trustCodex = '';
+    S.probe = null;
+    S.error = '';
+    S.feedback = '';
+    if (S.editId && S.edit?.origForm) {
+      S.draft.form = JSON.parse(JSON.stringify(S.edit.origForm));
+      S.editTab = 'form';
+      keep();
+      redraw();
+      toast(t('원래 설정으로 되돌렸어요'));
+      return;
+    }
+    if (S.draft?.source === 'preset' && S.draft.origForm) {
+      S.draft.form = JSON.parse(JSON.stringify(S.draft.origForm));
+    } else {
+      S.draft = blank();
+    }
+    S.editTab = 'form';
+    keep();
+    if (hadErr && S.stage === 'ask') drawAsk();
+    else redraw();
+    toast(t('입력을 초기화했어요'));
+  };
+  const syncBack = () => {
+    const b = $('#mnback');
+    if (!b) return;
+    const stepBack = S.stage === 'review' && !editId && !directEntry;
+    const label = stepBack ? t('방법 다시 고르기') : t('뒤로');
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    b.onclick = () => {
+      if (S.stage === 'review' && !editId && !directEntry) { goAsk(); return; }
+      if (S.stage === 'result' && (S.result?.status === 'probe-failed' || mcpOutcome(S.result) === 'fail')) { enterReview(); return; }
+      if (!isJobActive()) clearSession();
+      location.hash = backHref;
+    };
+  };
 
   const pickProject = async () => {
     const ps = await loadProjects();
+    if (!alive()) return;
     const opts = [...ps.slice(0, 30).map((p) => ({ value: shortPath(p.id), label: p.name || projectName(p.id), desc: shortPath(p.id), icon: glyph('folder') })), { value: '__other', label: t('다른 폴더 고르기…'), icon: glyph('search') }];
     let val = await pick(t('어느 프로젝트에서 쓸까요?'), opts, S.project);
     if (val === '__other') val = await folderPicker(S.project || G.state?.defaultCwd || '~', { allowNew: false });
-    if (!val) return;
-    S.project = shortPath(val); store.set('mcpproject', S.project); keep(); draw();
+    if (!val || !alive()) return;
+    const next = shortPath(val);
+    if (next !== S.project) { S.trustCodex = ''; S.probe = null; }
+    S.project = next; store.set('mcpproject', S.project); keep(); draw();
   };
 
   // ---- background jobs (AI draft, install + test), polled
-  const startJob = async (path, body, kind) => {
+  const startDraft = async (body) => {
     S.error = '';
     try {
-      const j = await api(path, { body });
-      S.job = { id: j.id, kind, tool: j.tool || null, startedAt: j.startedAt, back: S.stage === 'result' ? 'review' : S.stage, fixing: Boolean(body.failure) };
-      if (kind === 'install') S.result = j;
-      if (kind === 'draft' && j.status !== 'running') { settle(j); return; }
-      S.stage = kind === 'draft' ? 'writing' : 'installing'; keep(); draw();
-    } catch (e) { toast(e.message, true); }
+      const j = await api('/api/mcp/drafts', { body });
+      if (!alive()) return;
+      S.job = { id: j.id, kind: 'draft', tool: j.tool || null, startedAt: j.startedAt, back: S.stage === 'result' ? 'review' : S.stage, fixing: Boolean(body.failure), refining: Boolean(body.previous) };
+      if (j.status !== 'running') { settle(j); return; }
+      S.stage = 'writing'; keep(); draw();
+    } catch (e) { if (alive()) toast(e.message, true); }
+  };
+  const watchInstall = (request) => {
+    request.done.then(() => { if (alive()) draw(); });
+  };
+  const submitInstall = (body) => {
+    if (pendingMcpInstall || S.stage === 'installing') return;
+    S.stage = 'submitting'; S.error = ''; S.result = null;
+    keep();
+    // The submission belongs to the wizard session even when its screen unmounts.
+    const state = S;
+    const done = api('/api/mcp/install', { body }).then((j) => {
+      state.job = { id: j.id, kind: 'install', startedAt: j.startedAt, back: 'review' };
+      state.result = j;
+      state.stage = 'installing';
+    }).catch((e) => {
+      if (e.status >= 400 && e.status < 500) state.error = e.message;
+    }).finally(() => {
+      pendingMcpInstall = null;
+      sessionStorage.setItem(MCP_KEY, JSON.stringify(state));
+    });
+    pendingMcpInstall = { state, done };
+    draw();
+    watchInstall(pendingMcpInstall);
   };
   const poll = async () => {
-    if (!S.job) return;
+    if (!alive() || !S.job || polling) return;
+    polling = true;
+    const jobId = S.job.id;
     let j;
-    try { j = await api(`/api/mcp/jobs/${S.job.id}`); }
-    catch (e) { if (e.status === 404) { S.error = t('작업이 사라졌어요 (Baton이 다시 시작됐어요). 다시 시도해주세요'); S.stage = S.job.back || 'ask'; S.job = null; keep(); draw(); } return; }
+    try { j = await api(`/api/mcp/jobs/${jobId}`); }
+    catch (e) {
+      polling = false;
+      if (!alive() || !S.job || S.job.id !== jobId) return;
+      if (e.status === 404) {
+        S.error = t('작업이 사라졌어요 (Baton이 다시 시작됐어요). 다시 시도해주세요');
+        S.stage = S.job.back || 'ask'; S.job = null;
+        if (S.stage === 'review') enterReview();
+        else { keep(); draw(); }
+      }
+      return;
+    }
+    polling = false;
+    if (!alive() || !S.job || S.job.id !== jobId) return;
     if (S.stage === 'installing') { S.result = j; keep(); drawSteps(); }
     if (j.status === 'running') return;
     settle(j);
   };
-  const applyParsedServer = (srv, note = '') => {
-    S.values = {};
-    for (const k of Object.keys(MCP_SECRETS)) delete MCP_SECRETS[k];
-    S.draft = {
-      form: JSON.parse(JSON.stringify(srv.form)),
-      source: 'pasted',
-      summary: t('붙여넣은 설정을 바로 읽었어요. 아래에서 확인하고 테스트하거나 저장하세요.'),
-      notes: note ? [note] : [],
-      assumptions: [],
-      tryPrompts: [],
-    };
-    const prefill = srv.prefill || {};
-    for (const i of S.draft.form.inputs || []) {
-      if (prefill[i.key]) { if (i.secret) MCP_SECRETS[i.key] = prefill[i.key]; else S.values[i.key] = prefill[i.key]; }
-    }
-    S.probe = null;
-    S.stage = 'review';
-    keep();
-    draw();
-  };
   const settle = (j) => {
     clearInterval(timer);
-    if (S.job.kind === 'draft') {
+    if (!alive()) return;
+    const job = S.job;
+    if (!job) return;
+    let toReview = false;
+    if (job.kind === 'draft') {
       if (j.status === 'done') {
-        const prev = S.draft?.form;
+        const prev = job.refining ? S.draft?.form : null;
         const { prefill = {}, ...draft } = j.draft;
-        if (S.job.back === 'ask') { S.values = {}; for (const k of Object.keys(MCP_SECRETS)) delete MCP_SECRETS[k]; }
-        S.draft = { ...draft, source: draft.pasted ? 'pasted' : 'ai', fixed: S.job.fixing };
-        for (const i of S.draft.form.inputs) if (prefill[i.key]) { if (i.secret) MCP_SECRETS[i.key] = prefill[i.key]; else S.values[i.key] = prefill[i.key]; }
-        if (prev) for (const i of prev.inputs || []) if (!S.draft.form.inputs.some((x) => x.key === i.key)) { delete S.values[i.key]; delete MCP_SECRETS[i.key]; }
-        S.feedback = ''; S.probe = null; S.stage = 'review';
-      } else { S.error = j.error || t('MCP 설정을 만들지 못했어요'); S.stage = S.job.back || 'ask'; }
-    } else if (j.status === 'error') { S.error = j.error; S.stage = 'review'; }
+        if (!job.refining) { S.values = {}; S.trustCodex = ''; clearSecrets(); }
+        S.draft = { ...draft, source: draft.pasted ? 'pasted' : 'ai', fixed: job.fixing };
+        for (const i of S.draft.form.inputs) if (prefill[i.key]) { if (i.secret) secrets[i.key] = prefill[i.key]; else S.values[i.key] = prefill[i.key]; }
+        if (prev) for (const i of prev.inputs || []) if (!S.draft.form.inputs.some((x) => x.key === i.key)) { delete S.values[i.key]; delete secrets[i.key]; }
+        S.feedback = ''; S.probe = null; toReview = true;
+      } else if (j.status === 'cancelled') { S.stage = job.back || 'ask'; }
+      else { S.error = j.error || t('MCP 설정을 만들지 못했어요'); S.stage = job.back || 'ask'; }
+    } else if (j.status === 'cancelled') { S.stage = job.back || 'review'; }
+    else if (j.status === 'error') { S.error = j.error; S.stage = 'review'; }
     else S.stage = 'result';
-    S.job = null; keep(); draw();
+    S.job = null; keep();
+    try {
+      if (toReview || S.stage === 'review') enterReview();
+      else draw();
+    } catch (e) {
+      console.error(e);
+      S.error = e.message || t('화면을 표시하지 못했어요');
+      S.stage = S.draft?.form ? 'review' : 'ask';
+      keep();
+      draw();
+    }
   };
-  const tick = (el) => { const s = Math.floor((Date.now() - S.job.startedAt) / 1000); if (el) el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-  const runPoll = () => { clearInterval(timer); let n = 0; timer = setInterval(() => { tick($('#mntime')); if (++n % 2 === 0) poll(); }, 1000); };
+  const tick = (el) => { if (!S.job) return; const s = Math.floor((Date.now() - S.job.startedAt) / 1000); if (el) el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  const runPoll = () => {
+    clearInterval(timer);
+    let n = 0;
+    poll();
+    timer = setInterval(() => { tick($('#mntime')); if (++n % 2 === 0) poll(); }, 1000);
+  };
 
   const values = () => {
     const out = {};
-    for (const i of S.draft?.form.inputs || []) out[i.key] = i.secret ? (MCP_SECRETS[i.key] || '') : (S.values[i.key] ?? '');
+    for (const i of S.draft?.form.inputs || []) out[i.key] = i.secret ? (secrets[i.key] || '') : (S.values[i.key] ?? '');
     return out;
   };
   const missingInputs = () => (S.draft?.form.inputs || []).filter((i) => i.required && !String(values()[i.key] || i.default || '').trim());
-  const hasSecrets = () => (S.draft?.form.inputs || []).some((i) => i.secret && MCP_SECRETS[i.key]) || /(token|secret|password|key|authorization)\s*[=:]\s*(?!\{\{|•••)\S/i.test(S.draft?.form.pairs || '');
+  const hasSecrets = () => (S.draft?.form.inputs || []).some((i) => i.secret && secrets[i.key]) || /(token|secret|password|key|authorization)\s*[=:]\s*(?!\{\{|•••)\S/i.test(S.draft?.form.pairs || '');
+  const isFormVisible = () => S.stage === 'review' || (S.stage === 'ask' && S.tab === 'direct');
+  const validateBasic = (root = v) => {
+    const jsonEl = $('#mnjson', root);
+    if (jsonEl?.validity.customError) {
+      toast(jsonEl.validationMessage, true);
+      jsonEl.focus();
+      return false;
+    }
+    const fm = S.draft?.form || {};
+    if (!String(fm.name || '').trim()) {
+      toast(t('서버 이름을 입력해주세요 (영어·숫자·-·_)'), true);
+      $('#mnname', root)?.focus();
+      return false;
+    }
+    if (!String(fm.target || '').trim()) {
+      toast(t('실행 명령 또는 URL을 입력해주세요'), true);
+      ($('#mntarget', root) || jsonEl)?.focus();
+      return false;
+    }
+    return true;
+  };
   const install = (force = false) => {
+    if (isFormVisible() && !validateBasic()) return;
     const miss = missingInputs();
-    if (miss.length && S.stage !== 'review') { S.stage = 'review'; keep(); draw(); }
+    if (miss.length && !isFormVisible()) enterReview();
     if (miss.length) { toast(t('{name}을(를) 입력해주세요', { name: miss[0].label }), true); $(`[data-in="${miss[0].key}"]`, v)?.focus(); return; }
     if (!S.tools.length) { toast(t('추가할 CLI를 하나 이상 골라주세요'), true); return; }
-    startJob('/api/mcp/install', { ...ctx(), form: S.draft.form, values: values(), trustCodex: S.trustCodex, force }, 'install');
+    if (S.scope === 'project' && !S.project) { toast(t('프로젝트 폴더를 골라주세요'), true); return; }
+    submitInstall({ ...ctx(), form: S.draft.form, values: values(), trustCodex: isCodexTrusted(), force });
   };
   const askFix = (failure) => {
     if (!failure && !S.feedback?.trim()) { toast(t('무엇을 바꿀지 적어주세요'), true); $('#mnfb', v)?.focus(); return; }
-    startJob('/api/mcp/drafts', { ...ctx(), request: S.aiRequest || S.request, writer: S.writer, previous: S.draft.form, feedback: S.feedback || '', failure: failure || '' }, 'draft');
+    startDraft({ ...ctx(), request: S.aiRequest || '', writer: S.writer, previous: S.draft.form, feedback: S.feedback || '', failure: failure || '' });
   };
 
   const toolChecks = () => `<div class="chips wrap">${installed.map((k) => `<label class="chip check"><input type="checkbox" data-mntool="${k}" ${S.tools.includes(k) ? 'checked' : ''}>${TOOL[k].name}</label>`).join('')}</div>`;
@@ -7989,8 +8176,10 @@ async function viewMcpNew(_, params) {
       ${S.tools.includes('claude') ? `<label class="chip check mn-share"><input type="checkbox" id="mnshare" ${S.share ? 'checked' : ''}>${t('Claude Code: 팀과 공유 (.mcp.json으로 git에 올리기)')}</label>` : ''}` : ''}`;
   const bindWhere = (after) => {
     $$('[data-scope]', v).forEach((b) => (b.onclick = async () => {
+      if (S.scope !== b.dataset.scope) S.probe = null;
       S.scope = b.dataset.scope; store.set('mcpscope', S.scope);
-      if (S.scope === 'project' && !S.project) { const ps = await loadProjects(); S.project = ps[0] ? shortPath(ps[0].id) : ''; }
+      if (S.scope !== 'project') S.trustCodex = '';
+      if (S.scope === 'project' && !S.project) { const ps = await loadProjects(); if (!alive()) return; S.project = ps[0] ? shortPath(ps[0].id) : ''; }
       keep(); after();
     }));
     $('#mnproj', v) && ($('#mnproj', v).onclick = pickProject);
@@ -8007,19 +8196,19 @@ async function viewMcpNew(_, params) {
     try {
       const c = ctx();
       const r = await api(`/api/mcp/targets?${new URLSearchParams({ tools: c.tools.join(','), scope: c.scope, project: c.project, share: c.share ? '1' : '', name: S.draft?.form.name || '' })}`);
-      if (id !== planSerial) return;
+      if (!alive() || id !== planSerial) return;
       const secret = hasSecrets();
       box.innerHTML = r.targets.map((x) => `<div class="mn-target">
           <div class="t"><span class="tool-badge ${x.tool}">${TOOL[x.tool].name}</span><code>${esc(x.file)}</code>${x.replaces ? `<span class="flag warn">${t('기존 설정을 바꿔요')}</span>` : ''}</div>
           ${x.error ? `<span class="small warn-text">${esc(x.error)}</span>` : x.note ? `<span class="small muted">${esc(x.note)}</span>` : ''}
-          ${x.tool === 'codex' && x.trusted === false ? `<label class="chip check"><input type="checkbox" id="mntrust" ${S.trustCodex ? 'checked' : ''}>${t('Codex에서 이 폴더를 신뢰한다고 표시하기 (Codex가 이 폴더의 설정·훅을 따르게 돼요)')}</label>` : ''}
+          ${x.tool === 'codex' && x.trusted === false ? `<label class="chip check"><input type="checkbox" id="mntrust" ${isCodexTrusted() ? 'checked' : ''}>${t('Codex에서 이 폴더를 신뢰한다고 표시하기 (Codex가 이 폴더의 설정·훅을 따르게 돼요)')}</label>` : ''}
           ${secret && x.git && !x.git.ignored ? `<span class="small warn-text">${t('이 파일은 git이 무시하지 않아요. 커밋하면 키·토큰이 같이 올라가요')}</span>` : ''}
         </div>`).join('');
-      $('#mntrust', box) && ($('#mntrust', box).onchange = (e) => { S.trustCodex = e.target.checked; keep(); });
-    } catch (e) { if (id === planSerial) box.innerHTML = `<span class="warn-text small">${esc(e.message)}</span>`; }
+      $('#mntrust', box) && ($('#mntrust', box).onchange = (e) => { S.trustCodex = e.target.checked ? S.project : ''; keep(); });
+    } catch (e) { if (alive() && id === planSerial) box.innerHTML = `<span class="warn-text small">${esc(e.message)}</span>`; }
   }
 
-  // ---- Stage 1: Choose how to add (Preset Catalog | Paste/Direct | AI Assistant)
+  // ---- Stage 1: Choose how to add (Preset Catalog | Direct Config | AI Assistant)
   async function drawAsk() {
     const tab = ['preset', 'direct', 'ai'].includes(S.tab) ? S.tab : 'preset';
     S.tab = tab;
@@ -8027,21 +8216,27 @@ async function viewMcpNew(_, params) {
       <div class="section">
         <div class="seg mn-mode" role="tablist">
           <button type="button" data-mtab="preset" class="${tab === 'preset' ? 'on' : ''}">${t('인기 프리셋')}</button>
-          <button type="button" data-mtab="direct" class="${tab === 'direct' ? 'on' : ''}">${t('붙여넣기 · 직접')}</button>
+          <button type="button" data-mtab="direct" class="${tab === 'direct' ? 'on' : ''}">${t('직접 입력')}</button>
           <button type="button" data-mtab="ai" class="${tab === 'ai' ? 'on' : ''}">${t('AI로 찾기')}</button>
         </div>
-        ${S.draft ? `<div class="banner link" style="margin-top:10px"><span>${t('작성 중인 설정이 있어요: {name}', { name: esc(S.draft.form.name || t('<이름>')) })}</span><button type="button" class="btn sm" id="mndraft">${t('이어서 편집')}</button></div>` : ''}
       </div>
       <div id="mntabbody"></div>`;
-    $$('[data-mtab]', v).forEach((b) => (b.onclick = () => { S.tab = b.dataset.mtab; keep(); drawAsk(); }));
-    $('#mndraft', v) && ($('#mndraft', v).onclick = () => { S.stage = 'review'; keep(); draw(); });
+    $$('[data-mtab]', v).forEach((b) => (b.onclick = () => {
+      if (S.tab === b.dataset.mtab) return;
+      clearTimeout(prevTimer);
+      S.error = '';
+      S.tab = b.dataset.mtab;
+      keep();
+      drawAsk();
+    }));
 
     const body = $('#mntabbody', v);
     if (tab === 'preset') {
       body.innerHTML = `<div class="section"><div class="skeleton" style="height:260px"></div></div>`;
       let ps;
       try { ps = await loadPresets(); }
-      catch (e) { body.innerHTML = `<div class="section"><div class="banner warn"><span>${esc(e.message)}</span></div></div>`; return; }
+      catch (e) { if (v.isConnected) body.innerHTML = `<div class="section"><div class="banner warn"><span>${esc(e.message)}</span></div></div>`; return; }
+      if (!v.isConnected || S.stage !== 'ask' || S.tab !== 'preset') return;
       const whereInstalled = (id) => [...new Set((existingRep?.servers || []).filter((s) => s.name === id && isMyMcp(s)).map((s) => s.tool))];
       body.innerHTML = `<div class="section">
           ${searchBox('mnpq', S.presetQ || '', t('프리셋 이름·기능 검색'))}
@@ -8068,11 +8263,11 @@ async function viewMcpNew(_, params) {
               </span>
             </button>`;
           }).join('')}</div>`
-          : `<div class="empty"><b>${t('조건에 맞는 프리셋이 없어요')}</b><span>${t('“붙여넣기 · 직접” 탭에서 JSON이나 실행 명령을 바로 넣을 수 있어요.')}</span></div>`;
+          : `<div class="empty"><b>${t('조건에 맞는 프리셋이 없어요')}</b><span>${t('“직접 입력” 탭에서 서버 정보를 직접 입력하거나 JSON을 붙여넣을 수 있어요.')}</span></div>`;
         $$('[data-preset]', body).forEach((b) => (b.onclick = () => {
           const p = ps.find((x) => x.id === b.dataset.preset);
           if (!p) return;
-          S.draft = fromPreset(p); S.values = {}; S.probe = null; S.stage = 'review'; keep(); draw();
+          S.draft = fromPreset(p); S.values = {}; S.trustCodex = ''; clearSecrets(); S.probe = null; enterReview();
         }));
       };
       $('#mnpq', body).oninput = (e) => { S.presetQ = e.target.value; keep(); drawGrid(); };
@@ -8086,68 +8281,14 @@ async function viewMcpNew(_, params) {
     }
 
     if (tab === 'direct') {
-      body.innerHTML = `
-        <div class="section sknew">
-          <p class="sk-desc" style="margin-top:0">${t('다른 도구용 JSON 설정, claude/codex 설치 명령, npx·uvx 명령, 원격 MCP URL을 붙여넣으면 AI 없이 즉시 읽어와요.')}</p>
-          <textarea id="mnreq" class="sk-text mono" rows="7" spellcheck="false" placeholder="${esc(`${t('예:')}\n{ "mcpServers": { "my-server": { "command": "npx", "args": ["-y", "@scope/mcp"] } } }\n\n${t('또는 claude mcp add … / npx -y … / https://mcp.example.com/mcp')}`)}">${esc(S.request)}</textarea>
-          <div class="chips wrap sk-ex"><span class="small muted">${t('예시:')}</span>${MCP_EXAMPLES().map(([l], i) => `<button type="button" class="chip" data-ex="${i}">${esc(l)}</button>`).join('')}</div>
-          <div id="mnparse"></div>
-        </div>
-        <div class="section pact sk-actions">
-          <button type="button" class="btn primary" id="mnimport">${glyph('clipboard')}${t('붙여넣은 설정 불러오기')}</button>
-          <button type="button" class="btn" id="mnmanual">${glyph('sliders')}${t('빈 양식으로 직접 입력')}</button>
-        </div>`;
-      const req = $('#mnreq', body);
-      const parseOut = $('#mnparse', body);
-      let lastParsed = null, parseSerial = 0;
-      const KIND_LABEL = { json: t('JSON 설정'), toml: t('TOML 설정'), command: t('CLI 설치 명령'), direct: t('실행 명령'), url: t('원격 URL') };
-      const runParse = async () => {
-        const text = req.value.trim();
-        const id = ++parseSerial;
-        if (!text) { lastParsed = null; parseOut.innerHTML = ''; return; }
-        try {
-          const r = await api('/api/mcp/parse', { body: { text } });
-          if (id !== parseSerial) return;
-          lastParsed = r.matched ? r : null;
-          if (r.matched) {
-            if (r.servers.length === 1) {
-              const s0 = r.servers[0].form;
-              parseOut.innerHTML = `<div class="card mn-detected is-ok">
-                <div class="mnd-h">${glyph('checkCircle', 'inl st-ok')}<b>${t('{kind} 감지됨', { kind: KIND_LABEL[r.kind] || t('설정') })}</b><span class="flag">${esc(s0.transport === 'stdio' ? t('로컬 실행') : s0.transport.toUpperCase())}</span></div>
-                <div class="mnd-sub"><code>${esc(s0.name)}</code><span class="small muted mono">${esc(clip1(s0.target, 80))}</span></div>
-              </div>`;
-            } else {
-              parseOut.innerHTML = `<div class="card mn-detected is-ok">
-                <div class="mnd-h">${glyph('checkCircle', 'inl st-ok')}<b>${t('{kind}에서 서버 {n}개를 찾았어요', { kind: KIND_LABEL[r.kind] || t('설정'), n: r.servers.length })}</b></div>
-                <p class="small muted" style="margin:2px 0 6px">${t('불러올 서버를 선택하세요.')}</p>
-                <div class="chips wrap">${r.servers.map((srv, idx) => `<button type="button" class="chip" data-pick="${idx}">${esc(srv.form.name || `#${idx + 1}`)}</button>`).join('')}</div>
-              </div>`;
-              $$('[data-pick]', parseOut).forEach((b) => (b.onclick = () => applyParsedServer(r.servers[+b.dataset.pick])));
-            }
-          } else {
-            parseOut.innerHTML = `<div class="card mn-detected">
-              <span class="small muted">${t('정해진 설정 형식이 아니에요. 자연어 설명이나 README 링크라면 AI로 찾아볼 수 있어요.')}</span>
-              <button type="button" class="btn sm ghost" id="mntoai">${glyph('spark')}${t('AI로 찾기 탭으로 보내기')}</button>
-            </div>`;
-            $('#mntoai', parseOut).onclick = () => { S.aiRequest = req.value; S.tab = 'ai'; keep(); drawAsk(); };
-          }
-        } catch { /* ignore transient */ }
+      if (!S.draft || !S.draft.form) { S.draft = blank(); keep(); }
+      body.innerHTML = `<div id="mndirectform"></div>`;
+      const directForm = $('#mndirectform', body);
+      const drawDirectForm = () => {
+        if (!alive() || !directForm.isConnected) return;
+        drawConfigEditor(directForm, { inline: true, redraw: drawDirectForm });
       };
-      req.oninput = () => { S.request = req.value; keep(); clearTimeout(parseTimer); parseTimer = setTimeout(runParse, 260); };
-      $$('[data-ex]', body).forEach((b) => (b.onclick = () => { req.value = MCP_EXAMPLES()[+b.dataset.ex][1]; S.request = req.value; keep(); runParse(); req.focus(); }));
-      $('#mnimport', body).onclick = async () => {
-        if (!req.value.trim()) { toast(t('설정 JSON이나 설치 명령을 붙여넣어 주세요'), true); req.focus(); return; }
-        if (!lastParsed) await runParse();
-        if (lastParsed?.servers?.length) {
-          const note = lastParsed.servers.length > 1 ? t('붙여넣은 설정에 서버가 {n}개 있어요 ({list}). 첫 번째만 가져왔어요', { n: lastParsed.servers.length, list: lastParsed.servers.map((x) => x.form.name || '?').join(', ') }) : '';
-          applyParsedServer(lastParsed.servers[0], note);
-        } else {
-          toast(t('설정 형식을 찾지 못했어요. “빈 양식으로 직접 입력” 또는 “AI로 찾기”를 이용해보세요'), true);
-        }
-      };
-      $('#mnmanual', body).onclick = () => { S.draft = blank(); S.values = {}; S.probe = null; S.editTab = 'form'; S.stage = 'review'; keep(); draw(); };
-      if (S.request.trim()) runParse();
-      else setTimeout(() => req.focus(), 50);
+      drawDirectForm();
       return;
     }
 
@@ -8156,7 +8297,7 @@ async function viewMcpNew(_, params) {
       <div class="section sknew">
         <p class="sk-desc" style="margin-top:0">${t('설정 파일이나 설치 명령이 없을 때, 필요한 기능이나 GitHub·문서 주소를 적어주세요. AI가 설정 초안을 찾아주고, 저장 전에 직접 확인하고 테스트할 수 있어요.')}</p>
         <textarea id="mnaireq" class="sk-text" rows="5" placeholder="${esc(t('예: PostgreSQL 데이터베이스를 읽기 전용으로 조회하는 MCP / https://github.com/...'))}">${esc(S.aiRequest || '')}</textarea>
-        <p class="small muted">${t('토큰처럼 보이는 값은 AI에게 보내기 전에 자동으로 가려요.')}</p>
+        <div class="mn-ai-meta"><p class="small muted" style="margin:0">${t('토큰처럼 보이는 값은 AI에게 보내기 전에 자동으로 가려요.')}</p><button type="button" class="btn sm ghost" id="mnclearai" ${(S.aiRequest || '').trim() ? '' : 'hidden'}>${t('지우기')}</button></div>
       </div>
       <div class="section"><div class="section-h"><h2>${t('어디에서 쓸까요?')}</h2></div>${whereHtml()}</div>
       <div class="section"><div class="section-h"><h2>${t('어느 CLI에 추가할까요?')}</h2></div>${toolChecks()}</div>
@@ -8165,21 +8306,23 @@ async function viewMcpNew(_, params) {
         <button type="button" class="btn primary" id="mngo">${glyph('spark')}${t('AI로 설정 찾기')}</button>
       </div>`;
     const req = $('#mnaireq', body);
-    req.oninput = () => { S.aiRequest = req.value; keep(); };
+    const clearAiBtn = $('#mnclearai', body);
+    req.oninput = () => { S.aiRequest = req.value; keep(); if (clearAiBtn) clearAiBtn.hidden = !req.value.trim(); };
+    clearAiBtn && (clearAiBtn.onclick = () => { req.value = ''; S.aiRequest = ''; keep(); clearAiBtn.hidden = true; req.focus(); });
     bindWhere(drawAsk);
     bindToolChecks(body, drawAsk);
     $('#mnwriter', body).onchange = (e) => { S.writer = e.target.value; store.set('mcpwriter', S.writer); keep(); };
     $('#mngo', body).onclick = () => {
       if (!req.value.trim()) { toast(t('어떤 MCP가 필요한지 적어주세요'), true); req.focus(); return; }
       if (!S.tools.length) { toast(t('추가할 CLI를 하나 이상 골라주세요'), true); return; }
-      startJob('/api/mcp/drafts', { ...ctx(), request: req.value, writer: S.writer, useAi: true }, 'draft');
+      startDraft({ ...ctx(), request: req.value, writer: S.writer, useAi: true });
     };
     if (!S.aiRequest) setTimeout(() => req.focus(), 50);
   }
 
   function drawWriting() {
     const tool = TOOL[S.job.tool]?.name || S.job.tool || 'AI';
-    const quote = S.aiRequest || S.request;
+    const quote = S.job.fixing ? '' : (S.job.refining ? (S.feedback || '') : (S.aiRequest || ''));
     v.innerHTML = `<div class="section"><div class="card sk-writing jobbox">
         <div class="jhead"><div class="spinner"></div><div class="jt"><b>${S.job.fixing ? t('{tool}가 테스트 결과를 보고 고치는 중…', { tool: esc(tool) }) : t('{tool}가 MCP 설정을 찾는 중…', { tool: esc(tool) })}</b><span class="jsub">${t('보통 30초~2분 걸려요. 다른 화면에 다녀와도 계속해요.')}</span></div><span class="jtime" id="mntime">0:00</span></div>
         ${quote ? `<p class="small muted sk-quote">${esc(clip1(quote, 300))}</p>` : ''}
@@ -8188,24 +8331,37 @@ async function viewMcpNew(_, params) {
     tick($('#mntime'));
     runPoll();
     $('#mncancel', v).onclick = async () => {
+      if (!S.job) return;
+      const jobId = S.job.id, back = S.job.back || 'ask';
       clearInterval(timer);
-      await api(`/api/mcp/jobs/${S.job.id}/cancel`, { body: {} }).catch(() => {});
-      S.stage = S.job.back || 'ask'; S.job = null; keep(); draw();
+      await api(`/api/mcp/jobs/${jobId}/cancel`, { body: {} }).catch(() => {});
+      if (!alive() || S.job?.id !== jobId) return;
+      S.stage = back; S.job = null;
+      if (back === 'review') enterReview();
+      else { keep(); draw(); }
     };
   }
 
-  // ---- Stage 2: Transparent Config Editor (Form + JSON + Inline Probe + Save)
-  function drawReview() {
+  // ---- Stage 2 (and Direct tab inline): Transparent Config Editor (Form + JSON + Inline Probe + Save)
+  function drawConfigEditor(root, { inline = false, redraw = drawReview } = {}) {
     const d = S.draft, f = d.form;
-    const isEdit = Boolean(S.editId);
+    const isEdit = !inline && Boolean(S.editId);
     const http = f.transport !== 'stdio';
     const inputs = f.inputs || [];
     const editTab = S.editTab === 'json' ? 'json' : 'form';
+    const jsonDraft = invalidJson?.form === f ? invalidJson : null;
     const secretKeys = S.edit?.secretKeys || [];
     const rows = mcpPairsToRows(f.pairs, http, secretKeys);
+    const isDirectDirty = () => Boolean(
+      f.name?.trim() || f.target?.trim() || f.pairs?.trim()
+      || f.transport !== 'stdio' || inputs.length
+      || d.source === 'pasted' || S.probe || invalidJson?.form === f
+      || Object.values(S.values || {}).some((x) => String(x || '').trim())
+      || Object.keys(secrets).some((k) => String(secrets[k] || '').trim())
+    );
 
     const inputHtml = (i) => `<label class="field"><span>${esc(i.label)}${i.required ? '' : ` <em class="muted">${t('선택')}</em>`}</span>
-        <div class="mn-in-wrap"><input data-in="${esc(i.key)}" type="${i.secret ? 'password' : 'text'}" value="${esc(i.secret ? (MCP_SECRETS[i.key] || '') : (S.values[i.key] ?? i.default ?? ''))}" placeholder="${esc(i.ph || '')}" autocomplete="off" spellcheck="false" autocapitalize="off">${i.secret ? `<button type="button" class="icon-btn sm mn-eye" data-eye aria-label="${t('값 보기')}">${glyph('eye')}</button>` : ''}</div>
+        <div class="mn-in-wrap"><input data-in="${esc(i.key)}" type="${i.secret ? 'password' : 'text'}" value="${esc(i.secret ? (secrets[i.key] || '') : (S.values[i.key] ?? i.default ?? ''))}" placeholder="${esc(i.ph || '')}" autocomplete="off" spellcheck="false" autocapitalize="off">${i.secret ? `<button type="button" class="icon-btn sm mn-eye" data-eye aria-label="${t('값 보기')}">${glyph('eye')}</button>` : ''}</div>
         ${i.help ? `<small class="muted">${linkify(i.help)}</small>` : ''}</label>`;
 
     const kvRowHtml = (r, idx) => `<div class="mn-kv" data-kvi="${idx}">
@@ -8217,7 +8373,11 @@ async function viewMcpNew(_, params) {
         <button type="button" class="icon-btn sm mn-kv-rm" data-kvrm="${idx}" aria-label="${t('삭제')}">×</button>
       </div>`;
 
-    v.innerHTML = `${errBanner()}
+    root.innerHTML = `${inline ? '' : `${errBanner()}
+      <div class="mn-stepbar">
+        ${isEdit ? '<span></span>' : `<button type="button" class="btn sm ghost" id="mnbackstep">${ICON.back}${t('방법 다시 고르기')}</button>`}
+        <button type="button" class="btn sm ghost" id="mnclearform">${glyph('refresh')}${isEdit ? t('원래대로') : t('초기화')}</button>
+      </div>`}
       ${(d.fixed && d.diagnosis) || d.summary || d.confidence === 'low' || d.notes?.length || d.assumptions?.length || d.docs ? `<div class="section">
         ${d.fixed && d.diagnosis ? `<div class="banner ${d.fixable === false ? 'warn' : 'link'}"><span>${glyph(d.fixable === false ? 'alert' : 'wrench', 'inl')}${esc(d.diagnosis)}</span></div>` : ''}
         ${d.summary ? `<div class="banner link" style="margin-top:8px"><span>${glyph(d.source === 'ai' ? 'spark' : d.source === 'pasted' ? 'clipboard' : 'plug', 'inl')}${esc(d.summary)}</span></div>` : ''}
@@ -8229,10 +8389,13 @@ async function viewMcpNew(_, params) {
       ${inputs.length ? `<div class="section sk-form"><div class="section-h"><h2>${t('입력할 값')}</h2></div>${inputs.map(inputHtml).join('')}
         <small class="muted">${t('키·토큰은 이 화면에만 있다가 CLI 설정 파일에 바로 저장돼요. AI에게는 보내지 않아요.')}</small></div>` : ''}
       <div class="section">
-        <div class="section-h"><h2>${t('서버 설정')}</h2>
-          <div class="seg mn-edtabs">
-            <button type="button" data-edtab="form" class="${editTab === 'form' ? 'on' : ''}">${t('양식')}</button>
-            <button type="button" data-edtab="json" class="${editTab === 'json' ? 'on' : ''}">JSON</button>
+        <div class="section-h mn-sh"><h2>${t('서버 설정')}</h2>
+          <div class="mn-ed-head">
+            ${inline ? `<button type="button" class="btn sm ghost" id="mnclearform" ${isDirectDirty() ? '' : 'hidden'}>${glyph('refresh')}${t('초기화')}</button>` : ''}
+            <div class="seg mn-edtabs">
+              <button type="button" data-edtab="form" class="${editTab === 'form' ? 'on' : ''}">${t('양식')}</button>
+              <button type="button" data-edtab="json" class="${editTab === 'json' ? 'on' : ''}">JSON</button>
+            </div>
           </div>
         </div>
         <div class="card mn-editor">
@@ -8254,8 +8417,8 @@ async function viewMcpNew(_, params) {
           </div>` : `<div class="sk-form">
             <label class="field"><span>${t('서버 이름')}</span><input id="mnname" value="${esc(f.name)}" placeholder="my-server" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
             <label class="field"><span>${t('서버 설정 JSON')}</span>
-              <textarea id="mnjson" class="sk-text mono" rows="10" spellcheck="false">${esc(mcpFormToJson(f))}</textarea>
-              <small class="muted" id="mnjsonerr">${isEdit ? t('••• 로 표시된 항목은 기존 비밀 값을 그대로 유지해요. 값을 바꾸려면 새 값을 입력하세요.') : t('command/args/env 또는 url/headers 형식으로 직접 편집하거나 붙여넣을 수 있어요.')}</small>
+              <textarea id="mnjson" class="sk-text mono" rows="10" spellcheck="false" aria-describedby="mnjsonerr">${esc(jsonDraft?.text ?? mcpFormToJson(f))}</textarea>
+              <small class="muted" id="mnjsonerr">${isEdit ? t('••• 로 표시된 항목은 기존 비밀 값을 그대로 유지해요. 값을 바꾸려면 새 값을 입력하세요.') : t('Cursor·Claude Desktop용 mcpServers JSON이나 command/args/env, url/headers 형식을 그대로 붙여넣거나 편집할 수 있어요.')}</small>
             </label>
           </div>`}
         </div>
@@ -8297,11 +8460,33 @@ async function viewMcpNew(_, params) {
       <div class="section pact sk-actions">
         <button type="button" class="btn primary" id="mninstall">${t('테스트 후 등록')}</button>
         <button type="button" class="btn" id="mninstallfast">${t('바로 등록')}</button>
-        <button type="button" class="btn ghost" id="mnreset">${t('처음부터')}</button>
       </div>`} `;
 
+    $('#mnbackstep', root) && ($('#mnbackstep', root).onclick = () => goAsk());
+    const clearFormBtn = $('#mnclearform', root);
+    const syncClearBtn = () => { if (inline && clearFormBtn) clearFormBtn.hidden = !isDirectDirty(); };
+    clearFormBtn && (clearFormBtn.onclick = () => resetForm(redraw));
+
+    const probeButton = $('#mnprobe', root), probeOut = $('#mnprobeout', root);
+    const defaultProbeHint = `<p class="small muted" style="margin:0 2px">${t('저장하기 전에 실제 서버 응답과 도구 목록을 미리 확인해볼 수 있어요.')}</p>`;
+    let probeSerial = 0;
+    const resetProbeButton = () => {
+      probeButton.disabled = false;
+      probeButton.innerHTML = `${glyph('play')}${t('연결 테스트')}`;
+    };
+    const invalidateProbe = () => {
+      const had = Boolean(S.probe || probeButton.disabled);
+      probeSerial++;
+      S.probe = null;
+      if (had) {
+        probeOut.innerHTML = defaultProbeHint;
+        if (probeButton.disabled) resetProbeButton();
+      }
+      syncClearBtn();
+    };
+
     // Eye toggle on password inputs
-    $$('[data-eye]', v).forEach((b) => (b.onclick = () => {
+    $$('[data-eye]', root).forEach((b) => (b.onclick = () => {
       const inp = b.previousElementSibling;
       if (!inp) return;
       const show = inp.type === 'password';
@@ -8310,41 +8495,45 @@ async function viewMcpNew(_, params) {
     }));
 
     // Guided inputs
-    $$('[data-in]', v).forEach((el) => (el.oninput = () => {
+    $$('[data-in]', root).forEach((el) => (el.oninput = () => {
       const i = inputs.find((x) => x.key === el.dataset.in);
-      if (i?.secret) MCP_SECRETS[i.key] = el.value; else S.values[el.dataset.in] = el.value;
+      if (i?.secret) secrets[i.key] = el.value; else S.values[el.dataset.in] = el.value;
+      invalidateProbe();
       keep();
       if (i?.secret) drawPlan(); else schedulePreview();
     }));
 
     // Form / JSON mode switcher
-    $$('[data-edtab]', v).forEach((b) => (b.onclick = () => {
-      S.editTab = b.dataset.edtab; keep(); drawReview();
+    $$('[data-edtab]', root).forEach((b) => (b.onclick = () => {
+      S.editTab = b.dataset.edtab;
+      if (S.editTab === 'form') invalidJson = null;
+      keep(); redraw();
     }));
 
     // Name field (in both form and json modes)
-    const nameEl = $('#mnname', v);
+    const nameEl = $('#mnname', root);
     if (nameEl) {
-      nameEl.oninput = (e) => { f.name = e.target.value; keep(); drawPlan(); schedulePreview(); };
+      nameEl.oninput = (e) => { f.name = e.target.value; invalidateProbe(); keep(); drawPlan(); schedulePreview(); };
       nameEl.onblur = (e) => {
         const c = e.target.value.trim().replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
-        if (c !== e.target.value) { e.target.value = c; f.name = c; keep(); drawPlan(); }
+        if (c !== e.target.value) { e.target.value = c; f.name = c; invalidateProbe(); keep(); drawPlan(); }
       };
     }
 
     if (editTab === 'form') {
-      $$('[data-trp]', v).forEach((b) => (b.onclick = () => { f.transport = b.dataset.trp; keep(); drawReview(); }));
-      $('#mntarget', v).oninput = (e) => { f.target = e.target.value; keep(); schedulePreview(); };
+      $$('[data-trp]', root).forEach((b) => (b.onclick = () => { f.transport = b.dataset.trp; invalidateProbe(); keep(); redraw(); }));
+      $('#mntarget', root).oninput = (e) => { f.target = e.target.value; invalidateProbe(); keep(); schedulePreview(); };
 
       const syncRows = () => {
         f.pairs = mcpRowsToPairs(rows, http);
+        invalidateProbe();
         keep();
         drawPlan();
         schedulePreview();
       };
       const bindKvs = () => {
-        $$('[data-kvk]', v).forEach((el) => (el.oninput = () => { rows[+el.dataset.kvk].key = el.value; syncRows(); }));
-        $$('[data-kvv]', v).forEach((el) => (el.oninput = () => {
+        $$('[data-kvk]', root).forEach((el) => (el.oninput = () => { rows[+el.dataset.kvk].key = el.value; syncRows(); }));
+        $$('[data-kvv]', root).forEach((el) => (el.oninput = () => {
           const r = rows[+el.dataset.kvv];
           r.value = el.value;
           if (el.value) r.kept = false;
@@ -8352,41 +8541,53 @@ async function viewMcpNew(_, params) {
           if (badge) badge.hidden = Boolean(el.value);
           syncRows();
         }));
-        $$('[data-kvrm]', v).forEach((b) => (b.onclick = () => {
+        $$('[data-kvrm]', root).forEach((b) => (b.onclick = () => {
           rows.splice(+b.dataset.kvrm, 1);
           f.pairs = mcpRowsToPairs(rows, http);
+          invalidateProbe();
           keep();
-          drawReview();
+          redraw();
         }));
       };
       bindKvs();
-      $('#mnkvadd', v).onclick = () => {
+      $('#mnkvadd', root).onclick = () => {
         rows.push({ key: '', value: '', kept: false, secret: false });
-        $('#mnkvs', v).insertAdjacentHTML('beforeend', kvRowHtml(rows[rows.length - 1], rows.length - 1));
+        $('#mnkvs', root).insertAdjacentHTML('beforeend', kvRowHtml(rows[rows.length - 1], rows.length - 1));
         bindKvs();
-        $(`[data-kvk="${rows.length - 1}"]`, v)?.focus();
+        $(`[data-kvk="${rows.length - 1}"]`, root)?.focus();
       };
     } else {
-      const jsonEl = $('#mnjson', v);
-      const errEl = $('#mnjsonerr', v);
+      const jsonEl = $('#mnjson', root);
+      const errEl = $('#mnjsonerr', root);
+      const showJsonStatus = (error) => {
+        jsonEl.setCustomValidity(error);
+        jsonEl.setAttribute('aria-invalid', String(Boolean(error)));
+        errEl.classList.toggle('warn-text', Boolean(error));
+        errEl.textContent = error || t('형식이 올바르게 반영됐어요');
+      };
+      if (jsonDraft) showJsonStatus(jsonDraft.error);
       jsonEl.oninput = () => {
+        let next;
         try {
-          const next = mcpJsonToForm(jsonEl.value, f);
-          Object.assign(f, next);
-          if (nameEl && next.name && nameEl.value !== next.name) nameEl.value = next.name;
-          errEl.classList.remove('warn-text');
-          errEl.textContent = t('형식이 올바르게 반영됐어요');
-          keep(); drawPlan(); schedulePreview();
+          next = mcpJsonToForm(jsonEl.value, f);
         } catch (e) {
-          errEl.classList.add('warn-text');
-          errEl.textContent = e.message;
+          invalidJson = { form: f, text: jsonEl.value, error: e.message };
+          showJsonStatus(e.message);
+          invalidateProbe();
+          return;
         }
+        invalidJson = null;
+        Object.assign(f, next);
+        if (nameEl && next.name && nameEl.value !== next.name) nameEl.value = next.name;
+        showJsonStatus('');
+        invalidateProbe();
+        keep(); drawPlan(); schedulePreview();
       };
     }
 
     // Inline live probe
     const bindProbeFix = () => {
-      $('#mnprobefix', v) && ($('#mnprobefix', v).onclick = () => {
+      $('#mnprobefix', root) && ($('#mnprobefix', root).onclick = () => {
         const p = S.probe;
         if (!p) return;
         const txt = [`test: ${p.status}${p.error ? ` — ${p.error}` : ''}${p.hint ? ` (${p.hint})` : ''}`, p.log ? `server output:\n${p.log}` : ''].filter(Boolean).join('\n');
@@ -8394,50 +8595,59 @@ async function viewMcpNew(_, params) {
       });
     };
     bindProbeFix();
-    $('#mnprobe', v).onclick = async () => {
+    probeButton.onclick = async () => {
+      if (!validateBasic(root)) return;
       const miss = missingInputs();
-      if (miss.length) { toast(t('{name}을(를) 입력해주세요', { name: miss[0].label }), true); $(`[data-in="${miss[0].key}"]`, v)?.focus(); return; }
-      const b = $('#mnprobe', v), out = $('#mnprobeout', v);
-      b.disabled = true; b.innerHTML = `<span class="spinner sm"></span>${t('테스트 중…')}`;
-      out.innerHTML = `<p class="small muted" style="margin:0 2px">${t('서버를 실행해서 도구 목록을 받아보는 중…')}</p>`;
+      if (miss.length) { toast(t('{name}을(를) 입력해주세요', { name: miss[0].label }), true); $(`[data-in="${miss[0].key}"]`, root)?.focus(); return; }
+      const id = ++probeSerial;
+      const { scope, project } = S;
+      const isCurrent = () => alive() && probeButton.isConnected && id === probeSerial && scope === S.scope && project === S.project;
+      probeButton.disabled = true; probeButton.innerHTML = `<span class="spinner sm"></span>${t('테스트 중…')}`;
+      probeOut.innerHTML = `<p class="small muted" style="margin:0 2px">${t('서버를 실행해서 도구 목록을 받아보는 중…')}</p>`;
       try {
         const r = await api('/api/mcp/probe', { body: { ...ctx(), form: S.draft.form, values: values(), editId: S.editId || '', keepKeys: S.edit?.secretKeys || [] } });
-        S.probe = r; keep();
-        out.innerHTML = mcpProbeCardHtml(r, { showAiFix: !isEdit });
+        if (!isCurrent()) return;
+        S.probe = r; keep(); syncClearBtn();
+        probeOut.innerHTML = mcpProbeCardHtml(r, { showAiFix: !isEdit });
         bindProbeFix();
-      } catch (e) { out.innerHTML = ''; toast(e.message, true); }
-      b.disabled = false; b.innerHTML = `${glyph('play')}${t('연결 테스트')}`;
+      } catch (e) {
+        if (!isCurrent()) return;
+        probeOut.replaceChildren(); toast(e.message, true);
+      } finally {
+        if (isCurrent()) resetProbeButton();
+      }
     };
 
     if (isEdit) {
-      $('#mnsaveedit', v).onclick = async () => {
-        const b = $('#mnsaveedit', v);
+      $('#mnsaveedit', root).onclick = async () => {
+        if (!validateBasic(root)) return;
+        const b = $('#mnsaveedit', root);
         b.disabled = true; b.innerHTML = `<span class="spinner sm"></span>${t('저장하는 중…')}`;
         try {
           const r = await api('/api/mcp/update', { body: { id: S.editId, form: S.draft.form, values: values(), keepKeys: S.edit?.secretKeys || [] } });
-          sessionStorage.removeItem(MCP_KEY);
+          if (!alive()) return;
+          clearSession();
           toast(t('{name} 설정을 저장했어요', { name: r.name }));
           location.hash = `#/mcp/${encodeURIComponent(r.id)}`;
         } catch (e) {
-          toast(e.message, true);
+          if (alive()) toast(e.message, true);
           b.disabled = false; b.textContent = t('저장');
         }
       };
     } else {
-      $('#mnfb', v).oninput = (e) => { S.feedback = e.target.value; keep(); };
-      bindWhere(drawReview);
-      bindToolChecks(v, drawReview);
-      $('#mnrefine', v).onclick = () => askFix('');
-      $('#mninstall', v).onclick = () => install(false);
-      $('#mninstallfast', v).onclick = () => install(true);
-      $('#mnreset', v).onclick = () => {
-        if (!confirm(t('지금 설정을 버리고 처음부터 할까요?'))) return;
-        const req = S.request; S = fresh(); S.request = req; keep(); draw();
-      };
+      $('#mnfb', root).oninput = (e) => { S.feedback = e.target.value; keep(); };
+      bindWhere(redraw);
+      bindToolChecks(root, redraw);
+      $('#mnrefine', root).onclick = () => askFix('');
+      $('#mninstall', root).onclick = () => install(false);
+      $('#mninstallfast', root).onclick = () => install(true);
       drawPlan();
-      $('#mnprevwrap', v).ontoggle = (e) => { if (e.target.open) drawPreview(); };
-      if ($('#mnprevwrap', v).open) drawPreview();
+      $('#mnprevwrap', root).ontoggle = (e) => { if (e.target.open) drawPreview(); };
+      if ($('#mnprevwrap', root).open) drawPreview();
     }
+  }
+  function drawReview() {
+    drawConfigEditor(v, { inline: false, redraw: drawReview });
   }
 
   let prevSerial = 0, prevTimer = null;
@@ -8447,10 +8657,10 @@ async function viewMcpNew(_, params) {
     const id = ++prevSerial;
     try {
       const r = await api('/api/mcp/preview', { body: { ...ctx(), form: S.draft.form, values: { ...S.values } } });
-      if (id !== prevSerial) return;
+      if (!alive() || id !== prevSerial) return;
       box.innerHTML = r.items.map((x, i) => `<details class="card mn-prev" ${i === 0 ? 'open' : ''}><summary><span class="tool-badge ${x.tool}">${TOOL[x.tool].name}</span>${x.file ? `<code>${esc(x.file)}</code>` : ''}${x.error ? `<span class="flag err">${t('넣을 수 없어요')}</span>` : x.problems.length ? `<span class="flag err">${t('형식 오류')}</span>` : `<span class="flag ok">${t('형식 확인')}</span>`}</summary>
         ${x.error ? `<p class="small warn-text">${esc(x.error)}</p>` : `${x.command ? `<p class="small muted">${t('Claude Code 명령으로 넣어요:')}</p><pre class="mn-code">${esc(x.command)}</pre><p class="small muted">${t('→ 들어가는 내용')}</p>` : ''}<pre class="mn-code">${esc(x.text)}</pre>${x.problems.length ? `<p class="small warn-text">${esc(x.problems.join(', '))}</p>` : ''}`}</details>`).join('') || `<span class="small muted">${t('추가할 CLI를 하나 이상 골라주세요')}</span>`;
-    } catch (e) { if (id === prevSerial) box.innerHTML = `<p class="small muted">${esc(e.message)}</p>`; }
+    } catch (e) { if (alive() && id === prevSerial) box.innerHTML = `<p class="small muted">${esc(e.message)}</p>`; }
   }
   const schedulePreview = () => { clearTimeout(prevTimer); prevTimer = setTimeout(drawPreview, 400); };
 
@@ -8490,14 +8700,34 @@ async function viewMcpNew(_, params) {
       ${p?.tools?.length ? `<div class="mn-tools">${p.tools.slice(0, 40).map((n) => `<code>${esc(n)}</code>`).join('')}${p.tools.length > 40 ? `<span class="small muted">+${p.tools.length - 40}</span>` : ''}</div>` : ''}
       ${p?.log && p.status !== 'ok' ? `<details class="jdetails"><summary>${t('자세한 로그')}</summary><pre class="jlog">${esc(p.log)}</pre></details>` : ''}</div></div>${rows}`;
   }
-  function drawSteps() { const box = $('#mnsteps', v); if (box && S.result) box.innerHTML = stepsHtml(S.result); }
+  function drawSteps() {
+    const box = $('#mnsteps', v);
+    if (box && S.result) box.innerHTML = stepsHtml(S.result);
+    const cbtn = $('#mncancelinst', v);
+    if (cbtn) cbtn.hidden = Boolean(S.result?.step && S.result.step !== 'probe');
+  }
 
   function drawInstalling() {
+    const canCancel = !S.result?.step || S.result.step === 'probe';
     v.innerHTML = `<div class="section"><div class="card jobbox mn-run">
         <div class="jhead"><div class="spinner"></div><div class="jt"><b>${t('{name} 등록하고 테스트하는 중…', { name: esc(S.draft.form.name) })}</b><span class="jsub">${t('서버를 직접 실행해 보고, CLI마다 등록한 뒤 잘 보이는지 확인해요')}</span></div><span class="jtime" id="mntime">0:00</span></div>
         <div id="mnsteps" class="mn-steps">${S.result ? stepsHtml(S.result) : ''}</div>
+        <div class="pact" id="mncancelinst" ${canCancel ? '' : 'hidden'} style="margin-top:10px"><button type="button" class="btn sm ghost" id="mncancelinstbtn">${t('취소')}</button></div>
       </div></div>`;
     tick($('#mntime'));
+    $('#mncancelinstbtn', v).onclick = async () => {
+      if (!S.job) return;
+      const jobId = S.job.id, back = S.job.back || 'review';
+      const b = $('#mncancelinstbtn', v);
+      b.disabled = true;
+      const r = await api(`/api/mcp/jobs/${jobId}/cancel`, { body: {} }).catch(() => ({ ok: false }));
+      if (!alive() || S.job?.id !== jobId) return;
+      if (r?.ok) {
+        S.stage = back; S.job = null;
+        enterReview();
+      }
+      else { b.disabled = false; }
+    };
     runPoll();
   }
 
@@ -8544,15 +8774,21 @@ async function viewMcpNew(_, params) {
         </div><p class="small muted">${t('새로 시작하는 세션부터 이 MCP를 불러와요.')}</p></div>` : ''}
       <div class="section pact sk-actions"><a class="btn ghost" href="#/mcp">${t('MCP 목록')}</a><button type="button" class="btn ghost" id="mnagain">${t('다른 MCP 추가')}</button>${fromProject ? `<a class="btn ghost" href="#/p/${encodeURIComponent(fromProject)}">${t('프로젝트로 돌아가기')}</a>` : fromSetup ? `<a class="btn ghost" href="#/setup">${t('설정으로 돌아가기')}</a>` : ''}</div>`;
     $('#mnfix', v) && ($('#mnfix', v).onclick = () => askFix(failureText(j)));
-    $('#mnedit', v) && ($('#mnedit', v).onclick = () => { S.stage = 'review'; keep(); draw(); });
+    $('#mnedit', v) && ($('#mnedit', v).onclick = () => enterReview());
     $('#mnforce', v) && ($('#mnforce', v).onclick = () => { if (confirm(t('연결 테스트에 실패했지만 그래도 CLI 설정에 넣을까요? (예: 아직 켜지 않은 앱의 서버)'))) install(true); });
     $('#mnretry', v) && ($('#mnretry', v).onclick = () => install(false));
     $('#mntrustfix', v) && ($('#mntrustfix', v).onclick = () => {
       if (!confirm(t('Codex에서 {p} 폴더를 신뢰한다고 표시할까요? Codex가 이 폴더의 설정·훅을 따르게 돼요.', { p: j.where.project }))) return;
-      S.trustCodex = true; keep(); install(false);
+      S.trustCodex = S.project || j.where?.project || ''; keep(); install(false);
     });
-    $$('[data-try]', v).forEach((b) => (b.onclick = () => { sessionStorage.removeItem(MCP_KEY); skTry(tryTool, tries[+b.dataset.try], cwd); }));
-    $('#mnagain', v).onclick = () => { sessionStorage.removeItem(MCP_KEY); if (origin !== '||||') location.hash = '#/mcp/new'; else { S = fresh(); keep(); draw(); } };
+    $$('[data-try]', v).forEach((b) => (b.onclick = () => { clearSession(); skTry(tryTool, tries[+b.dataset.try], cwd); }));
+    $$('.sk-actions a', v).forEach((a) => a.addEventListener('click', () => clearSession()));
+    $('#mnagain', v).onclick = () => {
+      clearSession();
+      const target = buildStepHash('');
+      if (location.hash !== target) location.hash = target;
+      else { S = fresh(); keep(); draw(); }
+    };
   }
 
   let shownStage = null;
@@ -8560,13 +8796,28 @@ async function viewMcpNew(_, params) {
     clearInterval(timer);
     if (shownStage && shownStage !== S.stage) setPageScrollY(0);
     shownStage = S.stage;
-    if (S.stage === 'writing' && S.job) drawWriting();
+    if (S.stage === 'submitting') {
+      if (pendingMcpInstall?.state !== S) {
+        S.error ||= t('등록 요청 결과를 받지 못했어요. 다시 시도하기 전에 MCP 목록을 확인해주세요.');
+        enterReview();
+        return;
+      }
+      v.innerHTML = `<div class="section"><div class="card jobbox" role="status">
+        <div class="jhead"><div class="spinner"></div><div class="jt"><b>${t('MCP 등록 요청을 보내는 중…')}</b></div></div>
+      </div></div>`;
+    } else if (S.stage === 'writing' && S.job) drawWriting();
     else if (S.stage === 'installing' && S.job) drawInstalling();
     else if (S.stage === 'review' && S.draft?.form) drawReview();
     else if (S.stage === 'result' && S.result && S.draft?.form) drawResult();
-    else { S.stage = 'ask'; drawAsk(); }
+    else {
+      S.stage = 'ask';
+      if (!directEntry && location.hash.includes('step=config')) history.replaceState(history.state, '', buildStepHash(''));
+      drawAsk();
+    }
+    syncBack();
   }
   draw();
+  if (pendingInstall) watchInstall(pendingInstall);
 }
 /** ok: test passed and every CLI sees it · auth: needs sign-in · fail / partial otherwise. */
 function mcpOutcome(j) {
