@@ -1528,6 +1528,12 @@ svg.i.inl { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right:
 .mn-probe-h { display: flex; align-items: center; gap: 4px; font-size: 14px; color: var(--text) !important; }
 .mn-probe-h svg.i { width: 16px; height: 16px; flex: none; }
 .mn-adv summary span.small { margin-left: auto; }
+.mn-stepbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 12px; }
+.mn-stepbar .btn { text-decoration: none; gap: 4px; padding: 0 10px; }
+.mn-stepbar .btn svg.i { width: 15px; height: 15px; }
+.mn-clear-chip { margin-left: auto; color: var(--text-3); }
+.mn-clear-chip[hidden], .mn-ai-meta .btn[hidden] { display: none; }
+.mn-ai-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 
 /* ---------- session boxes (saved keyword views) ---------- */
 .boxrow { padding: 14px; display: flex; flex-direction: column; gap: 8px; }

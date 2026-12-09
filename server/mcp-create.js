@@ -215,7 +215,7 @@ export async function startMcpDraft(b = {}) {
   // a config snippet or an install command is read as is: no AI, nothing leaves this computer
   const quick = !previous && !b.useAi ? quickParse(request) : null;
   if (quick) {
-    const job = { id: crypto.randomUUID(), status: 'done', tool: null, startedAt: Date.now(), endedAt: Date.now(), ctl: new AbortController(),
+    const job = { id: crypto.randomUUID(), kind: 'draft', status: 'done', tool: null, startedAt: Date.now(), endedAt: Date.now(), ctl: new AbortController(),
       draft: { form: quick.form, prefill: quick.prefill, notes: quick.notes, assumptions: [], tryPrompts: [], summary: tr('붙여넣은 설정을 그대로 읽었어요 (AI를 쓰지 않았어요). 아래에서 CLI별로 들어갈 내용을 확인하세요'), docs: '', confidence: 'high', diagnosis: '', fixable: true, pasted: true } };
     jobs.set(job.id, job);
     return publicDraft(job);
@@ -225,7 +225,7 @@ export async function startMcpDraft(b = {}) {
   const maskedFb = maskPasted(feedback);
   const pasted = { ...masked.secrets };
   for (const [k, v] of Object.entries(maskedFb.secrets)) { const n = `PASTED_SECRET_${Object.keys(pasted).length + 1}`; pasted[n] = v; maskedFb.text = maskedFb.text.split(`{{${k}}}`).join(`{{${n}}}`); }
-  const job = { id: crypto.randomUUID(), status: 'running', tool, startedAt: Date.now(), ctl: new AbortController() };
+  const job = { id: crypto.randomUUID(), kind: 'draft', status: 'running', tool, startedAt: Date.now(), ctl: new AbortController() };
   jobs.set(job.id, job);
   (async () => {
     const refs = previous ? '' : await material(request);
@@ -305,14 +305,16 @@ export async function startInstall(b = {}) {
   const plan = await planInstall({ toolList: tools, scope: w.scope, project: w.root, share: w.share, name });
   sweep();
   const job = {
-    id: crypto.randomUUID(), status: 'running', step: 'probe', name, tools, startedAt: Date.now(), forced: Boolean(b.force),
+    id: crypto.randomUUID(), kind: 'install', status: 'running', step: 'probe', name, tools, startedAt: Date.now(), forced: Boolean(b.force),
+    ctl: new AbortController(),
     where: { scope: w.scope, project: w.root ? shortHome(w.root) : null, share: w.share },
     probe: null, results: tools.map((tool) => ({ tool, write: null, verify: null })), warnings: [],
   };
   jobs.set(job.id, job);
   const cwd = w.root || HOME;
   (async () => {
-    job.probe = await probeServer(spec, { cwd, secrets });
+    job.probe = await probeServer(spec, { cwd, secrets, signal: job.ctl.signal });
+    if (job.ctl.signal.aborted) { job.status = 'cancelled'; return; }
     if (job.probe.status === 'fail' && !b.force) { job.status = 'probe-failed'; return; }
     job.step = 'write';
     const written = await writeServer(name, spec, tools, w, { trustCodex: Boolean(b.trustCodex) });
@@ -334,11 +336,12 @@ export async function startInstall(b = {}) {
 
 export function mcpJob(id) {
   const j = jobs.get(id);
-  return !j ? null : j.ctl ? publicDraft(j) : publicInstall(j);
+  return !j ? null : j.kind === 'draft' ? publicDraft(j) : publicInstall(j);
 }
 export function cancelMcpJob(id) {
   const j = jobs.get(id);
   if (!j?.ctl || j.status !== 'running') return false;
+  if (j.kind === 'install' && j.step !== 'probe') return false;
   j.ctl.abort();
   return true;
 }
