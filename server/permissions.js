@@ -944,10 +944,10 @@ export function codexSandboxBlock(item, opts = {}) {
   return codexSandboxBlockDetail(item, opts)?.label || null;
 }
 
-// OpenCode permission-engine refusals vs. ordinary command stderr ("bash: ./x: Permission denied", SSH, OS EACCES).
-const OPENCODE_OS_OR_REMOTE_PERM = /\b(?:EACCES|EPERM)\b|os error 13|permission denied\s*\((?:publickey|password|keyboard-interactive|gssapi)/i;
+// OpenCode permission-engine refusals vs. ordinary command stderr ("bash: ./x: Permission denied", SSH, OS EACCES/Errno 13).
+const OPENCODE_OS_OR_REMOTE_PERM = /\b(?:EACCES|EPERM)\b|\[Errno 13\]|\bErrno 13\b|\bPermissionError\s*:|os error 13|permission denied\s*\((?:publickey|password|keyboard-interactive|gssapi)/i;
 const OPENCODE_SHELL_PERM_LINE = /^[^\r\n:]{1,120}:[^\r\n]*:\s*permission denied\b/im;
-const OPENCODE_EXPLICIT_PERM_REFUSAL = /\b(?:external_directory|doom_loop|rejected by (?:the )?user|user rejected permission|permission(?:s)?\s+(?:rejected|blocked)|(?:permission|tool|action|command)\s+(?:was\s+)?denied by (?:user|permission|policy|rule))\b/i;
+const OPENCODE_EXPLICIT_PERM_REFUSAL = /\bcannot ask the user for permission\b|\b(?:rejected by (?:the )?user|user rejected permission|permission(?:s)?\s+(?:rejected|blocked)|(?:permission|tool|action|command)\s+(?:was\s+)?denied by (?:user|permission|policy|rule))\b|permission(?:s)?\s+denied\s*:\s*(?:external_directory|doom_loop)\b|^\s*(?:error:\s*)?(?:external_directory|doom_loop)\b/i;
 const OPENCODE_LEADING_PERM_DENIED = /^\s*(?:error:\s*)?permission(?:s)?\s+denied\b/i;
 
 /** Whether an OpenCode tool error text reflects OpenCode's own permission refusal (not OS/SSH stderr). */

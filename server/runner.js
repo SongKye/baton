@@ -237,6 +237,12 @@ function opencodeCmd({ sessionId, model, effort, perm, prompt, images, askMcp })
 }
 
 const cleanOneLine = (s, max = 200) => clip(String(s || '').replace(/\s+/g, ' ').trim(), max);
+function toolSummaryFromInput(tool, input) {
+  if (!input) return '';
+  if (typeof input === 'object' && !Array.isArray(input) && !Object.keys(input).length) return '';
+  const s = summarizeTool(tool, input);
+  return s === '{}' ? '' : s;
+}
 function normalizeDeniedDetails(list) {
   const out = [];
   const seen = new Set();
@@ -297,7 +303,7 @@ function claudeParser(run) {
         bus.emit('run_ask', run);
       } else if (r.subtype === 'can_use_tool') {
         const tool = r.tool_name || 'tool';
-        const summary = summarizeTool(tool, r.input || {}) || '';
+        const summary = toolSummaryFromInput(tool, r.input);
         const reason = cleanOneLine(r.decision_reason || (r.blocked_path ? r.blocked_path : ''), 200);
         controlDenials.push({ tool, summary, reason, toolUseId: r.tool_use_id || '' });
         // same as before the control protocol: anything that needs an approval prompt is declined
@@ -310,20 +316,30 @@ function claudeParser(run) {
       if (e.session_id) run.setSession(e.session_id);
       const rawDenials = Array.isArray(e.permission_denials) ? e.permission_denials : [];
       const usedCtrl = new Set();
-      const details = rawDenials.length
-        ? rawDenials.map((d) => {
-            const tool = d.tool_name || d.name || 'tool';
-            let summary = summarizeTool(tool, d.tool_input || d.input || {}) || '';
-            let reason = cleanOneLine(d.reason || d.message || '', 200);
-            const idx = controlDenials.findIndex((c, i) => !usedCtrl.has(i) && ((d.tool_use_id && c.toolUseId === d.tool_use_id) || c.tool === tool));
-            if (idx >= 0) {
-              usedCtrl.add(idx);
-              if (!summary) summary = controlDenials[idx].summary;
-              if (!reason) reason = controlDenials[idx].reason;
-            }
-            return { tool, summary, reason };
-          })
-        : controlDenials.map(({ tool, summary, reason }) => ({ tool, summary, reason }));
+      const details = rawDenials.map((d) => {
+        const tool = d.tool_name || d.name || 'tool';
+        let summary = toolSummaryFromInput(tool, d.tool_input ?? d.input);
+        let reason = cleanOneLine(d.reason || d.message || '', 200);
+        const dId = d.tool_use_id || '';
+        let idx = -1;
+        if (dId) {
+          idx = controlDenials.findIndex((c, i) => !usedCtrl.has(i) && c.toolUseId === dId);
+        } else {
+          idx = controlDenials.findIndex((c, i) => !usedCtrl.has(i) && !c.toolUseId && c.tool === tool && (!summary || !c.summary || c.summary === summary));
+          if (idx < 0) idx = controlDenials.findIndex((c, i) => !usedCtrl.has(i) && c.tool === tool && (!summary || !c.summary || c.summary === summary));
+        }
+        if (idx >= 0) {
+          usedCtrl.add(idx);
+          if (!summary) summary = controlDenials[idx].summary;
+          if (!reason) reason = controlDenials[idx].reason;
+        }
+        return { tool, summary, reason };
+      });
+      for (let i = 0; i < controlDenials.length; i++) {
+        if (usedCtrl.has(i)) continue;
+        const { tool, summary, reason } = controlDenials[i];
+        details.push({ tool, summary, reason });
+      }
       run.result = {
         ok: !e.is_error, result: e.result, cost: e.total_cost_usd, usage: e.usage, error: e.is_error ? (e.result || e.subtype) : null,
         denied: details.map((d) => d.tool),
@@ -405,7 +421,7 @@ function agyParser(run) {
       const rawDenied = Array.isArray(r.denied_actions) ? r.denied_actions : [];
       const deniedDetails = rawDenied.map((d) => {
         const tool = d.display_name || d.action || 'tool';
-        const summary = summarizeTool(d.action || d.display_name, d.parameters || d.args || d.input || {})
+        const summary = toolSummaryFromInput(d.action || d.display_name, d.parameters ?? d.args ?? d.input)
           || (typeof d.command === 'string' ? d.command : '')
           || (typeof d.target === 'string' ? d.target : '');
         const reason = cleanOneLine(d.reason || d.message || '', 200);
@@ -432,7 +448,7 @@ function opencodeParser(run) {
     else if (e.type === 'tool_use' || e.type === 'tool') {
       const st = p.state || {};
       const toolName = p.tool || 'tool';
-      const toolSummary = summarizeTool(toolName, st.input || {}) || st.title || '';
+      const toolSummary = toolSummaryFromInput(toolName, st.input) || st.title || '';
       run.emit({ t: 'tool', name: toolName, summary: toolSummary });
       if (st.status === 'completed' || st.status === 'error') {
         run.emit({ t: 'tool_done', error: st.status === 'error' });

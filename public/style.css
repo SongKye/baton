@@ -395,7 +395,10 @@ body.chat-mode .tabbar, body.chat-mode .fab, body.chat-mode .runpill { display: 
 .done-card .oc-denied-tool { flex: none; font-size: 11.5px; font-weight: 700; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--text); }
 .done-card .oc-denied-cmd { font-family: var(--mono); font-size: 12px; color: var(--text); word-break: break-all; white-space: pre-wrap; }
 .done-card .oc-denied-reason { font-size: 12px; color: var(--text-2); word-break: break-word; line-height: 1.4; }
-.done-card .oc-denied-more { font-size: 12px; color: var(--text-2); padding-left: 2px; }
+.done-card .oc-denied-more-wrap { display: flex; flex-direction: column; gap: 6px; }
+.done-card .oc-denied-more { font-size: 12px; color: var(--text-2); padding: 2px 4px; cursor: pointer; user-select: none; font-weight: 600; }
+.done-card .oc-denied-more:hover { color: var(--text); }
+.done-card .oc-denied-extra { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
 .done-card .oc-hint { font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
 
 .composer { flex: none; border-top: 1px solid var(--border); background: var(--bg); padding: 8px 12px calc(8px + var(--safe-b)); }

@@ -72,6 +72,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   assert.equal(permDetailed?.detail, 'Bash: git push --force');
   assert.equal(permDetailed?.fullBlocked, true);
 
+  // Legacy run_outcome without perm falls back to session lastPerm
+  const legacyFull = attentionOf(base, {
+    outcome: { kind: 'denied', denied: ['Bash'], perm: null, at: now - 1000 },
+    lastPerm: 'full',
+  });
+  assert.equal(legacyFull?.kind, 'permission');
+  assert.equal(legacyFull?.fullBlocked, true);
+
   const lim = attentionOf(base, { outcome: { kind: 'limited', error: '5h limit reached', at: now - 1000 } });
   assert.equal(lim?.kind, 'limit');
   assert.equal(lim?.detail, '5h limit reached');

@@ -117,7 +117,12 @@ if (!process.argv.includes('--child')) {
     assert.deepEqual(ocDenied.denied, ['bash']);
     assert.equal(ocDenied.deniedDetails?.length, 1, JSON.stringify(ocDenied.deniedDetails));
     assert.equal(ocDenied.deniedDetails?.[0]?.summary, 'rm -rf /tmp/x');
-    assert(ocDenied.deniedDetails?.[0]?.reason?.includes('external_directory'), JSON.stringify(ocDenied.deniedDetails));
+    assert(ocDenied.deniedDetails?.[0]?.reason?.includes('cannot ask the user for permission'), JSON.stringify(ocDenied.deniedDetails));
+    // Antigravity denied_actions falls back to command/target when parameters/args/input are absent
+    const agyDenied = await finished(start('agy', 'agy_denied', {}, { perm: 'auto' }));
+    assert.deepEqual(agyDenied.denied, ['run_command']);
+    assert.equal(agyDenied.deniedDetails?.[0]?.summary, 'printf hello');
+    assert.equal(agyDenied.deniedDetails?.[0]?.reason, 'Not in allow list');
     const oc403 = await finished(start('opencode', 'opencode_403', {}, { perm: 'auto' }));
     assert.deepEqual(oc403.denied, []);
     assert(oc403.error?.includes('403 Forbidden'), oc403.error);
@@ -186,6 +191,14 @@ if (!process.argv.includes('--child')) {
   assert(deniedFullEnd.ok);
   assert.equal(deniedFullEnd.perm, 'full');
   assert(deniedFull.events.some((e) => e.t === 'text' && e.text.includes('even in full-access mode')));
+  // Multiple same-tool denials match strictly by tool_use_id, recover missing tool_input, and retain unmatched control denials
+  const reordered = await finished(start('claude', 'deny_reordered', {}, { perm: 'auto' }));
+  assert(reordered.ok);
+  assert.deepEqual(reordered.deniedDetails, [
+    { tool: 'Bash', summary: 'printf second', reason: 'Reason two' },
+    { tool: 'Bash', summary: 'printf first', reason: 'Reason one' },
+    { tool: 'Bash', summary: 'printf orphan', reason: 'Reason three' },
+  ], JSON.stringify(reordered.deniedDetails));
   const pidFile = path.join(os.homedir(), 'child.pid');
   const stopped = start('codex', 'hang', { pidFile }, { sessionId: 'busy' });
   assert.throws(() => start('codex', 'tools', {}, { sessionId: 'busy' }), (e) => e.code === 'BUSY');

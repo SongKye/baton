@@ -335,6 +335,7 @@ assert.equal(store.updateSettings({ defaultPerm: 'native' }).defaultPerm, 'nativ
 // 10. OpenCode permission refusal detection (avoid false positives from ordinary OS/SSH stderr) + Codex detailed block
 {
   const shouldMatch = [
+    'This non-interactive run cannot ask the user for permission, so the request was rejected.',
     'Permission denied: external_directory',
     'The user rejected permission to use this specific tool call',
     'Permission rejected by user',
@@ -344,6 +345,9 @@ assert.equal(store.updateSettings({ defaultPerm: 'native' }).defaultPerm, 'nativ
   ];
   for (const s of shouldMatch) assert.equal(perms.isOpenCodePermissionError(s), true, `should match: ${s}`);
   const shouldIgnore = [
+    "PermissionError: [Errno 13] Permission denied: '/tmp/doom_loop'",
+    'cat: /tmp/external_directory/a: Permission denied',
+    "Error: [Errno 13] Permission denied: '/var/run/docker.sock'",
     'bash: ./deploy.sh: Permission denied',
     'cat: /etc/shadow: Permission denied',
     "find: '/proc/1': Permission denied",
