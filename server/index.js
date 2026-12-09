@@ -1475,7 +1475,7 @@ bus.on('run_end', (run) => {
   if (!run.sessionId) return;
   const key = `${run.tool}:${run.sessionId}`;
   const kind = run.stopped ? null : run.limited ? 'limited' : run.denied?.length ? 'denied' : run.status === 'error' ? 'error' : null;
-  if (kind) store.setRunOutcome(key, { kind, error: run.error, denied: run.denied });
+  if (kind) store.setRunOutcome(key, { kind, error: run.error, denied: run.denied, deniedDetails: run.deniedDetails, perm: run.perm });
   else store.clearRunOutcome(key);
   if (run.deferredAsk && !run.stopped) store.setPendingAsk(key, run.deferredAsk);
   else store.clearPendingAsk(key);

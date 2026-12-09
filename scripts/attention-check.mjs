@@ -57,6 +57,28 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const perm = attentionOf(base, { outcome: { kind: 'denied', denied: ['Bash', 'Write'], at: now - 1000 } });
   assert.equal(perm?.kind, 'permission');
   assert.equal(perm?.detail, 'Bash, Write');
+  assert.equal(perm?.fullBlocked, false);
+
+  const permDetailed = attentionOf(base, {
+    outcome: {
+      kind: 'denied',
+      denied: ['Bash'],
+      deniedDetails: [{ tool: 'Bash', summary: 'git push --force', reason: 'Protected branch' }],
+      perm: 'full',
+      at: now - 1000,
+    },
+  });
+  assert.equal(permDetailed?.kind, 'permission');
+  assert.equal(permDetailed?.detail, 'Bash: git push --force');
+  assert.equal(permDetailed?.fullBlocked, true);
+
+  // Legacy run_outcome without perm falls back to session lastPerm
+  const legacyFull = attentionOf(base, {
+    outcome: { kind: 'denied', denied: ['Bash'], perm: null, at: now - 1000 },
+    lastPerm: 'full',
+  });
+  assert.equal(legacyFull?.kind, 'permission');
+  assert.equal(legacyFull?.fullBlocked, true);
 
   const lim = attentionOf(base, { outcome: { kind: 'limited', error: '5h limit reached', at: now - 1000 } });
   assert.equal(lim?.kind, 'limit');
@@ -168,7 +190,7 @@ try {
     import * as store from './server/store.js';
     store.setKV('baton_codex_ids', ['s-ask', 's-perm', 's-limit', 's-err', 's-hidden', 's-normal', 's-stale', 's-meta', 's-seen']);
     store.setPendingAsk('codex:s-ask', { requestId: 'req-1', questions: [{ question: 'Use SQLite or Postgres?' }] });
-    store.setRunOutcome('codex:s-perm', { kind: 'denied', denied: ['Bash'] });
+    store.setRunOutcome('codex:s-perm', { kind: 'denied', denied: ['Bash'], deniedDetails: [{ tool: 'Bash', summary: 'git push', reason: 'Protected branch' }], perm: 'full' });
     store.setRunOutcome('codex:s-limit', { kind: 'limited', error: 'Quota exceeded' });
     store.setRunOutcome('codex:s-err', { kind: 'error', error: 'Process exited 1' });
     store.setRunOutcome('codex:s-hidden', { kind: 'error', error: 'Should stay hidden' });
@@ -213,7 +235,12 @@ try {
   );
   assert.equal(home1.attentionSig, st1.attention.sig, 'badge and Home list describe the same items');
   assert.equal(home1.attention[0].attention.detail, 'Use SQLite or Postgres?');
-  assert.equal(home1.attention[1].attention.detail, 'Bash');
+  assert.equal(home1.attention[1].attention.detail, 'Bash: git push');
+  assert.equal(home1.attention[1].attention.fullBlocked, true);
+  const permDetail = await (await fetch(`${base}/api/sessions/codex/s-perm?seen=0`)).json();
+  assert.equal(permDetail.outcome?.perm, 'full');
+  assert.equal(permDetail.outcome?.deniedDetails?.[0]?.summary, 'git push');
+  assert.equal(permDetail.outcome?.deniedDetails?.[0]?.reason, 'Protected branch');
 
   // Attention sessions must not duplicate in home.live or home.recent
   const attnKeys = new Set(home1.attention.map((s) => s.key));

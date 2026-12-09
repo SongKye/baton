@@ -40,7 +40,7 @@ const oneLineClip = (v) => { const x = String(v || '').replace(/\s+/g, ' ').trim
  * the user has opened that chat after it happened (the card stays in the chat until closed).
  * Persisted ask/outcome records expire when the conversation was later continued outside Baton.
  */
-export function attentionOf(s, { run = null, pendingAsk = null, outcome = null, lastSeen = null, onExpireAsk = null, onExpireOutcome = null } = {}) {
+export function attentionOf(s, { run = null, pendingAsk = null, outcome = null, lastSeen = null, lastPerm = null, onExpireAsk = null, onExpireOutcome = null } = {}) {
   if (run) {
     const qs = run.pendingAsk?.input?.questions || run.deferredAsk?.questions;
     if (Array.isArray(qs) && qs.length) {
@@ -58,8 +58,20 @@ export function attentionOf(s, { run = null, pendingAsk = null, outcome = null, 
     if (continuedOutside(s, outcome.at)) { onExpireOutcome?.(outcome); return null; }
     if (lastSeen && lastSeen > at) return null; // already looked at in the chat
     if (outcome.kind === 'denied') {
+      const details = Array.isArray(outcome.deniedDetails) ? outcome.deniedDetails : [];
+      const fromDetails = details
+        .map((d) => {
+          const tool = typeof d?.tool === 'string' ? d.tool.trim() : '';
+          const summary = typeof d?.summary === 'string' ? d.summary.trim() : '';
+          if (tool && summary) return `${tool}: ${summary}`;
+          return tool || summary;
+        })
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(' · ');
       const tools = (outcome.denied || []).map((d) => (typeof d === 'string' ? d : d?.tool || d?.name || '')).filter(Boolean).slice(0, 4).join(', ');
-      return { kind: 'permission', detail: oneLineClip(tools || outcome.error), at, live: false };
+      const effectivePerm = outcome.perm || lastPerm || s?.lastPerm || null;
+      return { kind: 'permission', detail: oneLineClip(fromDetails || tools || outcome.error), at, live: false, fullBlocked: effectivePerm === 'full' };
     }
     if (outcome.kind === 'limited') return { kind: 'limit', detail: oneLineClip(outcome.error), at, live: false };
     if (outcome.kind === 'error') return { kind: 'error', detail: oneLineClip(outcome.error), at, live: false };
@@ -187,6 +199,7 @@ export async function decoratedSessions({ includeHidden } = {}) {
       pendingAsk: asks.get(s.key) || null,
       outcome: outcomes.get(s.key) || null,
       lastSeen: m?.last_seen || null,
+      lastPerm: m?.last_perm || null,
       onExpireAsk: (a) => clearPendingAsk(s.key, a.requestId),
       onExpireOutcome: () => clearRunOutcome(s.key),
     }) : null;
@@ -230,6 +243,7 @@ export async function attentionSummary() {
       pendingAsk: asks.get(s.key) || null,
       outcome: outcomes.get(s.key) || null,
       lastSeen: m?.last_seen || null,
+      lastPerm: m?.last_perm || null,
       onExpireAsk: (a) => clearPendingAsk(s.key, a.requestId),
       onExpireOutcome: () => clearRunOutcome(s.key),
     });

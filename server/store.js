@@ -69,6 +69,8 @@ try { db.exec('ALTER TABLE session_meta ADD COLUMN last_perm TEXT'); } catch { /
 try { db.exec('ALTER TABLE project_meta ADD COLUMN muted INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE project_meta ADD COLUMN memory_off INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ }
 try { db.exec('ALTER TABLE events ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ } // inbox only, no pop-up
+try { db.exec('ALTER TABLE run_outcome ADD COLUMN perm TEXT'); } catch { /* exists */ }
+try { db.exec('ALTER TABLE run_outcome ADD COLUMN denied_details TEXT'); } catch { /* exists */ }
 // Notifications are on for every session by default now: session_meta.notify -1 = muted, 0 = default.
 // The old opt-in values (1 = next time only, 2 = every time) mean "on", which is the default.
 if (!getKVRaw('notify_v2')) { db.exec('UPDATE session_meta SET notify = 0 WHERE notify > 0'); db.prepare("INSERT OR REPLACE INTO kv (k, v) VALUES ('notify_v2', 'true')").run(); }
@@ -161,8 +163,13 @@ export function patchSessionMeta(key, patch) {
 // ---------- how the last run of a session ended (so the chat can keep showing it) ----------
 function parseRunOutcomeRow(r) {
   let denied = [];
+  let deniedDetails = [];
   try { denied = JSON.parse(r.denied || '[]'); } catch { /* keep empty */ }
-  return { kind: r.kind, error: r.error || null, denied, at: r.at };
+  try {
+    const parsed = JSON.parse(r.denied_details || '[]');
+    if (Array.isArray(parsed)) deniedDetails = parsed;
+  } catch { /* keep empty */ }
+  return { kind: r.kind, error: r.error || null, denied, deniedDetails, perm: r.perm || null, at: r.at };
 }
 export function allRunOutcomes() {
   const map = new Map();
@@ -173,8 +180,16 @@ export function getRunOutcome(key) {
   const r = q('SELECT * FROM run_outcome WHERE key = ?').get(key);
   return r ? parseRunOutcomeRow(r) : null;
 }
-export function setRunOutcome(key, { kind, error = null, denied = [] }) {
-  q('INSERT OR REPLACE INTO run_outcome (key, kind, error, denied, at) VALUES (?, ?, ?, ?, ?)').run(key, kind, error, JSON.stringify(denied || []), Date.now());
+export function setRunOutcome(key, { kind, error = null, denied = [], deniedDetails = [], perm = null }) {
+  q('INSERT OR REPLACE INTO run_outcome (key, kind, error, denied, denied_details, perm, at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    key,
+    kind,
+    error,
+    JSON.stringify(denied || []),
+    JSON.stringify(deniedDetails || []),
+    perm || null,
+    Date.now(),
+  );
 }
 export function clearRunOutcome(key) { q('DELETE FROM run_outcome WHERE key = ?').run(key); }
 

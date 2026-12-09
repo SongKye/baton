@@ -54,8 +54,28 @@ function run(input) {
     }, 20);
     return;
   }
-  if (scenario.name === 'ask' || scenario.name === 'deny') {
-    emit({ type: 'control_request', request_id: 'question-1', request: { subtype: 'can_use_tool', tool_name: scenario.name === 'ask' ? 'AskUserQuestion' : 'Bash', input: { questions: [{ question: 'Pick?', header: 'Pick', options: [{ label: 'Yes' }, { label: 'No' }] }] } } });
+  if (scenario.name === 'ask' || scenario.name === 'deny' || scenario.name === 'deny_full') {
+    const req = scenario.name === 'ask'
+      ? { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Pick?', header: 'Pick', options: [{ label: 'Yes' }, { label: 'No' }] }] } }
+      : { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-1', input: { command: 'git push --force origin main' }, decision_reason: 'Protected branch rule' };
+    emit({ type: 'control_request', request_id: 'question-1', request: req });
+    return;
+  }
+  if (scenario.name === 'deny_reordered' && tool === 'claude') {
+    emit({ type: 'control_request', request_id: 'req-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-1', input: { command: 'printf first' }, decision_reason: 'Reason one' } });
+    emit({ type: 'control_request', request_id: 'req-2', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-2', input: { command: 'printf second' }, decision_reason: 'Reason two' } });
+    emit({ type: 'control_request', request_id: 'req-3', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-3', input: { command: 'printf orphan' }, decision_reason: 'Reason three' } });
+    return;
+  }
+  if (scenario.name === 'agy_denied' && tool === 'agy') {
+    emit({
+      event: 'result',
+      result: {
+        status: 'SUCCESS',
+        response: 'Blocked',
+        denied_actions: [{ display_name: 'run_command', command: 'printf hello', reason: 'Not in allow list' }],
+      },
+    });
     return;
   }
   if (scenario.name === 'hang') {
@@ -76,7 +96,10 @@ function run(input) {
     emit({ type: 'item.completed', item: { type: 'command_execution', command: "/bin/bash -lc 'curl https://example.com'", exit_code: 6, aggregated_output: 'curl: (6) Could not resolve host: example.com' } });
   }
   if (scenario.name === 'opencode_denied' && tool === 'opencode') {
-    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'rm -rf /tmp/x' }, error: 'Permission denied: external_directory' } } });
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'rm -rf /tmp/x' }, error: 'This non-interactive run cannot ask the user for permission, so the request was rejected.' } } });
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'python3 check.py' }, error: "PermissionError: [Errno 13] Permission denied: '/tmp/doom_loop'" } } });
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: './deploy.sh' }, error: 'bash: ./deploy.sh: Permission denied' } } });
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'ssh host' }, error: 'git@github.com: Permission denied (publickey).' } } });
     emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'git push' }, error: 'remote: 403 Forbidden' } } });
     emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'read', state: { status: 'error', input: { filePath: '/etc/shadow' }, error: 'EACCES: permission denied, open \'/etc/shadow\'' } } });
     emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'read', state: { status: 'error', input: { filePath: 'missing.txt' }, error: 'ENOENT: no such file' } } });
@@ -99,11 +122,33 @@ function run(input) {
   done(scenario.name !== 'error', scenario.name !== 'no-newline');
 }
 if (tool === 'claude' && args.includes('--input-format')) {
+  let ctrlReplies = 0;
   lines = readline.createInterface({ input: process.stdin });
   lines.on('line', (line) => {
     const e = JSON.parse(line);
     if (e.type === 'user') run(e.message.content[0].text);
-    if (e.type === 'control_response') { text(JSON.stringify(e.response)); done(); }
+    if (e.type === 'control_response') {
+      if (scenario?.name === 'deny_reordered') {
+        ctrlReplies++;
+        if (ctrlReplies < 3) return;
+        emit({
+          type: 'result',
+          session_id: sid,
+          is_error: false,
+          result: 'OK',
+          usage: { input_tokens: 1, output_tokens: 2 },
+          permission_denials: [
+            { tool_name: 'Bash', tool_use_id: 'tu-2' },
+            { tool_name: 'Bash', tool_use_id: 'tu-1', tool_input: { command: 'printf first' } },
+          ],
+        });
+        lines?.close();
+        process.stdin.destroy();
+        return;
+      }
+      text(JSON.stringify(e.response));
+      done();
+    }
   });
 } else if (tool === 'agy') {
   run(args.find((a) => a.startsWith('-p='))?.slice(3) || args[args.indexOf('-p') + 1]);

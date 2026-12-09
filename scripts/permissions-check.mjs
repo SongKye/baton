@@ -332,4 +332,43 @@ assert.equal(store.updateSettings({ defaultPerm: 'native' }).defaultPerm, 'nativ
   await fs.unlink(agySettings);
 }
 
+// 10. OpenCode permission refusal detection (avoid false positives from ordinary OS/SSH stderr) + Codex detailed block
+{
+  const shouldMatch = [
+    'This non-interactive run cannot ask the user for permission, so the request was rejected.',
+    'Permission denied: external_directory',
+    'The user rejected permission to use this specific tool call',
+    'Permission rejected by user',
+    'Error: Permission denied',
+    'Tool denied by rule',
+    'doom_loop detected',
+  ];
+  for (const s of shouldMatch) assert.equal(perms.isOpenCodePermissionError(s), true, `should match: ${s}`);
+  const shouldIgnore = [
+    "PermissionError: [Errno 13] Permission denied: '/tmp/doom_loop'",
+    'cat: /tmp/external_directory/a: Permission denied',
+    "Error: [Errno 13] Permission denied: '/var/run/docker.sock'",
+    'bash: ./deploy.sh: Permission denied',
+    'cat: /etc/shadow: Permission denied',
+    "find: '/proc/1': Permission denied",
+    'git@github.com: Permission denied (publickey).',
+    "EACCES: permission denied, open '/etc/shadow'",
+    'open /root/secret: permission denied',
+    'Error: Permission denied (os error 13)',
+    'remote: 403 Forbidden',
+    '',
+  ];
+  for (const s of shouldIgnore) assert.equal(perms.isOpenCodePermissionError(s), false, `should ignore: ${s}`);
+
+  const detail = perms.codexSandboxBlockDetail({
+    type: 'command_execution',
+    command: "/bin/bash -lc 'git commit -qm msg'",
+    exit_code: 128,
+    aggregated_output: "fatal: Unable to create '/p/.git/index.lock': Read-only file system",
+  });
+  assert.equal(detail?.label, 'shell: git commit');
+  assert.equal(detail?.summary, 'git commit -qm msg');
+  assert(detail?.reason.includes('Read-only file system'), JSON.stringify(detail));
+}
+
 console.log('PASS: permissions catalog, validation, Codex config respect, DNS filter, status summaries, settings, config file API');

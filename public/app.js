@@ -1020,7 +1020,10 @@ function shell({ title, sub = '', right = '', fab = true, refresh = refreshPage 
 function attentionInfo(att) {
   if (!att?.kind) return null;
   if (att.kind === 'question') return { label: t('질문 대기'), glyph: 'helpCircle', cls: 'ask', fallback: t('AI가 답변을 기다리고 있어요') };
-  if (att.kind === 'permission') return { label: t('권한 필요'), glyph: 'lock', cls: 'warn', fallback: t('권한이 없어 실행하지 못한 작업이 있어요') };
+  if (att.kind === 'permission') {
+    if (att.fullBlocked) return { label: t('실행 차단'), glyph: 'lock', cls: 'warn', fallback: t('전체 허용에서도 CLI 정책에 막힌 작업이 있어요') };
+    return { label: t('권한 필요'), glyph: 'lock', cls: 'warn', fallback: t('권한이 없어 실행하지 못한 작업이 있어요') };
+  }
   if (att.kind === 'limit') return { label: t('한도 도달'), glyph: 'hourglass', cls: 'warn', fallback: t('사용 한도에 도달했어요') };
   if (att.kind === 'error') return { label: t('확인 필요'), glyph: 'alert', cls: 'err', fallback: t('지난 실행에서 오류가 발생했어요') };
   return null;
@@ -3679,6 +3682,7 @@ function drawOpts(root, tool, state) {
       return raw;
     };
     state.raw = apply({ ...state.raw });
+    if (k === 'perm') state.permVersion = (state.permVersion || 0) + 1;
     if (state.sessionId) store.set(sessionPrefsKey(tool, state.sessionId), state.raw);
     store.set(`prefs:${tool}`, apply(rawComposerPrefs(tool)));
     drawOpts(root, tool, state);
@@ -4358,6 +4362,17 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = 
   return {
     /** The model/effort/perm shown under this message box (= what the next message sends). */
     getPrefs: () => prefsFromRaw(tool, prefs.raw),
+    /** Monotonic counter bumped whenever the user or session code changes this composer's permission mode. */
+    getPermVersion: () => prefs.permVersion || 0,
+    /** Update this session's permission mode without altering other tabs or new-chat defaults. */
+    setPerm(perm) {
+      if (!permCatalog(tool).some((o) => o.id === perm)) return false;
+      prefs.raw = { ...prefs.raw, perm, permPinned: true };
+      prefs.permVersion = (prefs.permVersion || 0) + 1;
+      drawOpts(root, tool, prefs);
+      this.remember();
+      return true;
+    },
     /** Keep the shown settings for this session after a message was sent, or once a new chat gets its session id. */
     remember(id = prefs.sessionId) {
       if (!id) return;
@@ -4399,7 +4414,7 @@ function mountChatPane(root, opts = {}) {
   let live = null, session = null, start = 0, busy = false, links = { from: [], to: [] };
   let loadVersion = 0, sending = false;
   let loadedOlder = false;
-  let outcome = null, lim = null;
+  let outcome = null, lim = null, deniedExpandedKey = null;
   const msgsEl = $('[data-ref="msgs"]', root), scroll = $('[data-ref="scroll"]', root), alertsEl = $('[data-ref="calerts"]', root);
   const wsCtl = $('[data-ref="ws-ctl"]', root);
 
@@ -4436,6 +4451,11 @@ function mountChatPane(root, opts = {}) {
     const readOnly = gone || folderMissing;
     const compEl = $('.composer', root);
     if (compEl) compEl.hidden = readOnly;
+    const ocKey = outcome?.kind === 'denied' ? String(outcome.at ?? 'denied') : null;
+    const prevMore = $('.oc-denied-more-wrap', alertsEl);
+    if (prevMore && ocKey && prevMore.dataset.ocAt === ocKey) {
+      deniedExpandedKey = prevMore.open ? ocKey : null;
+    }
     const parts = [];
     // Its work area (#137) was removed: readable, but Baton won't continue it in the original folder.
     if (gone) parts.push(`<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 대화의 작업 공간({branch})은 정리됐어요. 기록은 볼 수 있지만 이어서 보낼 수는 없어요.', { branch: esc(session.workspace.branch) })}</span><button type="button" class="btn sm" data-ws-gone-new>${t('새 세션')}</button></div>`);
@@ -4444,15 +4464,44 @@ function mountChatPane(root, opts = {}) {
     if (!readOnly && session.terminal) parts.push(session.background
       ? `<div class="banner warn">${t('⏳ 다른 도구가 백그라운드에서 이 세션을 실행 중이에요. 진행 상황은 여기서 볼 수 있고, 끝난 뒤에 보내면 이어서 작업할 수 있어요.')}</div>`
       : `<div class="banner warn">${t('⚠️ 이 세션은 PC 터미널에서도 열려 있어요. 여기서 보내면 기록이 갈라질 수 있으니 PC 쪽이 쉬고 있을 때 보내세요.')}</div>`);
-    if (!readOnly && !busy && outcome) parts.push(outcomeCard(session, outcome, lim));
+    const deniedOpen = Boolean(ocKey && deniedExpandedKey === ocKey);
+    if (!readOnly && !busy && outcome) parts.push(outcomeCard(session, outcome, lim, { deniedOpen }));
     if (!readOnly && !busy && outcome?.kind !== 'limited') parts.push(limitWarn(session, lim));
     alertsEl.innerHTML = parts.join('');
+    const moreEl = $('.oc-denied-more-wrap', alertsEl);
+    if (moreEl) {
+      moreEl.addEventListener('toggle', () => {
+        deniedExpandedKey = moreEl.open && ocKey ? ocKey : null;
+      });
+    }
     $$('[data-handoff]', alertsEl).forEach((b) => (b.onclick = () => handoffSheet(session, links, outcome?.kind === 'limited' ? { reason: t('한도에 걸렸어요. 어디서 이어갈까요?') } : {})));
     $$('[data-newhere], [data-ws-gone-new]', alertsEl).forEach((b) => (b.onclick = () => newSessionHere(session)));
     $$('[data-sched-now]', alertsEl).forEach((b) => (b.onclick = async () => { if (await scheduleSheet(session)) load({ keepScroll: true }); }));
-    $$('[data-retryfull]', alertsEl).forEach((b) => (b.onclick = () => send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...comp.getPrefs(), perm: 'full' })));
+    const retryBtns = $$('[data-retryfull], [data-retryfull-session]', alertsEl);
+    const runRetry = async (persistSession) => {
+      if (busy || sending) return;
+      const permVer = comp.getPermVersion();
+      retryBtns.forEach((x) => { x.disabled = true; });
+      const ok = await send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...comp.getPrefs(), perm: 'full' });
+      if (ok) {
+        if (persistSession && !destroyed && comp.getPermVersion() === permVer) comp.setPerm('full');
+      } else {
+        retryBtns.forEach((x) => { if (x.isConnected) x.disabled = false; });
+      }
+    };
+    $$('[data-retryfull]', alertsEl).forEach((b) => (b.onclick = () => runRetry(false)));
+    $$('[data-retryfull-session]', alertsEl).forEach((b) => (b.onclick = () => runRetry(true)));
+    $$('[data-open-perm-cfg]', alertsEl).forEach((b) => (b.onclick = async () => {
+      if (b.disabled || permCfgSheetOpen) return;
+      b.disabled = true;
+      try {
+        await openPermConfigSheet(session.tool, { isAlive: () => !destroyed && alertsEl.isConnected });
+      } finally {
+        if (b.isConnected) b.disabled = false;
+      }
+    }));
     $$('[data-oc-close]', alertsEl).forEach((b) => (b.onclick = () => {
-      outcome = null; renderAlerts();
+      outcome = null; deniedExpandedKey = null; renderAlerts();
       api(`/api/sessions/${tool}/${encodeURIComponent(id)}/outcome`, { method: 'DELETE' }).then(() => loadState()).catch(() => {});
     }));
     if (stick) scroll.scrollTop = scroll.scrollHeight;
@@ -4568,7 +4617,7 @@ function mountChatPane(root, opts = {}) {
   };
 
   const attachRun = (runId, promptText, imgs) => {
-    busy = true; comp.setBusy(true); outcome = null; renderAlerts();
+    busy = true; comp.setBusy(true); outcome = null; deniedExpandedKey = null; renderAlerts();
     if (promptText) msgsEl.insertAdjacentHTML('beforeend', userBubble(promptText, imgs));
     live = liveRun(msgsEl, runId, {
       onDone: async (ev) => {
@@ -4576,7 +4625,17 @@ function mountChatPane(root, opts = {}) {
         if (destroyed) return;
         await load({ keepScroll: true });
         const kind = ev.limited ? 'limited' : ev.denied?.length ? 'denied' : ev.ok === false && ev.error ? 'error' : null;
-        if (!outcome && kind) { outcome = { kind, error: ev.error || null, denied: ev.denied || [], at: Date.now() }; renderAlerts(); }
+        if (!outcome && kind) {
+          outcome = {
+            kind,
+            error: ev.error || null,
+            denied: ev.denied || [],
+            deniedDetails: ev.deniedDetails || [],
+            perm: ev.perm || null,
+            at: Date.now(),
+          };
+          renderAlerts();
+        }
         scroll.scrollTop = scroll.scrollHeight;
         loadState();
       },
@@ -4585,7 +4644,7 @@ function mountChatPane(root, opts = {}) {
   };
 
   const send = async (text, prefs, imgs, askRequestId = null) => {
-    if (busy) { toast(t('아직 응답 중이에요'), true); return false; }
+    if (busy || sending) { toast(t('아직 응답 중이에요'), true); return false; }
     sending = true;
     loadVersion++;
     try {
@@ -6500,14 +6559,19 @@ function openPermAiHelp(tool, fileMeta = null) {
   const cwd = G.state?.settings?.defaultCwd || G.state?.defaultCwd || '~';
   openPrefilledNewSession(cwd, prompt, tool);
 }
-async function openPermConfigSheet(tool) {
+let permCfgSheetOpen = false;
+async function openPermConfigSheet(tool, { isAlive = null } = {}) {
+  if (permCfgSheetOpen) return false;
+  permCfgSheetOpen = true;
+  try {
   let data;
   try {
     data = await api(`/api/permissions/config/${encodeURIComponent(tool)}`);
   } catch (e) {
-    toast(e.message || t('설정 파일을 불러오지 못했어요'));
+    if (!isAlive || isAlive()) toast(e.message || t('설정 파일을 불러오지 못했어요'));
     return false;
   }
+  if (isAlive && !isAlive()) return false;
   let curFile = data.file;
   let files = data.files || [curFile];
   let savedText = curFile.content || '';
@@ -6614,6 +6678,9 @@ async function openPermConfigSheet(tool) {
     },
   });
   return changed;
+  } finally {
+    permCfgSheetOpen = false;
+  }
 }
 function openAddServerSheet(opts = '', onDone) {
   const cfg = typeof opts === 'string' ? { cwd: opts } : (opts || {});
@@ -9391,7 +9458,7 @@ function limitWarn(session, lim) {
 }
 
 /** How the session's last run ended (limit hit / tools blocked / error): stays until the next run or ✕. */
-function outcomeCard(session, o, lim) {
+function outcomeCard(session, o, lim, { deniedOpen = false } = {}) {
   const name = TOOL[session.tool].name;
   const when = `<span class="muted"> · ${ago(o.at)}</span>`;
   const close = `<button class="oc-x" data-oc-close aria-label="${t('닫기')}" title="${t('닫기')}">✕</button>`;
@@ -9402,8 +9469,31 @@ function outcomeCard(session, o, lim) {
       <div class="row"><button class="btn sm primary" data-sched-now>${t('⏰ 한도 풀리면 보내기')}</button>${others ? `<button class="btn sm" data-handoff>${t('다른 CLI로 이어가기')}</button>` : ''}</div></div>`;
   }
   if (o.kind === 'denied') {
-    return `<div class="done-card denied oc">${close}<div>${t('🔒 권한이 없어 실행하지 못한 작업이 있어요:')} <b>${esc((o.denied || []).join(', '))}</b>${when}</div>
-      <div class="row"><button class="btn sm primary" data-retryfull>${t('다음 한 턴 전체 허용으로 「계속해」 보내기')}</button></div></div>`;
+    const details = Array.isArray(o.deniedDetails) ? o.deniedDetails.filter((d) => d && typeof d === 'object' && (d.tool || d.summary || d.reason)) : [];
+    const fallbackTools = (o.denied || []).join(', ');
+    const renderItem = (d) => {
+      const toolName = d.tool || 'tool';
+      return `<div class="oc-denied-item"><div class="oc-denied-top"><span class="oc-denied-tool">${esc(toolName)}</span>${d.summary ? `<code class="oc-denied-cmd">${esc(d.summary)}</code>` : ''}</div>${d.reason ? `<div class="oc-denied-reason">${esc(d.reason)}</div>` : ''}</div>`;
+    };
+    const shown = details.slice(0, 4);
+    const extra = details.slice(4);
+    const detailList = shown.length
+      ? `<div class="oc-denied-list">${shown.map(renderItem).join('')}${extra.length ? `<details class="oc-denied-more-wrap" data-oc-at="${esc(String(o.at ?? 'denied'))}"${deniedOpen ? ' open' : ''}><summary class="oc-denied-more">${t('외 {n}건 더 보기', { n: extra.length })}</summary><div class="oc-denied-extra">${extra.map(renderItem).join('')}</div></details>` : ''}</div>`
+      : '';
+    const effectivePerm = o.perm || session?.lastPerm || null;
+    const hasCfg = Boolean(permConfigOf(session.tool));
+    if (effectivePerm === 'full') {
+      return `<div class="done-card denied oc">${close}<div>${t('🔒 전체 허용 모드에서도 CLI 보호 정책이나 설정 규칙에 막힌 작업이 있어요')}${!detailList && fallbackTools ? `: <b>${esc(fallbackTools)}</b>` : ''}${when}</div>${detailList}
+        <div class="oc-hint">${t('Baton은 아직 실행 중 개별 승인 팝업을 띄우지 못해요. 사용자 전역 설정이나 이 프로젝트 폴더의 설정 규칙·보호 경로를 확인하거나, 터미널에서 직접 실행해 주세요.')}</div>
+        ${hasCfg ? `<div class="row"><button class="btn sm" data-open-perm-cfg>${t('사용자 전역 설정 파일 보기')}</button></div>` : ''}</div>`;
+    }
+    if (!effectivePerm) {
+      return `<div class="done-card denied oc">${close}<div>${t('🔒 지난 실행에서 막힌 작업이 있어요')}${!detailList && fallbackTools ? `: <b>${esc(fallbackTools)}</b>` : ''}${when}</div>${detailList}
+        <div class="oc-hint">${t('이전 기록이라 당시 권한 설정을 확인할 수 없어요. 아래 버튼으로 다시 시도하거나 설정 규칙을 확인해 주세요.')}</div>
+        <div class="row"><button class="btn sm primary" data-retryfull>${t('한 턴만 전체 허용으로 계속')}</button><button class="btn sm" data-retryfull-session>${t('이 세션 계속 전체 허용')}</button>${hasCfg ? `<button class="btn sm" data-open-perm-cfg>${t('사용자 전역 설정 파일 보기')}</button>` : ''}</div></div>`;
+    }
+    return `<div class="done-card denied oc">${close}<div>${t('🔒 권한이 없어 실행하지 못한 작업이 있어요')}${!detailList && fallbackTools ? `: <b>${esc(fallbackTools)}</b>` : ''}${when}</div>${detailList}
+      <div class="row"><button class="btn sm primary" data-retryfull>${t('한 턴만 전체 허용으로 계속')}</button><button class="btn sm" data-retryfull-session>${t('이 세션 계속 전체 허용')}</button></div></div>`;
   }
   return `<div class="done-card err oc">${close}<div class="oc-err">⚠️ ${esc(o.error || t('실패했어요'))}</div>${when}</div>`;
 }
