@@ -1513,13 +1513,7 @@ svg.i.inl { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right:
   .mn-kv .mn-kv-vw { flex: 1 1 100%; order: 3; }
 }
 
-.mn-detected { margin-top: 10px; padding: 11px 13px; display: flex; flex-direction: column; gap: 6px; }
-.mn-detected.is-ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
-.mn-detected .mnd-h { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13.5px; }
-.mn-detected .mnd-sub { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mn-detected .mnd-sub code { font-size: 12.5px; font-weight: 650; }
-.mn-detected .btn { align-self: flex-start; }
-.mn-detected .btn svg.i, #mnimport svg.i, #mnmanual svg.i, #mnprobe svg.i, #mnprobefix svg.i, #mnedit svg.i { width: 15px; height: 15px; }
+#mnprobe svg.i, #mnprobefix svg.i, #mnedit svg.i { width: 15px; height: 15px; }
 
 .mn-probe-res { margin-top: 0; }
 .mn-probe-res.is-ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
@@ -1531,8 +1525,11 @@ svg.i.inl { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right:
 .mn-stepbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 12px; }
 .mn-stepbar .btn { text-decoration: none; gap: 4px; padding: 0 10px; }
 .mn-stepbar .btn svg.i { width: 15px; height: 15px; }
-.mn-clear-chip { margin-left: auto; color: var(--text-3); }
-.mn-clear-chip[hidden], .mn-ai-meta .btn[hidden] { display: none; }
+.mn-sh { align-items: center; }
+.mn-ed-head { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.mn-ed-head .btn { padding: 0 8px; gap: 4px; }
+.mn-ed-head .btn svg.i { width: 14px; height: 14px; }
+.mn-ed-head .btn[hidden], .mn-ai-meta .btn[hidden] { display: none; }
 .mn-ai-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 
 /* ---------- session boxes (saved keyword views) ---------- */
