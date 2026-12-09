@@ -1020,7 +1020,10 @@ function shell({ title, sub = '', right = '', fab = true, refresh = refreshPage 
 function attentionInfo(att) {
   if (!att?.kind) return null;
   if (att.kind === 'question') return { label: t('질문 대기'), glyph: 'helpCircle', cls: 'ask', fallback: t('AI가 답변을 기다리고 있어요') };
-  if (att.kind === 'permission') return { label: t('권한 필요'), glyph: 'lock', cls: 'warn', fallback: t('권한이 없어 실행하지 못한 작업이 있어요') };
+  if (att.kind === 'permission') {
+    if (att.fullBlocked) return { label: t('실행 차단'), glyph: 'lock', cls: 'warn', fallback: t('전체 허용에서도 CLI 정책에 막힌 작업이 있어요') };
+    return { label: t('권한 필요'), glyph: 'lock', cls: 'warn', fallback: t('권한이 없어 실행하지 못한 작업이 있어요') };
+  }
   if (att.kind === 'limit') return { label: t('한도 도달'), glyph: 'hourglass', cls: 'warn', fallback: t('사용 한도에 도달했어요') };
   if (att.kind === 'error') return { label: t('확인 필요'), glyph: 'alert', cls: 'err', fallback: t('지난 실행에서 오류가 발생했어요') };
   return null;
@@ -4355,6 +4358,14 @@ function wireComposer(root, tool, onSend, draftKey, mentionCtx, { sessionOnly = 
   return {
     /** The model/effort/perm shown under this message box (= what the next message sends). */
     getPrefs: () => prefsFromRaw(tool, prefs.raw),
+    /** Update this session's permission mode without altering other tabs or new-chat defaults. */
+    setPerm(perm) {
+      if (!permCatalog(tool).some((o) => o.id === perm)) return false;
+      prefs.raw = { ...prefs.raw, perm, permPinned: true };
+      drawOpts(root, tool, prefs);
+      this.remember();
+      return true;
+    },
     /** Keep the shown settings for this session after a message was sent, or once a new chat gets its session id. */
     remember(id = prefs.sessionId) {
       if (!id) return;
@@ -4447,7 +4458,18 @@ function mountChatPane(root, opts = {}) {
     $$('[data-handoff]', alertsEl).forEach((b) => (b.onclick = () => handoffSheet(session, links, outcome?.kind === 'limited' ? { reason: t('한도에 걸렸어요. 어디서 이어갈까요?') } : {})));
     $$('[data-newhere], [data-ws-gone-new]', alertsEl).forEach((b) => (b.onclick = () => newSessionHere(session)));
     $$('[data-sched-now]', alertsEl).forEach((b) => (b.onclick = async () => { if (await scheduleSheet(session)) load({ keepScroll: true }); }));
-    $$('[data-retryfull]', alertsEl).forEach((b) => (b.onclick = () => send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...comp.getPrefs(), perm: 'full' })));
+    $$('[data-retryfull]', alertsEl).forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      const ok = await send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...comp.getPrefs(), perm: 'full' });
+      if (!ok && b.isConnected) b.disabled = false;
+    }));
+    $$('[data-retryfull-session]', alertsEl).forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      comp.setPerm('full');
+      const ok = await send(t('계속해. 방금 권한 때문에 막힌 작업을 이어서 진행해줘.'), { ...comp.getPrefs(), perm: 'full' });
+      if (!ok && b.isConnected) b.disabled = false;
+    }));
+    $$('[data-open-perm-cfg]', alertsEl).forEach((b) => (b.onclick = () => openPermConfigSheet(session.tool)));
     $$('[data-oc-close]', alertsEl).forEach((b) => (b.onclick = () => {
       outcome = null; renderAlerts();
       api(`/api/sessions/${tool}/${encodeURIComponent(id)}/outcome`, { method: 'DELETE' }).then(() => loadState()).catch(() => {});
@@ -4573,7 +4595,17 @@ function mountChatPane(root, opts = {}) {
         if (destroyed) return;
         await load({ keepScroll: true });
         const kind = ev.limited ? 'limited' : ev.denied?.length ? 'denied' : ev.ok === false && ev.error ? 'error' : null;
-        if (!outcome && kind) { outcome = { kind, error: ev.error || null, denied: ev.denied || [], at: Date.now() }; renderAlerts(); }
+        if (!outcome && kind) {
+          outcome = {
+            kind,
+            error: ev.error || null,
+            denied: ev.denied || [],
+            deniedDetails: ev.deniedDetails || [],
+            perm: ev.perm || null,
+            at: Date.now(),
+          };
+          renderAlerts();
+        }
         scroll.scrollTop = scroll.scrollHeight;
         loadState();
       },
@@ -9151,8 +9183,25 @@ function outcomeCard(session, o, lim) {
       <div class="row"><button class="btn sm primary" data-sched-now>${t('⏰ 한도 풀리면 보내기')}</button>${others ? `<button class="btn sm" data-handoff>${t('다른 CLI로 이어가기')}</button>` : ''}</div></div>`;
   }
   if (o.kind === 'denied') {
-    return `<div class="done-card denied oc">${close}<div>${t('🔒 권한이 없어 실행하지 못한 작업이 있어요:')} <b>${esc((o.denied || []).join(', '))}</b>${when}</div>
-      <div class="row"><button class="btn sm primary" data-retryfull>${t('다음 한 턴 전체 허용으로 「계속해」 보내기')}</button></div></div>`;
+    const details = Array.isArray(o.deniedDetails) ? o.deniedDetails.filter((d) => d && typeof d === 'object' && (d.tool || d.summary || d.reason)) : [];
+    const fallbackTools = (o.denied || []).join(', ');
+    const shown = details.slice(0, 4);
+    const extra = details.length - shown.length;
+    const detailList = shown.length
+      ? `<div class="oc-denied-list">${shown.map((d) => {
+          const toolName = d.tool || 'tool';
+          return `<div class="oc-denied-item"><div class="oc-denied-top"><span class="oc-denied-tool">${esc(toolName)}</span>${d.summary ? `<code class="oc-denied-cmd">${esc(d.summary)}</code>` : ''}</div>${d.reason ? `<div class="oc-denied-reason">${esc(d.reason)}</div>` : ''}</div>`;
+        }).join('')}${extra > 0 ? `<div class="oc-denied-more">${t('외 {n}건 더 있음', { n: extra })}</div>` : ''}</div>`
+      : '';
+    const isFull = o.perm === 'full';
+    if (isFull) {
+      const hasCfg = Boolean(permConfigOf(session.tool));
+      return `<div class="done-card denied oc">${close}<div>${t('🔒 전체 허용 모드에서도 CLI 보호 정책이나 설정 규칙에 막힌 작업이 있어요')}${!detailList && fallbackTools ? `: <b>${esc(fallbackTools)}</b>` : ''}${when}</div>${detailList}
+        <div class="oc-hint">${t('Baton은 아직 실행 중 개별 승인 팝업을 띄우지 못해요. 설정 파일 규칙을 확인하거나 터미널에서 직접 실행해 주세요.')}</div>
+        ${hasCfg ? `<div class="row"><button class="btn sm" data-open-perm-cfg>${t('CLI 설정 파일 보기')}</button></div>` : ''}</div>`;
+    }
+    return `<div class="done-card denied oc">${close}<div>${t('🔒 권한이 없어 실행하지 못한 작업이 있어요')}${!detailList && fallbackTools ? `: <b>${esc(fallbackTools)}</b>` : ''}${when}</div>${detailList}
+      <div class="row"><button class="btn sm primary" data-retryfull>${t('한 턴만 전체 허용으로 계속')}</button><button class="btn sm" data-retryfull-session>${t('이 세션 계속 전체 허용')}</button></div></div>`;
   }
   return `<div class="done-card err oc">${close}<div class="oc-err">⚠️ ${esc(o.error || t('실패했어요'))}</div>${when}</div>`;
 }

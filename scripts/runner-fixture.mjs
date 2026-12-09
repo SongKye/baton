@@ -54,8 +54,11 @@ function run(input) {
     }, 20);
     return;
   }
-  if (scenario.name === 'ask' || scenario.name === 'deny') {
-    emit({ type: 'control_request', request_id: 'question-1', request: { subtype: 'can_use_tool', tool_name: scenario.name === 'ask' ? 'AskUserQuestion' : 'Bash', input: { questions: [{ question: 'Pick?', header: 'Pick', options: [{ label: 'Yes' }, { label: 'No' }] }] } } });
+  if (scenario.name === 'ask' || scenario.name === 'deny' || scenario.name === 'deny_full') {
+    const req = scenario.name === 'ask'
+      ? { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Pick?', header: 'Pick', options: [{ label: 'Yes' }, { label: 'No' }] }] } }
+      : { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-1', input: { command: 'git push --force origin main' }, decision_reason: 'Protected branch rule' };
+    emit({ type: 'control_request', request_id: 'question-1', request: req });
     return;
   }
   if (scenario.name === 'hang') {
@@ -77,6 +80,8 @@ function run(input) {
   }
   if (scenario.name === 'opencode_denied' && tool === 'opencode') {
     emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'rm -rf /tmp/x' }, error: 'Permission denied: external_directory' } } });
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: './deploy.sh' }, error: 'bash: ./deploy.sh: Permission denied' } } });
+    emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'ssh host' }, error: 'git@github.com: Permission denied (publickey).' } } });
     emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'bash', state: { status: 'error', input: { command: 'git push' }, error: 'remote: 403 Forbidden' } } });
     emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'read', state: { status: 'error', input: { filePath: '/etc/shadow' }, error: 'EACCES: permission denied, open \'/etc/shadow\'' } } });
     emit({ type: 'tool_use', sessionID: 'oc-1', part: { tool: 'read', state: { status: 'error', input: { filePath: 'missing.txt' }, error: 'ENOENT: no such file' } } });

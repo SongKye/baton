@@ -2536,7 +2536,12 @@ bus.on('run_end', async (run) => {
     const errMsg = run.limited
       ? tr('CLI 사용 한도에 도달했어요')
       : run.denied?.length
-        ? tr('권한이 부족해 실행이 막혔어요: {tools}', { tools: run.denied.join(', ') })
+        ? tr('권한이 부족해 실행이 막혔어요: {tools}', {
+            tools: (run.deniedDetails?.length
+              ? run.deniedDetails.slice(0, 3).map((d) => (d.summary ? `${d.tool} (${d.summary})` : d.tool))
+              : run.denied
+            ).join(', '),
+          })
         : (run.error || tr('단계 실행에 실패했어요'));
     setStepRow(stepRowId, {
       status: run.stopped ? 'canceled' : 'failed',

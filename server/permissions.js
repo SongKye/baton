@@ -456,7 +456,7 @@ export function permissionCatalog(tool, { t = defaultT } = {}) {
         id: 'full', tier: 'full', simple: true, danger: true,
         simpleLabel: t('전체 허용'), label: t('권한 검사 해제'),
         native: '--dangerously-skip-permissions', boundary: t('제한 해제'),
-        desc: t('승인 확인 없이 모든 도구와 명령을 실행해요. 명시적 deny·관리자 정책만 남아요. 주의!'),
+        desc: t('승인 확인 없이 모든 도구와 명령을 실행해요. 명시적 deny·보호 경로·관리자 정책은 여전히 확인을 요구할 수 있어요. 주의!'),
       },
     ];
   }
@@ -910,15 +910,52 @@ export function claudePermArgs(perm) {
 const CODEX_FS_SANDBOX_BLOCK = /read-only file system|operation not permitted|sandbox(?:ed)? (?:denied|blocked)/i;
 const CODEX_NET_SANDBOX_BLOCK = /could not resolve host|temporary failure in name resolution|getaddrinfo (?:eai_again|enotfound)|network is unreachable/i;
 
-/** For a failed Codex command: the label to report as blocked, or null if the sandbox wasn't the cause. */
-export function codexSandboxBlock(item, { networkBlocked = false } = {}) {
+function unwrapShellCommand(raw) {
+  let cmd = String(raw || '').trim();
+  const m = /^(?:\S*[\\/])?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(cmd)
+    || /^(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?\s+(?:-\S+\s+)*-Command\s+(['"]?)([\s\S]*)\1$/i.exec(cmd);
+  if (m) cmd = m[2];
+  return cmd.trim();
+}
+
+/** Detailed Codex sandbox refusal ({ label, tool, summary, reason }), or null if not a sandbox block. */
+export function codexSandboxBlockDetail(item, { networkBlocked = false } = {}) {
   if (!item || item.type !== 'command_execution' || !item.exit_code) return null;
   const out = String(item.aggregated_output || '');
-  if (!CODEX_FS_SANDBOX_BLOCK.test(out) && !(networkBlocked && CODEX_NET_SANDBOX_BLOCK.test(out))) return null;
+  const fsHit = CODEX_FS_SANDBOX_BLOCK.test(out);
+  const netHit = !fsHit && networkBlocked && CODEX_NET_SANDBOX_BLOCK.test(out);
+  if (!fsHit && !netHit) return null;
   // "/bin/bash -lc 'git commit -m x'" -> "git commit"
-  let cmd = String(item.command || '').trim();
-  const m = /^(?:\S*[\\/])?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(cmd) || /^(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?\s+(?:-\S+\s+)*-Command\s+(['"]?)([\s\S]*)\1$/i.exec(cmd);
-  if (m) cmd = m[2];
+  const cmd = unwrapShellCommand(item.command);
   const words = cmd.split(/\s+/).filter((w) => w && !/^-/.test(w)).slice(0, 2);
-  return words.length ? `shell: ${words.join(' ')}` : 'shell';
+  const label = words.length ? `shell: ${words.join(' ')}` : 'shell';
+  const matchRe = fsHit ? CODEX_FS_SANDBOX_BLOCK : CODEX_NET_SANDBOX_BLOCK;
+  const matchedLine = out.split(/\r?\n/).map((l) => l.trim()).find((l) => matchRe.test(l)) || '';
+  return {
+    label,
+    tool: 'shell',
+    summary: cmd.slice(0, 180),
+    reason: matchedLine.slice(0, 200),
+  };
+}
+
+/** For a failed Codex command: the label to report as blocked, or null if the sandbox wasn't the cause. */
+export function codexSandboxBlock(item, opts = {}) {
+  return codexSandboxBlockDetail(item, opts)?.label || null;
+}
+
+// OpenCode permission-engine refusals vs. ordinary command stderr ("bash: ./x: Permission denied", SSH, OS EACCES).
+const OPENCODE_OS_OR_REMOTE_PERM = /\b(?:EACCES|EPERM)\b|os error 13|permission denied\s*\((?:publickey|password|keyboard-interactive|gssapi)/i;
+const OPENCODE_SHELL_PERM_LINE = /^[^\r\n:]{1,120}:[^\r\n]*:\s*permission denied\b/im;
+const OPENCODE_EXPLICIT_PERM_REFUSAL = /\b(?:external_directory|doom_loop|rejected by (?:the )?user|user rejected permission|permission(?:s)?\s+(?:rejected|blocked)|(?:permission|tool|action|command)\s+(?:was\s+)?denied by (?:user|permission|policy|rule))\b/i;
+const OPENCODE_LEADING_PERM_DENIED = /^\s*(?:error:\s*)?permission(?:s)?\s+denied\b/i;
+
+/** Whether an OpenCode tool error text reflects OpenCode's own permission refusal (not OS/SSH stderr). */
+export function isOpenCodePermissionError(errText) {
+  const s = String(errText || '').trim();
+  if (!s) return false;
+  if (OPENCODE_OS_OR_REMOTE_PERM.test(s)) return false;
+  if (OPENCODE_EXPLICIT_PERM_REFUSAL.test(s)) return true;
+  if (OPENCODE_SHELL_PERM_LINE.test(s)) return false;
+  return OPENCODE_LEADING_PERM_DENIED.test(s);
 }

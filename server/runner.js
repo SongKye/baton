@@ -25,7 +25,7 @@ import { clip, ONESHOT_DIR, ROOT } from './util.js';
 import { noteMcpStatus, isServer } from './mcp.js';
 import { stripJsonc } from './opencode-config.js';
 import { createRunEvents } from './run-events.js';
-import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlock, codexNetworkBlocked, codexSandboxDisabled, normalizePerm, tomlString } from './permissions.js';
+import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlockDetail, codexNetworkBlocked, codexSandboxDisabled, isOpenCodePermissionError, normalizePerm, tomlString } from './permissions.js';
 import { normalizeAskQuestions } from './mcp-ask.js';
 import { assertWorkspaceUsable } from './worktrees.js';
 import { runBeforeRunHooks, emitExtensionEvent } from './extensions.js';
@@ -236,9 +236,28 @@ function opencodeCmd({ sessionId, model, effort, perm, prompt, images, askMcp })
   return { bin: 'opencode', args, stdin: prompt, env };
 }
 
+const cleanOneLine = (s, max = 200) => clip(String(s || '').replace(/\s+/g, ' ').trim(), max);
+function normalizeDeniedDetails(list) {
+  const out = [];
+  const seen = new Set();
+  for (const d of list || []) {
+    if (!d || typeof d !== 'object') continue;
+    const tool = cleanOneLine(d.tool || d.name || 'tool', 80) || 'tool';
+    const summary = cleanOneLine(d.summary || '', 180);
+    const reason = cleanOneLine(d.reason || '', 200);
+    const k = `${tool}\0${summary}\0${reason}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ tool, ...(summary ? { summary } : {}), ...(reason ? { reason } : {}) });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 // ---------- stream parsers ----------
 function claudeParser(run) {
   const toolIdx = new Map();
+  const controlDenials = [];
   return (e) => {
     if (e.type === 'system' && e.subtype === 'init') {
       run.structuredAsk = true;
@@ -277,14 +296,38 @@ function claudeParser(run) {
         })) });
         bus.emit('run_ask', run);
       } else if (r.subtype === 'can_use_tool') {
+        const tool = r.tool_name || 'tool';
+        const summary = summarizeTool(tool, r.input || {}) || '';
+        const reason = cleanOneLine(r.decision_reason || (r.blocked_path ? r.blocked_path : ''), 200);
+        controlDenials.push({ tool, summary, reason, toolUseId: r.tool_use_id || '' });
         // same as before the control protocol: anything that needs an approval prompt is declined
-        run.control({ behavior: 'deny', message: 'Baton cannot show approval prompts for this tool. Continue without it, or ask the user to change the permission mode.' }, e.request_id);
+        const message = run.perm === 'full'
+          ? 'Baton cannot show interactive approval prompts for this tool, even in full-access mode. Explain what action needed approval and stop or continue without it.'
+          : 'Baton cannot show approval prompts for this tool. Continue without it, or ask the user to change the permission mode.';
+        run.control({ behavior: 'deny', message }, e.request_id);
       } else run.control(null, e.request_id, 'unsupported control request');
     } else if (e.type === 'result') {
       if (e.session_id) run.setSession(e.session_id);
+      const rawDenials = Array.isArray(e.permission_denials) ? e.permission_denials : [];
+      const usedCtrl = new Set();
+      const details = rawDenials.length
+        ? rawDenials.map((d) => {
+            const tool = d.tool_name || d.name || 'tool';
+            let summary = summarizeTool(tool, d.tool_input || d.input || {}) || '';
+            let reason = cleanOneLine(d.reason || d.message || '', 200);
+            const idx = controlDenials.findIndex((c, i) => !usedCtrl.has(i) && ((d.tool_use_id && c.toolUseId === d.tool_use_id) || c.tool === tool));
+            if (idx >= 0) {
+              usedCtrl.add(idx);
+              if (!summary) summary = controlDenials[idx].summary;
+              if (!reason) reason = controlDenials[idx].reason;
+            }
+            return { tool, summary, reason };
+          })
+        : controlDenials.map(({ tool, summary, reason }) => ({ tool, summary, reason }));
       run.result = {
         ok: !e.is_error, result: e.result, cost: e.total_cost_usd, usage: e.usage, error: e.is_error ? (e.result || e.subtype) : null,
-        denied: (e.permission_denials || []).map((d) => d.tool_name || d.name || 'tool'),
+        denied: details.map((d) => d.tool),
+        deniedDetails: details,
       };
       run.closeInput?.();
     }
@@ -293,6 +336,7 @@ function claudeParser(run) {
 
 function codexParser(run) {
   const blocked = []; // commands the sandbox stopped (Codex reports them as plain failures)
+  const blockedDetails = [];
   const sandboxOff = codexSandboxDisabled(run.perm, run.cwd);
   const networkBlocked = codexNetworkBlocked(run.perm, run.cwd);
   return (e) => {
@@ -308,8 +352,11 @@ function codexParser(run) {
       else if (it.type === 'reasoning') run.emit({ t: 'thinking' });
       else if (it.type === 'command_execution') {
         run.emit({ t: 'tool_done', error: it.exit_code ? it.exit_code !== 0 : false });
-        const b = !sandboxOff && codexSandboxBlock(it, { networkBlocked });
-        if (b) blocked.push(b);
+        const b = !sandboxOff && codexSandboxBlockDetail(it, { networkBlocked });
+        if (b) {
+          blocked.push(b.label);
+          blockedDetails.push({ tool: b.tool, summary: b.summary, reason: b.reason });
+        }
       }
       else if (it.type === 'file_change') {
         const files = (it.changes || []).map((c) => `${c.kind || ''} ${c.path || ''}`.trim()).join(', ');
@@ -318,11 +365,11 @@ function codexParser(run) {
       } else if (it.type === 'mcp_tool_call' || it.type === 'web_search') run.emit({ t: 'tool_done', error: it.status === 'failed' });
       else if (it.type === 'todo_list') run.emit({ t: 'tool', name: 'todo', summary: (it.items || []).map((x) => (x.completed ? '☑' : '☐') + ' ' + x.text).join(' · ') });
     } else if (e.type === 'turn.completed') {
-      run.result = { ok: true, result: run.lastText, usage: e.usage, denied: blocked };
+      run.result = { ok: true, result: run.lastText, usage: e.usage, denied: blocked, deniedDetails: blockedDetails };
     } else if (e.type === 'turn.failed') {
-      run.result = { ok: false, error: e.error?.message || 'turn failed', denied: blocked };
+      run.result = { ok: false, error: e.error?.message || 'turn failed', denied: blocked, deniedDetails: blockedDetails };
     } else if (e.type === 'error') {
-      run.result = { ok: false, error: e.message || 'error', denied: blocked };
+      run.result = { ok: false, error: e.message || 'error', denied: blocked, deniedDetails: blockedDetails };
     }
   };
 }
@@ -355,20 +402,28 @@ function agyParser(run) {
       if (r.conversation_id) run.setSession(r.conversation_id);
       for (const a of artifacts) { const text = agyArtifactBlock(a); if (text) { run.emit({ t: 'text', text }); run.emit({ t: 'text_end' }); } }
       artifacts.clear();
+      const rawDenied = Array.isArray(r.denied_actions) ? r.denied_actions : [];
+      const deniedDetails = rawDenied.map((d) => {
+        const tool = d.display_name || d.action || 'tool';
+        const summary = summarizeTool(d.action || d.display_name, d.parameters || d.args || d.input || {})
+          || (typeof d.command === 'string' ? d.command : '')
+          || (typeof d.target === 'string' ? d.target : '');
+        const reason = cleanOneLine(d.reason || d.message || '', 200);
+        return { tool, summary, reason };
+      });
       run.result = {
         ok: r.status === 'SUCCESS', result: r.response, usage: r.usage, error: r.status === 'SUCCESS' ? null : (r.error || r.status),
-        denied: (r.denied_actions || []).map((d) => d.display_name || d.action),
+        denied: deniedDetails.map((d) => d.tool),
+        deniedDetails,
       };
     }
   };
 }
 
-// Only match OpenCode's own tool permission refusals (not remote 403 Forbidden / 405 Method Not Allowed errors).
-const OPENCODE_DENIED = /permission(?:s)?\s+(?:denied|rejected|blocked)|rejected by user|external_directory/i;
-
 function opencodeParser(run) {
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
   const denied = [];
+  const deniedDetails = [];
   return (e) => {
     if (e.sessionID) run.setSession(e.sessionID);
     const p = e.part || {};
@@ -376,23 +431,28 @@ function opencodeParser(run) {
     else if (e.type === 'reasoning') run.emit({ t: 'thinking' });
     else if (e.type === 'tool_use' || e.type === 'tool') {
       const st = p.state || {};
-      run.emit({ t: 'tool', name: p.tool || 'tool', summary: summarizeTool(p.tool, st.input || {}) || st.title || '' });
+      const toolName = p.tool || 'tool';
+      const toolSummary = summarizeTool(toolName, st.input || {}) || st.title || '';
+      run.emit({ t: 'tool', name: toolName, summary: toolSummary });
       if (st.status === 'completed' || st.status === 'error') {
         run.emit({ t: 'tool_done', error: st.status === 'error' });
-        if (st.status === 'error' && run.perm !== 'full') {
+        if (st.status === 'error') {
           const errText = String(st.error || st.output || '');
-          if (OPENCODE_DENIED.test(errText) && !/\b(?:EACCES|EPERM)\b/.test(errText)) denied.push(p.tool || 'tool');
+          if (isOpenCodePermissionError(errText)) {
+            denied.push(toolName);
+            deniedDetails.push({ tool: toolName, summary: toolSummary, reason: cleanOneLine(errText, 200) });
+          }
         }
       }
     } else if (e.type === 'step_finish' && p.tokens) {
       usage.input_tokens += p.tokens.input || 0;
       usage.output_tokens += (p.tokens.output || 0) + (p.tokens.reasoning || 0);
       usage.cache_read_tokens += p.tokens.cache?.read || 0;
-      run.result = { ok: true, result: run.lastText, usage, cost: p.cost, denied };
+      run.result = { ok: true, result: run.lastText, usage, cost: p.cost, denied, deniedDetails };
     } else if (e.type === 'error') {
       const err = e.error || {};
       const msg = err.data?.message || err.message || err.name || 'error';
-      run.result = { ok: false, error: msg, denied };
+      run.result = { ok: false, error: msg, denied, deniedDetails };
     }
   };
 }
@@ -541,8 +601,10 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
       try { patchSessionMeta(`${tool}:${run.sessionId}`, { last_perm: validPerm }); } catch { /* ignore */ }
     }
     const denied = [...new Set(res.denied || [])];
+    const deniedDetails = normalizeDeniedDetails(res.deniedDetails || []);
     run.denied = denied;
-    run.emit({ t: 'done', ok, error, denied, limited: run.limited, hasMcpAsk: Boolean(run.deferredAsk), result: res.result ? clip(res.result, 4000) : null, cost: res.cost ?? null, usage: res.usage ?? null, durationMs: run.endedAt - run.startedAt });
+    run.deniedDetails = deniedDetails;
+    run.emit({ t: 'done', ok, error, denied, deniedDetails, perm: validPerm, limited: run.limited, hasMcpAsk: Boolean(run.deferredAsk), result: res.result ? clip(res.result, 4000) : null, cost: res.cost ?? null, usage: res.usage ?? null, durationMs: run.endedAt - run.startedAt });
     if (run.askToken) runByAskToken.delete(run.askToken);
     if (run.askTokenFile) fs.unlink(run.askTokenFile, () => {});
     if (run.sessionId) {

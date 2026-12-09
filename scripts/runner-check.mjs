@@ -104,12 +104,20 @@ if (!process.argv.includes('--child')) {
     // Codex sandbox refusals arrive as failed commands; in auto they are reported as blocked, in full they are not
     const blocked = await finished(start('codex', 'sandboxed', {}, { perm: 'auto' }));
     assert.deepEqual(blocked.denied, ['shell: git commit'], JSON.stringify(blocked.denied));
+    assert.equal(blocked.perm, 'auto');
+    assert.equal(blocked.deniedDetails?.[0]?.tool, 'shell');
+    assert.equal(blocked.deniedDetails?.[0]?.summary, 'git commit -qm x');
+    assert(blocked.deniedDetails?.[0]?.reason?.includes('Read-only file system'), JSON.stringify(blocked.deniedDetails));
     assert.deepEqual((await finished(start('codex', 'sandboxed', {}, { perm: 'full' }))).denied, []);
     // DNS errors with network enabled (auto) must not be flagged as sandbox blocks, whereas offline sandbox flags them
     assert.deepEqual((await finished(start('codex', 'dns_fail', {}, { perm: 'auto' }))).denied, []);
     assert.deepEqual((await finished(start('codex', 'dns_fail', {}, { perm: 'sandbox-offline' }))).denied, ['shell: curl https://example.com']);
-    // OpenCode permission errors populate denied while remote 403 Forbidden / ENOENT errors do not
-    assert.deepEqual((await finished(start('opencode', 'opencode_denied', {}, { perm: 'auto' }))).denied, ['bash']);
+    // OpenCode permission errors populate denied + details while OS/SSH/403/ENOENT errors do not
+    const ocDenied = await finished(start('opencode', 'opencode_denied', {}, { perm: 'auto' }));
+    assert.deepEqual(ocDenied.denied, ['bash']);
+    assert.equal(ocDenied.deniedDetails?.length, 1, JSON.stringify(ocDenied.deniedDetails));
+    assert.equal(ocDenied.deniedDetails?.[0]?.summary, 'rm -rf /tmp/x');
+    assert(ocDenied.deniedDetails?.[0]?.reason?.includes('external_directory'), JSON.stringify(ocDenied.deniedDetails));
     const oc403 = await finished(start('opencode', 'opencode_403', {}, { perm: 'auto' }));
     assert.deepEqual(oc403.denied, []);
     assert(oc403.error?.includes('403 Forbidden'), oc403.error);
@@ -166,8 +174,18 @@ if (!process.argv.includes('--child')) {
     assert.equal((await indexer.attentionList()).some((s) => s.key === `claude:${run.sessionId}`), false, 'answered run leaves the list');
   }
   const denied = start('claude', 'deny');
-  assert((await finished(denied)).ok);
+  const deniedEnd = await finished(denied);
+  assert(deniedEnd.ok);
   assert(denied.events.some((e) => e.t === 'text' && e.text.includes('deny')));
+  assert.deepEqual(deniedEnd.denied, ['Bash']);
+  assert.equal(deniedEnd.deniedDetails?.[0]?.summary, 'git push --force origin main');
+  assert.equal(deniedEnd.deniedDetails?.[0]?.reason, 'Protected branch rule');
+  assert.equal(deniedEnd.perm, 'plan');
+  const deniedFull = start('claude', 'deny_full', {}, { perm: 'full' });
+  const deniedFullEnd = await finished(deniedFull);
+  assert(deniedFullEnd.ok);
+  assert.equal(deniedFullEnd.perm, 'full');
+  assert(deniedFull.events.some((e) => e.t === 'text' && e.text.includes('even in full-access mode')));
   const pidFile = path.join(os.homedir(), 'child.pid');
   const stopped = start('codex', 'hang', { pidFile }, { sessionId: 'busy' });
   assert.throws(() => start('codex', 'tools', {}, { sessionId: 'busy' }), (e) => e.code === 'BUSY');

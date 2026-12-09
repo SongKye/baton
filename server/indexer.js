@@ -58,8 +58,19 @@ export function attentionOf(s, { run = null, pendingAsk = null, outcome = null, 
     if (continuedOutside(s, outcome.at)) { onExpireOutcome?.(outcome); return null; }
     if (lastSeen && lastSeen > at) return null; // already looked at in the chat
     if (outcome.kind === 'denied') {
+      const details = Array.isArray(outcome.deniedDetails) ? outcome.deniedDetails : [];
+      const fromDetails = details
+        .map((d) => {
+          const tool = typeof d?.tool === 'string' ? d.tool.trim() : '';
+          const summary = typeof d?.summary === 'string' ? d.summary.trim() : '';
+          if (tool && summary) return `${tool}: ${summary}`;
+          return tool || summary;
+        })
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(' · ');
       const tools = (outcome.denied || []).map((d) => (typeof d === 'string' ? d : d?.tool || d?.name || '')).filter(Boolean).slice(0, 4).join(', ');
-      return { kind: 'permission', detail: oneLineClip(tools || outcome.error), at, live: false };
+      return { kind: 'permission', detail: oneLineClip(fromDetails || tools || outcome.error), at, live: false, fullBlocked: outcome.perm === 'full' };
     }
     if (outcome.kind === 'limited') return { kind: 'limit', detail: oneLineClip(outcome.error), at, live: false };
     if (outcome.kind === 'error') return { kind: 'error', detail: oneLineClip(outcome.error), at, live: false };
