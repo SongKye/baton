@@ -3807,7 +3807,7 @@ function liveRun(container, runId, { onSession, onDone } = {}) {
         setTimeout(() => card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
       }
     } else if (ev.t === 'ask_done') {
-      asks.get(ev.requestId)?.answered(ev.answers);
+      asks.get(ev.requestId)?.answered(ev.canceled ? undefined : ev.answers);
       waitingAsk = false; drawStatus();
     } else if (ev.t === 'approval') {
       thinking = false;
@@ -3980,41 +3980,59 @@ function approvalModeLabel(mode) {
   return mode || '';
 }
 
-function approvalSuggestionMeta(suggestions) {
-  const list = Array.isArray(suggestions) ? suggestions : [];
-  if (!list.length) return { hasSuggestions: false, hasPersistent: false, labels: [], sessionLabel: '', alwaysLabel: '' };
+function approvalDestLabel(dest) {
+  if (dest === 'userSettings') return t('사용자 설정에 항상 허용');
+  if (dest === 'projectSettings') return t('프로젝트 공유 설정에 허용');
+  return t('이 프로젝트에서 항상 허용');
+}
+
+function approvalSuggestionLabels(list) {
   const labels = [];
-  let persistentDest = '';
-  for (const s of list) {
+  for (const s of list || []) {
     if (!s || typeof s !== 'object') continue;
-    if (s.destination === 'userSettings' || s.destination === 'projectSettings' || s.destination === 'localSettings') {
-      if (!persistentDest || s.destination === 'userSettings') persistentDest = s.destination;
-    }
     if (Array.isArray(s.rules)) for (const r of s.rules) if (r) labels.push(String(r));
     if (Array.isArray(s.directories)) for (const d of s.directories) if (d) labels.push(`${t('폴더')}: ${d}`);
     if (s.mode) labels.push(approvalModeLabel(s.mode));
   }
-  const singleMode = list.length === 1 && list[0]?.type === 'setMode' ? list[0].mode : '';
-  const sessionLabel = singleMode === 'acceptEdits'
-    ? t('이 세션에서 파일 수정 자동 허용')
-    : singleMode === 'bypassPermissions'
-      ? t('이 세션에서 전체 허용')
-      : t('이 세션에서 허용');
-  const alwaysLabel = persistentDest === 'userSettings'
-    ? t('사용자 설정에 항상 허용')
-    : persistentDest === 'projectSettings'
-      ? t('프로젝트 공유 설정에 허용')
-      : t('이 프로젝트에서 항상 허용');
-  return { hasSuggestions: true, hasPersistent: Boolean(persistentDest), labels: [...new Set(labels)], sessionLabel, alwaysLabel };
+  return [...new Set(labels)];
 }
 
-function approvalInputHtml(ev) {
+function approvalSuggestionMeta(ev) {
+  const list = Array.isArray(ev?.suggestions) ? ev.suggestions : [];
+  const turnLabels = approvalSuggestionLabels(list);
+  const singleMode = list.length === 1 && list[0]?.type === 'setMode' ? list[0].mode : '';
+  const turnLabel = singleMode === 'acceptEdits'
+    ? t('이번 응답 중 파일 수정 자동 허용')
+    : singleMode === 'bypassPermissions'
+      ? t('이번 응답 중 전체 허용')
+      : t('이번 응답 중 허용');
+
+  let alwaysOptions = [];
+  if (!ev?.suppressAlwaysAllow) {
+    if (Array.isArray(ev?.alwaysOptions)) {
+      alwaysOptions = ev.alwaysOptions
+        .filter((o) => o && typeof o.destination === 'string' && Array.isArray(o.suggestions) && o.suggestions.length)
+        .map((o) => ({ destination: o.destination, label: approvalDestLabel(o.destination), labels: approvalSuggestionLabels(o.suggestions) }));
+    } else {
+      const dests = [...new Set(list.filter((s) => ['localSettings', 'projectSettings', 'userSettings'].includes(s?.destination)).map((s) => s.destination))];
+      alwaysOptions = dests.map((dest) => ({
+        destination: dest,
+        label: approvalDestLabel(dest),
+        labels: approvalSuggestionLabels(list.filter((s) => s?.destination === dest)),
+      }));
+    }
+  }
+  return { hasTurn: list.length > 0, turnLabels, turnLabel, alwaysOptions };
+}
+
+function approvalInputHtml(ev, { expandDetails = false } = {}) {
   const tool = ev.tool || 'tool';
   const input = ev.input && typeof ev.input === 'object' && !Array.isArray(ev.input) ? ev.input : {};
   const keys = Object.keys(input);
   const parts = [];
   let shownPrimary = false;
   let extraKeys = keys;
+  const openAttr = expandDetails ? ' open' : '';
 
   if (tool === 'Bash' && typeof input.command === 'string' && input.command.trim()) {
     parts.push(`<pre class="appr-code">${esc(input.command)}</pre>`);
@@ -4027,7 +4045,7 @@ function approvalInputHtml(ev) {
       const oldLines = input.old_string ? input.old_string.split('\n').map((l) => `- ${l}`).join('\n') : '';
       const newLines = input.new_string ? input.new_string.split('\n').map((l) => `+ ${l}`).join('\n') : '';
       const diffText = [oldLines, newLines].filter(Boolean).join('\n');
-      if (diffText) parts.push(`<details class="appr-details"><summary>${t('변경 내용 미리보기')}</summary><pre>${esc(diffText)}</pre></details>`);
+      if (diffText) parts.push(`<details class="appr-details"${openAttr}><summary>${t('변경 내용 미리보기')}</summary><pre>${esc(diffText)}</pre></details>`);
       extraKeys = keys.filter((k) => !['file_path', 'old_string', 'new_string', 'replace_all'].includes(k));
     } else {
       extraKeys = keys.filter((k) => k !== 'file_path');
@@ -4036,7 +4054,7 @@ function approvalInputHtml(ev) {
     parts.push(`<div class="appr-target-row"><code class="appr-target">${esc(input.file_path)}</code></div>`);
     shownPrimary = true;
     if (typeof input.content === 'string' && input.content) {
-      parts.push(`<details class="appr-details"><summary>${t('작성 내용 미리보기')}</summary><pre>${esc(input.content)}</pre></details>`);
+      parts.push(`<details class="appr-details"${openAttr}><summary>${t('작성 내용 미리보기')}</summary><pre>${esc(input.content)}</pre></details>`);
     }
     extraKeys = keys.filter((k) => k !== 'file_path' && k !== 'content');
   } else if (tool === 'WebFetch' && typeof input.url === 'string' && input.url) {
@@ -4058,7 +4076,7 @@ function approvalInputHtml(ev) {
     parts.push(`<div class="appr-meta"><b>${t('사유')}</b> ${esc(ev.reason)}</div>`);
   }
   if (keys.length && (!shownPrimary || extraKeys.length > 0)) {
-    parts.push(`<details class="appr-details"><summary>${t('요청 인자 보기')}</summary><pre>${esc(JSON.stringify(input, null, 2))}</pre></details>`);
+    parts.push(`<details class="appr-details"${openAttr}><summary>${t('요청 인자 보기')}</summary><pre>${esc(JSON.stringify(input, null, 2))}</pre></details>`);
   }
   return parts.join('');
 }
@@ -4068,47 +4086,108 @@ function approvalCard(runId, ev) {
   const card = document.createElement('div');
   card.className = 'appr-card';
   const toolTitle = ev.displayName || ev.tool || 'tool';
-  const sug = approvalSuggestionMeta(ev.suggestions);
+  const sug = approvalSuggestionMeta(ev);
   const fullNote = ev.perm === 'full'
     ? `<div class="appr-full-note">${t('전체 허용 모드에서도 CLI 보호 정책 확인이 필요한 요청이에요')}</div>`
     : '';
-  const sugHtml = sug.hasSuggestions && sug.labels.length
-    ? `<div class="appr-sug"><span class="appr-sug-lbl">${t('허용 규칙')}</span><span class="appr-sug-vals">${sug.labels.map((x) => `<code>${esc(x)}</code>`).join(' ')}</span></div>`
+  const sugRows = [];
+  if (sug.alwaysOptions.length) {
+    for (const opt of sug.alwaysOptions) {
+      if (opt.labels.length) {
+        sugRows.push(`<div class="appr-sug"><span class="appr-sug-lbl">${esc(opt.label)}</span><span class="appr-sug-vals">${opt.labels.map((x) => `<code>${esc(x)}</code>`).join(' ')}</span></div>`);
+      }
+    }
+    const alwaysSet = new Set(sug.alwaysOptions.flatMap((o) => o.labels));
+    const hasExtraTurn = sug.turnLabels.some((x) => !alwaysSet.has(x));
+    if (hasExtraTurn && sug.turnLabels.length) {
+      sugRows.push(`<div class="appr-sug"><span class="appr-sug-lbl">${esc(sug.turnLabel)}</span><span class="appr-sug-vals">${sug.turnLabels.map((x) => `<code>${esc(x)}</code>`).join(' ')}</span></div>`);
+    }
+  } else if (sug.hasTurn && sug.turnLabels.length) {
+    sugRows.push(`<div class="appr-sug"><span class="appr-sug-lbl">${esc(sug.turnLabel)}</span><span class="appr-sug-vals">${sug.turnLabels.map((x) => `<code>${esc(x)}</code>`).join(' ')}</span></div>`);
+  }
+  const truncHtml = ev.inputTruncated
+    ? `<div class="appr-trunc" data-ref="trunc"><span>⚠️ ${t('입력이 길어 일부가 생략됐어요. 실행할 전체 내용을 확인한 뒤 허용할 수 있어요.')}</span><button type="button" class="btn sm" data-act="load-full">${t('전체 내용 불러오기')}</button></div>`
     : '';
   card.innerHTML = `<div class="appr-top"><span>🔐 ${t('권한 승인이 필요해요')}</span><span class="appr-tool">${esc(toolTitle)}</span></div>
     ${fullNote}
-    <div class="appr-body">${approvalInputHtml(ev)}</div>
-    ${sugHtml}
+    <div class="appr-body" data-ref="body">${approvalInputHtml(ev)}</div>
+    ${truncHtml}
+    ${sugRows.join('')}
     <input class="appr-reason" placeholder="${t('거절 시 사유나 대안 입력 (선택 · Enter로 거절)')}" autocomplete="off">
     <div class="appr-act">
       <button type="button" class="btn sm ghost danger" data-act="deny">${t('거절')}</button>
       <span class="sp"></span>
-      ${sug.hasPersistent ? `<button type="button" class="btn sm ghost" data-act="always">${esc(sug.alwaysLabel)}</button>` : ''}
-      ${sug.hasSuggestions ? `<button type="button" class="btn sm" data-act="session">${esc(sug.sessionLabel)}</button>` : ''}
+      ${sug.alwaysOptions.map((opt) => `<button type="button" class="btn sm ghost" data-act="always" data-dest="${esc(opt.destination)}">${esc(opt.label)}</button>`).join('')}
+      ${sug.hasTurn ? `<button type="button" class="btn sm" data-act="session">${esc(sug.turnLabel)}</button>` : ''}
       <button type="button" class="btn sm primary" data-act="once">${t('이번 한 번 허용')}</button>
     </div>`;
 
   let busy = false;
   let done = false;
+  let truncated = Boolean(ev.inputTruncated);
+  let loadingFull = false;
   const inp = $('.appr-reason', card);
-  const setDisabled = (v) => $$('button, input', card).forEach((x) => { x.disabled = v; });
-  const submit = async (behavior, scope = 'once') => {
+  const allowButtons = () => $$('[data-act="once"], [data-act="session"], [data-act="always"]', card);
+  const syncDisabled = () => {
+    const allDisabled = busy || done;
+    $$('button, input', card).forEach((x) => { x.disabled = allDisabled; });
+    if (!allDisabled) {
+      if (truncated) allowButtons().forEach((b) => { b.disabled = true; });
+      const loadBtn = $('[data-act="load-full"]', card);
+      if (loadBtn) loadBtn.disabled = loadingFull;
+    }
+  };
+  syncDisabled();
+
+  const loadFullBtn = $('[data-act="load-full"]', card);
+  if (loadFullBtn) {
+    loadFullBtn.onclick = async () => {
+      if (loadingFull || busy || done) return;
+      loadingFull = true;
+      syncDisabled();
+      try {
+        const full = await api(`/api/runs/${runId}/approval/${encodeURIComponent(ev.requestId)}`);
+        if (done || !card.isConnected) return;
+        ev.input = full.input;
+        ev.inputTruncated = false;
+        truncated = false;
+        loadingFull = false;
+        const bodyEl = $('[data-ref="body"]', card);
+        if (bodyEl) bodyEl.innerHTML = approvalInputHtml(ev, { expandDetails: true });
+        $('[data-ref="trunc"]', card)?.remove();
+        syncDisabled();
+      } catch (e) {
+        loadingFull = false;
+        if (!done && card.isConnected) { syncDisabled(); toast(e.message, true); }
+      }
+    };
+  }
+
+  const submit = async (behavior, scope = 'once', destination = null) => {
     if (busy || done) return;
+    if (behavior === 'allow' && truncated) return;
     busy = true;
-    setDisabled(true);
+    syncDisabled();
     const reason = behavior === 'deny' ? inp.value.trim() : '';
     try {
-      await api(`/api/runs/${runId}/approval`, { body: { requestId: ev.requestId, behavior, scope, ...(reason ? { reason } : {}) } });
+      await api(`/api/runs/${runId}/approval`, {
+        body: {
+          requestId: ev.requestId,
+          behavior,
+          scope,
+          ...(destination ? { destination } : {}),
+          ...(reason ? { reason } : {}),
+        },
+      });
     } catch (e) {
       busy = false;
-      if (!done && card.isConnected) { setDisabled(false); toast(e.message, true); }
+      if (!done && card.isConnected) { syncDisabled(); toast(e.message, true); }
     }
   };
   $('[data-act="once"]', card).onclick = () => submit('allow', 'once');
   const sessionBtn = $('[data-act="session"]', card);
   if (sessionBtn) sessionBtn.onclick = () => submit('allow', 'session');
-  const alwaysBtn = $('[data-act="always"]', card);
-  if (alwaysBtn) alwaysBtn.onclick = () => submit('allow', 'always');
+  $$('[data-act="always"]', card).forEach((btn) => { btn.onclick = () => submit('allow', 'always', btn.dataset.dest || null); });
   $('[data-act="deny"]', card).onclick = () => submit('deny');
   inp.onkeydown = (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
@@ -4124,8 +4203,12 @@ function approvalCard(runId, ev) {
     const summaryRow = summaryText ? `<code class="appr-done-cmd">${esc(String(summaryText).slice(0, 220))}</code>` : '';
     if (!res) {
       card.innerHTML = `<div class="appr-top"><span>🔒 ${t('권한 승인 요청')} · ${esc(toolTitle)}</span></div><div class="small muted">${t('응답이 끝나서 닫혔어요')}</div>`;
+    } else if (res.behavior === 'canceled') {
+      card.innerHTML = `<div class="appr-top"><span>🔒 ${t('권한 승인 요청')} · ${esc(toolTitle)}</span></div>${summaryRow}<div class="small muted">${t('요청이 취소됐어요')}</div>`;
     } else if (res.behavior === 'allow') {
-      const scopeText = res.scope === 'always' ? t('규칙 저장') : res.scope === 'session' ? t('이 세션') : t('이번 한 번');
+      const scopeText = res.scope === 'always'
+        ? (res.destination === 'userSettings' ? t('사용자 설정 저장') : res.destination === 'projectSettings' ? t('프로젝트 설정 저장') : t('프로젝트 규칙 저장'))
+        : res.scope === 'session' ? t('이번 응답 중') : t('이번 한 번');
       card.classList.add('ok');
       card.innerHTML = `<div class="appr-top"><span>✓ ${t('허용했어요')} (${esc(scopeText)}) · ${esc(toolTitle)}</span></div>${summaryRow}`;
     } else {

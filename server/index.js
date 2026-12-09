@@ -9,7 +9,7 @@ import { ROOT, HOME, DAY, clip, shortHome } from './util.js';
 import * as store from './store.js';
 import { decoratedSessions, projectsList, findSession, readMessages, getSnapshot, getSessionLiveState, forceRefresh, attentionList, attentionSummary, attentionSig, continuedOutside, runOnlySession } from './indexer.js';
 import { gitInfo, gitDirtyCount, gitWorkingDiff, gitCommitDiff, projectRoot } from './projects.js';
-import { startRun, getRun, stopRun, answerRun, respondApproval, listRuns, publicRun, runTitle, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
+import { startRun, getRun, stopRun, answerRun, respondApprovalResult, getPendingApprovalInput, listRuns, publicRun, runTitle, activeRunFor, bus, setAskEndpoint, markMcpAskReady, submitMcpAsk } from './runner.js';
 import { permissionCatalogs, isValidPerm, normalizePerm, permTier, readCliPermConfig, writeCliPermConfig } from './permissions.js';
 import { catalogs, fromLine } from './models.js';
 import { schedule, listScheduled, cancelScheduled, nextReset, startScheduler } from './schedule.js';
@@ -645,15 +645,19 @@ route('POST', '/api/workspaces/remove', async (req) => {
 route('GET', '/api/runs', async () => ({ runs: listRuns() }));
 route('POST', '/api/runs/:id/stop', async (req, url, { id }) => ({ ok: stopRun(id) }));
 route('POST', '/api/runs/:id/answer', async (req, url, { id }) => { const b = await body(req); return answerRun(id, String(b.requestId || ''), b.answers && typeof b.answers === 'object' ? b.answers : null) ? { ok: true } : [409, { error: tr('이미 답했거나 끝난 질문이에요') }]; });
+route('GET', '/api/runs/:id/approval/:requestId', async (req, url, { id, requestId }) => {
+  const data = getPendingApprovalInput(id, decodeURIComponent(requestId));
+  return data || [404, { error: tr('이미 처리했거나 끝난 승인 요청이에요') }];
+});
 route('POST', '/api/runs/:id/approval', async (req, url, { id }) => {
   const b = await body(req);
   const behavior = b?.behavior === 'allow' || b?.behavior === 'deny' ? b.behavior : null;
   if (!behavior) return [400, { error: tr('허용 또는 거절을 선택해주세요') }];
-  const scope = typeof b.scope === 'string' ? b.scope : 'once';
+  const scope = b.scope == null ? 'once' : String(b.scope);
+  const destination = typeof b.destination === 'string' && b.destination ? b.destination : null;
   const reason = typeof b.reason === 'string' ? b.reason : '';
-  return respondApproval(id, String(b.requestId || ''), { behavior, scope, reason })
-    ? { ok: true }
-    : [409, { error: tr('이미 처리했거나 끝난 승인 요청이에요') }];
+  const r = respondApprovalResult(id, String(b.requestId || ''), { behavior, scope, destination, reason });
+  return r.ok ? { ok: true } : [r.status || 409, { error: r.error, ...(r.code ? { code: r.code } : {}) }];
 });
 
 route('GET', '/api/projects', async () => {

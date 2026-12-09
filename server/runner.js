@@ -332,28 +332,47 @@ function sanitizePermissionUpdate(s, { destinationOverride = null } = {}) {
   return null;
 }
 
-export function buildUpdatedPermissions(rawSuggestions, scope) {
+const PERSISTENT_DESTINATIONS = new Set(['localSettings', 'projectSettings', 'userSettings']);
+
+export function buildUpdatedPermissions(rawSuggestions, scope, { destination = null, suppressAlwaysAllow = false } = {}) {
   if (scope !== 'session' && scope !== 'always') return null;
   if (!Array.isArray(rawSuggestions) || !rawSuggestions.length) return null;
-  const destinationOverride = scope === 'session' ? 'session' : null;
-  const out = rawSuggestions
-    .filter(isAllowPermissionSuggestion)
-    .map((s) => sanitizePermissionUpdate(s, { destinationOverride }))
+  const eligible = rawSuggestions.filter(isAllowPermissionSuggestion);
+  if (!eligible.length) return null;
+  if (scope === 'session') {
+    const out = eligible.map((s) => sanitizePermissionUpdate(s, { destinationOverride: 'session' })).filter(Boolean);
+    return out.length ? out : null;
+  }
+  if (suppressAlwaysAllow) return null;
+  const persistent = eligible.filter((s) => PERSISTENT_DESTINATIONS.has(s.destination));
+  if (!persistent.length) return null;
+  const dests = [...new Set(persistent.map((s) => s.destination))];
+  const targetDest = destination || (dests.length === 1 ? dests[0] : null);
+  if (!targetDest || !dests.includes(targetDest)) return null;
+  const out = persistent
+    .filter((s) => s.destination === targetDest)
+    .map((s) => sanitizePermissionUpdate(s))
     .filter(Boolean);
   return out.length ? out : null;
 }
 
-function clipApprovalValue(v, depth = 0) {
+function clipApprovalValue(v, state = { truncated: false }, depth = 0) {
   if (v == null || typeof v === 'boolean' || typeof v === 'number') return v;
-  if (typeof v === 'string') return v.length > 4000 ? `${v.slice(0, 4000)}…` : v;
-  if (depth >= 4) return '[…]';
-  if (Array.isArray(v)) return v.slice(0, 30).map((x) => clipApprovalValue(x, depth + 1));
+  if (typeof v === 'string') {
+    if (v.length > 4000) { state.truncated = true; return `${v.slice(0, 4000)}…`; }
+    return v;
+  }
+  if (depth >= 4) { state.truncated = true; return '[…]'; }
+  if (Array.isArray(v)) {
+    if (v.length > 30) state.truncated = true;
+    return v.slice(0, 30).map((x) => clipApprovalValue(x, state, depth + 1));
+  }
   if (typeof v === 'object') {
+    const entries = Object.entries(v);
+    if (entries.length > 40) state.truncated = true;
     const out = {};
-    let n = 0;
-    for (const [k, val] of Object.entries(v)) {
-      if (n++ >= 40) break;
-      out[k] = clipApprovalValue(val, depth + 1);
+    for (const [k, val] of entries.slice(0, 40)) {
+      out[k] = clipApprovalValue(val, state, depth + 1);
     }
     return out;
   }
@@ -428,7 +447,18 @@ function claudeParser(run) {
         const rawSuggestions = Array.isArray(r.permission_suggestions)
           ? r.permission_suggestions.filter(isAllowPermissionSuggestion)
           : [];
+        const suppressAlwaysAllow = Boolean(r.suppress_always_allow_rule);
         const suggestions = rawSuggestions.map(describePermissionSuggestion);
+        const persistentDests = suppressAlwaysAllow
+          ? []
+          : [...new Set(rawSuggestions.filter((s) => PERSISTENT_DESTINATIONS.has(s.destination)).map((s) => s.destination))];
+        const alwaysOptions = persistentDests.map((dest) => ({
+          destination: dest,
+          suggestions: rawSuggestions.filter((s) => s.destination === dest).map(describePermissionSuggestion),
+        }));
+        const clipState = { truncated: false };
+        const clippedInput = clipApprovalValue(rawInput, clipState);
+        const inputTruncated = clipState.truncated;
         const approval = {
           requestId: e.request_id,
           tool,
@@ -438,9 +468,13 @@ function claudeParser(run) {
           reason,
           blockedPath,
           input: rawInput,
+          inputTruncated,
+          fullInputViewed: !inputTruncated,
           toolUseId: typeof r.tool_use_id === 'string' ? r.tool_use_id : '',
           rawSuggestions,
+          suppressAlwaysAllow,
           suggestions,
+          alwaysOptions,
           perm: run.perm,
           at: Date.now(),
         };
@@ -454,13 +488,26 @@ function claudeParser(run) {
           ...(description ? { description } : {}),
           ...(reason ? { reason } : {}),
           ...(blockedPath ? { blockedPath } : {}),
-          input: clipApprovalValue(rawInput),
+          input: clippedInput,
+          ...(inputTruncated ? { inputTruncated: true } : {}),
+          ...(suppressAlwaysAllow ? { suppressAlwaysAllow: true } : {}),
           suggestions,
+          alwaysOptions,
           perm: run.perm,
           at: approval.at,
         });
         bus.emit('run_approval', run, approval);
       } else run.control(null, e.request_id, 'unsupported control request');
+    } else if (e.type === 'control_cancel_request') {
+      const cancelId = typeof e.request_id === 'string' ? e.request_id
+        : typeof e.request?.request_id === 'string' ? e.request.request_id : '';
+      if (cancelId && run.pendingApprovals.has(cancelId)) {
+        run.pendingApprovals.delete(cancelId);
+        run.emit({ t: 'approval_done', requestId: cancelId, behavior: 'canceled' });
+      } else if (cancelId && run.pendingAsk?.requestId === cancelId) {
+        run.pendingAsk = null;
+        run.emit({ t: 'ask_done', requestId: cancelId, answers: null, canceled: true });
+      }
     } else if (e.type === 'result') {
       if (e.session_id) run.setSession(e.session_id);
       const rawDenials = Array.isArray(e.permission_denials) ? e.permission_denials : [];
@@ -749,7 +796,7 @@ export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, mode
     if (run.status !== 'running') return;
     if (buf.trim()) { parseLine(buf); buf = ''; }
     if (child.pid) childPids.delete(child.pid);
-    run.pendingAsk = null;
+    if (run.pendingAsk) run.pendingAsk = null;
     run.pendingApprovals.clear();
     run.endedAt = Date.now();
     const res = run.result || {};
@@ -803,25 +850,68 @@ export function answerRun(id, requestId, answers) {
   return ok;
 }
 
-/**
- * The user's response to a live Claude Code `can_use_tool` permission request.
- * decision = { behavior: 'allow' | 'deny', scope?: 'once' | 'session' | 'always', reason?: string }.
- */
-export function respondApproval(id, requestId, decision = {}) {
+/** Return the full unclipped tool input for a pending approval and mark it viewed. */
+export function getPendingApprovalInput(id, requestId) {
   const run = runs.get(id);
   const pending = run?.pendingApprovals?.get(requestId);
-  if (!run || run.status !== 'running' || !pending || !run.child?.stdin?.writable) return false;
+  if (!run || run.status !== 'running' || !pending) return null;
+  pending.fullInputViewed = true;
+  return { requestId: pending.requestId, tool: pending.tool, input: pending.input };
+}
+
+/**
+ * The user's response to a live Claude Code `can_use_tool` permission request (detailed result).
+ * decision = { behavior: 'allow' | 'deny', scope?: 'once' | 'session' | 'always', destination?: string, reason?: string }.
+ */
+export function respondApprovalResult(id, requestId, decision = {}) {
+  const run = runs.get(id);
+  const pending = run?.pendingApprovals?.get(requestId);
+  if (!run || run.status !== 'running' || !pending || !run.child?.stdin?.writable) {
+    return { ok: false, status: 409, code: 'NOT_PENDING', error: tr('이미 처리했거나 끝난 승인 요청이에요') };
+  }
   const behavior = decision?.behavior === 'allow' ? 'allow' : decision?.behavior === 'deny' ? 'deny' : null;
-  if (!behavior) return false;
+  if (!behavior) {
+    return { ok: false, status: 400, code: 'INVALID_BEHAVIOR', error: tr('허용 또는 거절을 선택해주세요') };
+  }
+
+  let resolvedScope = null;
+  let resolvedDestination = null;
+  let updatedPermissions = null;
+  let resolvedReason = '';
+  if (behavior === 'allow') {
+    if (pending.inputTruncated && !pending.fullInputViewed) {
+      return { ok: false, status: 409, code: 'FULL_INPUT_REQUIRED', error: tr('전체 입력 내용을 먼저 확인한 뒤 허용해 주세요') };
+    }
+    const scope = decision.scope == null ? 'once' : decision.scope;
+    if (!['once', 'session', 'always'].includes(scope)) {
+      return { ok: false, status: 400, code: 'INVALID_SCOPE', error: tr('선택한 허용 범위를 적용할 수 없어요') };
+    }
+    if (scope === 'always') {
+      if (pending.suppressAlwaysAllow) {
+        return { ok: false, status: 400, code: 'ALWAYS_ALLOW_SUPPRESSED', error: tr('이 요청은 항상 허용할 수 없어요') };
+      }
+      const reqDest = typeof decision.destination === 'string' && decision.destination ? decision.destination : null;
+      updatedPermissions = buildUpdatedPermissions(pending.rawSuggestions, 'always', {
+        destination: reqDest,
+        suppressAlwaysAllow: pending.suppressAlwaysAllow,
+      });
+      if (!updatedPermissions) {
+        return { ok: false, status: 400, code: 'INVALID_SCOPE', error: tr('선택한 허용 범위를 적용할 수 없어요') };
+      }
+      resolvedDestination = updatedPermissions[0]?.destination || reqDest || null;
+    } else if (scope === 'session') {
+      updatedPermissions = buildUpdatedPermissions(pending.rawSuggestions, 'session');
+      if (!updatedPermissions) {
+        return { ok: false, status: 400, code: 'INVALID_SCOPE', error: tr('선택한 허용 범위를 적용할 수 없어요') };
+      }
+    }
+    resolvedScope = scope;
+  }
+
   run.pendingApprovals.delete(requestId);
 
   let ok = false;
-  let resolvedScope = null;
-  let resolvedReason = '';
   if (behavior === 'allow') {
-    const scope = ['once', 'session', 'always'].includes(decision.scope) ? decision.scope : 'once';
-    const updatedPermissions = buildUpdatedPermissions(pending.rawSuggestions, scope);
-    resolvedScope = updatedPermissions ? scope : 'once';
     const payload = {
       behavior: 'allow',
       updatedInput: pending.input,
@@ -842,9 +932,17 @@ export function respondApproval(id, requestId, decision = {}) {
     requestId,
     behavior,
     ...(resolvedScope ? { scope: resolvedScope } : {}),
+    ...(resolvedDestination ? { destination: resolvedDestination } : {}),
     ...(resolvedReason ? { reason: resolvedReason } : {}),
   });
-  return ok;
+  return ok
+    ? { ok: true }
+    : { ok: false, status: 409, code: 'WRITE_FAILED', error: tr('이미 처리했거나 끝난 승인 요청이에요') };
+}
+
+/** Boolean wrapper around respondApprovalResult. */
+export function respondApproval(id, requestId, decision = {}) {
+  return respondApprovalResult(id, requestId, decision).ok;
 }
 
 /** Mark a running session as having successfully loaded Baton's MCP `ask_user` tool (called on `tools/list`). */

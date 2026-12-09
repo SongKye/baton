@@ -1861,15 +1861,8 @@ async function executeStep(routineRunId, stepIndex, { round = null, forceContinu
       if (ev.t === 'session' && ev.id) {
         mem.markSeen(ev.id);
         setStepRow(stepRowId, { session_key: `${step.tool}:${ev.id}` });
-      } else if (ev.t === 'ask_done') {
-        // answered in the chat: the step keeps going
-        const cur = db.prepare('SELECT pause_reason FROM routine_runs WHERE id = ?').get(routineRunId);
-        if (cur?.pause_reason === 'waiting_answer') setRunRow(routineRunId, { pause_reason: null, pause_detail: null });
-      } else if (ev.t === 'approval_done') {
-        if (!run.pendingApprovals?.size) {
-          const cur = db.prepare('SELECT pause_reason FROM routine_runs WHERE id = ?').get(routineRunId);
-          if (cur?.pause_reason === 'waiting_approval') setRunRow(routineRunId, { pause_reason: null, pause_detail: null });
-        }
+      } else if (ev.t === 'ask_done' || ev.t === 'approval_done') {
+        syncRoutineWaitingState(routineRunId, stepIndex, run);
       } else if (ev.t === 'text' && ev.text) {
         tracker.curBlock += ev.text;
       } else if (ev.t === 'text_end') {
@@ -2570,14 +2563,35 @@ bus.on('run_end', async (run) => {
   }
 });
 
+function syncRoutineWaitingState(routineRunId, stepIndex, run) {
+  const runRow = db.prepare('SELECT status, pause_reason FROM routine_runs WHERE id = ?').get(routineRunId);
+  if (!runRow || runRow.status !== 'running') return;
+  const sessionKey = run.sessionId ? `${run.tool}:${run.sessionId}` : null;
+  if (run.pendingAsk?.input?.questions?.length) {
+    const question = String(run.pendingAsk.input.questions[0]?.question || '');
+    setRunRow(routineRunId, { pause_reason: 'waiting_answer', pause_detail: JSON.stringify({ stepIndex, sessionKey, question }) });
+    return;
+  }
+  const nextAppr = run.pendingApprovals?.size ? run.pendingApprovals.values().next().value : null;
+  if (nextAppr) {
+    setRunRow(routineRunId, {
+      pause_reason: 'waiting_approval',
+      pause_detail: JSON.stringify({ stepIndex, sessionKey, tool: nextAppr.tool, summary: nextAppr.summary || '' }),
+    });
+    return;
+  }
+  if (runRow.pause_reason === 'waiting_answer' || runRow.pause_reason === 'waiting_approval') {
+    setRunRow(routineRunId, { pause_reason: null, pause_detail: null });
+  }
+}
+
 bus.on('run_ask', (run) => {
   const tracker = activeSteps.get(run.id);
   if (!tracker || !run.pendingAsk?.input?.questions?.length) return; // MCP asks end the turn: run_end pauses them
   const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(tracker.routineRunId);
   if (!runRow || runRow.status !== 'running') return;
   const question = String(run.pendingAsk.input.questions[0]?.question || '');
-  const sessionKey = run.sessionId ? `${run.tool}:${run.sessionId}` : null;
-  setRunRow(runRow.id, { pause_reason: 'waiting_answer', pause_detail: JSON.stringify({ stepIndex: tracker.stepIndex, sessionKey, question }) });
+  syncRoutineWaitingState(runRow.id, tracker.stepIndex, run);
   notifyRoutine(runRow, {
     kind: 'routine_paused',
     title: `❓ ${tr('루틴 답변 필요')} · ${clip(runRow.routine_name, 36)}`,
@@ -2591,11 +2605,7 @@ bus.on('run_approval', (run, approval) => {
   const runRow = db.prepare('SELECT * FROM routine_runs WHERE id = ?').get(tracker.routineRunId);
   if (!runRow || runRow.status !== 'running') return;
   const detailText = approval.summary ? `${approval.tool}: ${approval.summary}` : approval.tool;
-  const sessionKey = run.sessionId ? `${run.tool}:${run.sessionId}` : null;
-  setRunRow(runRow.id, {
-    pause_reason: 'waiting_approval',
-    pause_detail: JSON.stringify({ stepIndex: tracker.stepIndex, sessionKey, tool: approval.tool, summary: approval.summary || '' }),
-  });
+  syncRoutineWaitingState(runRow.id, tracker.stepIndex, run);
   notifyRoutine(runRow, {
     kind: 'routine_paused',
     title: `🔐 ${tr('루틴 승인 필요')} · ${clip(runRow.routine_name, 36)}`,

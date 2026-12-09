@@ -71,6 +71,62 @@ function run(input) {
     emit({ type: 'control_request', request_id: 'question-1', request: req });
     return;
   }
+  if (scenario.name === 'approval_long' && tool === 'claude') {
+    const longCmd = 'echo ' + 'X'.repeat(4200) + ' TAIL_MARKER_END';
+    emit({
+      type: 'control_request',
+      request_id: 'long-1',
+      request: {
+        subtype: 'can_use_tool',
+        tool_name: 'Bash',
+        tool_use_id: 'tu-long',
+        input: { command: longCmd },
+        decision_reason: 'Long command review',
+      },
+    });
+    return;
+  }
+  if (scenario.name === 'approval_suppressed' && tool === 'claude') {
+    emit({
+      type: 'control_request',
+      request_id: 'sup-1',
+      request: {
+        subtype: 'can_use_tool',
+        tool_name: 'Bash',
+        tool_use_id: 'tu-sup',
+        input: { command: 'rm -rf tmp-dir' },
+        suppress_always_allow_rule: true,
+        permission_suggestions: [
+          { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'rm -rf:*' }], behavior: 'allow', destination: 'localSettings' },
+        ],
+      },
+    });
+    return;
+  }
+  if (scenario.name === 'approval_mixed' && tool === 'claude') {
+    emit({
+      type: 'control_request',
+      request_id: 'mix-1',
+      request: {
+        subtype: 'can_use_tool',
+        tool_name: 'Bash',
+        tool_use_id: 'tu-mix',
+        input: { command: 'git push origin feature' },
+        permission_suggestions: [
+          { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'git push:*' }], behavior: 'allow', destination: 'localSettings' },
+          { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+          { type: 'addDirectories', directories: ['/tmp/shared'], destination: 'userSettings' },
+        ],
+      },
+    });
+    return;
+  }
+  if (scenario.name === 'approval_cancel' && tool === 'claude') {
+    emit({ type: 'control_request', request_id: 'req-cancel', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-cancel', input: { command: 'echo withdrawn' } } });
+    emit({ type: 'control_request', request_id: 'req-keep', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-keep', input: { command: 'echo still-needed' } } });
+    emit({ type: 'control_cancel_request', request_id: 'req-cancel' });
+    return;
+  }
   if (scenario.name === 'approval_multi' && tool === 'claude') {
     emit({ type: 'control_request', request_id: 'req-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-1', input: { command: 'printf first' }, decision_reason: 'Reason one' } });
     emit({ type: 'control_request', request_id: 'req-2', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-2', input: { command: 'printf second' }, decision_reason: 'Reason two' } });
