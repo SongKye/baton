@@ -7763,6 +7763,10 @@ function mcpJsonToForm(text, prev) {
       if (ents.length) { [name, raw] = ents[0]; break; }
     }
   }
+  if (!(raw.command || raw.url || raw.serverUrl || raw.httpUrl)) {
+    const ents = Object.entries(parsed).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v) && (v.command || v.url || v.serverUrl || v.httpUrl));
+    if (ents.length) [name, raw] = ents[0];
+  }
   const url = raw.url || raw.serverUrl || raw.httpUrl || '';
   let cmd = raw.command || '', args = Array.isArray(raw.args) ? raw.args.map(String) : [];
   if (Array.isArray(cmd)) { args = cmd.slice(1).map(String); cmd = String(cmd[0] || ''); }
@@ -7821,7 +7825,7 @@ async function viewMcpNew(_, params) {
   if (S && ((S.editId || '') !== editId || (!hasInstallState && origin !== '||||' && S.origin !== origin) || (S.stage === 'result' && S.result?.status === 'done' && mcpOutcome(S.result) === 'ok'))) S = null;
   const fresh = () => ({
     origin, editId: '', edit: null, stage: 'ask', tab: paramTab || (params.get('manual') ? 'direct' : 'preset'),
-    presetQ: '', presetCat: '', request: '', pasteOpen: false, aiRequest: '', editTab: 'form',
+    presetQ: '', presetCat: '', aiRequest: '', editTab: 'form',
     scope: fromProject ? 'project' : store.get('mcpscope', 'global'), project: fromProject ? shortPath(fromProject) : store.get('mcpproject', ''),
     share: false, tools: store.get('mcptools', installed).filter((x) => installed.includes(x)), writer: store.get('mcpwriter', ''),
     draft: null, values: {}, trustCodex: '', job: null, result: null, feedback: '', error: '', probe: null,
@@ -7881,13 +7885,12 @@ async function viewMcpNew(_, params) {
   if (!S.draft && params.get('manual')) { S.draft = blank(); S.stage = 'review'; }
   keep();
 
-  let timer = null, parseTimer = null, polling = false, pushedStep = false, active = true;
+  let timer = null, polling = false, pushedStep = false, active = true;
   const alive = () => active && v.isConnected;
   G.cleanup = () => {
     active = false;
     clearInterval(timer);
     clearTimeout(prevTimer);
-    clearTimeout(parseTimer);
     const leftMcpNew = (location.hash || '').split('?')[0] !== '#/mcp/new';
     if (leftMcpNew && !isJobActive()) clearSession();
   };
@@ -8025,38 +8028,6 @@ async function viewMcpNew(_, params) {
     if (j.status === 'running') return;
     settle(j);
   };
-  const applyParsedServer = (srv, note = '', { inline = false, onApplied } = {}) => {
-    S.values = {};
-    clearSecrets();
-    S.trustCodex = '';
-    S.draft = {
-      form: JSON.parse(JSON.stringify(srv.form)),
-      source: 'pasted',
-      summary: inline
-        ? t('붙여넣은 설정을 아래 양식에 채웠어요. 확인한 뒤 테스트하거나 등록하세요.')
-        : t('붙여넣은 설정을 바로 읽었어요. 아래에서 확인하고 테스트하거나 저장하세요.'),
-      notes: note ? [note] : [],
-      assumptions: [],
-      tryPrompts: [],
-    };
-    const prefill = srv.prefill || {};
-    for (const i of S.draft.form.inputs || []) {
-      if (prefill[i.key]) { if (i.secret) secrets[i.key] = prefill[i.key]; else S.values[i.key] = prefill[i.key]; }
-    }
-    S.probe = null;
-    S.error = '';
-    S.editTab = 'form';
-    if (inline) {
-      S.pasteOpen = false;
-      keep();
-      if (onApplied) onApplied();
-      toast(t('{name} 설정을 양식에 채웠어요', { name: srv.form.name || 'MCP' }));
-      const miss = missingInputs();
-      if (miss.length) $(`[data-in="${miss[0].key}"]`, v)?.focus();
-    } else {
-      enterReview();
-    }
-  };
   const settle = (j) => {
     clearInterval(timer);
     if (!alive()) return;
@@ -8130,7 +8101,7 @@ async function viewMcpNew(_, params) {
   };
   const askFix = (failure) => {
     if (!failure && !S.feedback?.trim()) { toast(t('무엇을 바꿀지 적어주세요'), true); $('#mnfb', v)?.focus(); return; }
-    startDraft({ ...ctx(), request: S.aiRequest || S.request, writer: S.writer, previous: S.draft.form, feedback: S.feedback || '', failure: failure || '' });
+    startDraft({ ...ctx(), request: S.aiRequest || '', writer: S.writer, previous: S.draft.form, feedback: S.feedback || '', failure: failure || '' });
   };
 
   const toolChecks = () => `<div class="chips wrap">${installed.map((k) => `<label class="chip check"><input type="checkbox" data-mntool="${k}" ${S.tools.includes(k) ? 'checked' : ''}>${TOOL[k].name}</label>`).join('')}</div>`;
@@ -8179,7 +8150,7 @@ async function viewMcpNew(_, params) {
     } catch (e) { if (alive() && id === planSerial) box.innerHTML = `<span class="warn-text small">${esc(e.message)}</span>`; }
   }
 
-  // ---- Stage 1: Choose how to add (Preset Catalog | Direct Config + Quick Paste | AI Assistant)
+  // ---- Stage 1: Choose how to add (Preset Catalog | Direct Config | AI Assistant)
   async function drawAsk() {
     const tab = ['preset', 'direct', 'ai'].includes(S.tab) ? S.tab : 'preset';
     S.tab = tab;
@@ -8194,7 +8165,6 @@ async function viewMcpNew(_, params) {
       <div id="mntabbody"></div>`;
     $$('[data-mtab]', v).forEach((b) => (b.onclick = () => {
       if (S.tab === b.dataset.mtab) return;
-      clearTimeout(parseTimer);
       clearTimeout(prevTimer);
       S.error = '';
       S.tab = b.dataset.mtab;
@@ -8235,7 +8205,7 @@ async function viewMcpNew(_, params) {
               </span>
             </button>`;
           }).join('')}</div>`
-          : `<div class="empty"><b>${t('조건에 맞는 프리셋이 없어요')}</b><span>${t('“직접 입력” 탭에서 서버 정보를 바로 입력하거나 JSON·설치 명령을 붙여넣을 수 있어요.')}</span></div>`;
+          : `<div class="empty"><b>${t('조건에 맞는 프리셋이 없어요')}</b><span>${t('“직접 입력” 탭에서 서버 정보를 직접 입력하거나 JSON을 붙여넣을 수 있어요.')}</span></div>`;
         $$('[data-preset]', body).forEach((b) => (b.onclick = () => {
           const p = ps.find((x) => x.id === b.dataset.preset);
           if (!p) return;
@@ -8254,111 +8224,13 @@ async function viewMcpNew(_, params) {
 
     if (tab === 'direct') {
       if (!S.draft || !S.draft.form) { S.draft = blank(); keep(); }
-      body.innerHTML = `
-        <div class="section">
-          <details class="ext-fold compact mn-paste" id="mnpastewrap" ${S.pasteOpen ? 'open' : ''}>
-            <summary>
-              <span class="ef-i">${glyph('clipboard')}</span>
-              <div class="ef-main">
-                <div class="ef-top"><b>${t('JSON · 설치 명령으로 빠르게 채우기')}</b></div>
-                <span class="small muted">${t('설정이 이미 있다면 붙여넣어 아래 양식을 자동으로 채워요')}</span>
-              </div>
-              <span class="ef-chev" aria-hidden="true">›</span>
-            </summary>
-            <div class="ef-body">
-              <textarea id="mnreq" class="sk-text mono" rows="4" spellcheck="false" placeholder="${esc(t('JSON 설정, claude mcp add …, npx -y …, 또는 https://… 붙여넣기'))}">${esc(S.request)}</textarea>
-              <div id="mnparse"></div>
-              <div class="pact">
-                <button type="button" class="btn sm primary" id="mnimport">${glyph('clipboard')}${t('아래 양식에 채우기')}</button>
-                <button type="button" class="btn sm ghost" id="mnclearreq" ${S.request.trim() ? '' : 'hidden'}>${t('지우기')}</button>
-              </div>
-            </div>
-          </details>
-        </div>
-        <div id="mndirectform"></div>`;
-      const pasteWrap = $('#mnpastewrap', body);
-      const req = $('#mnreq', body);
-      const parseOut = $('#mnparse', body);
+      body.innerHTML = `<div id="mndirectform"></div>`;
       const directForm = $('#mndirectform', body);
       const drawDirectForm = () => {
         if (!alive() || !directForm.isConnected) return;
         drawConfigEditor(directForm, { inline: true, redraw: drawDirectForm });
       };
       drawDirectForm();
-
-      let parseRequest = null, parseSerial = 0;
-      const KIND_LABEL = { json: t('JSON 설정'), toml: t('TOML 설정'), command: t('CLI 설치 명령'), direct: t('실행 명령'), url: t('원격 URL') };
-      const isCurrent = (id) => alive() && req.isConnected && id === parseSerial;
-      const fillDirect = (srv, note = '') => applyParsedServer(srv, note, {
-        inline: true,
-        onApplied: () => { pasteWrap.open = false; drawDirectForm(); },
-      });
-      const runParse = () => {
-        if (parseRequest) return parseRequest;
-        const text = req.value.trim();
-        if (!text || !req.isConnected) return;
-        const id = parseSerial;
-        parseRequest = api('/api/mcp/parse', { body: { text } }).then((r) => {
-          if (!isCurrent(id)) return;
-          if (r.matched) {
-            if (r.servers.length === 1) {
-              const s0 = r.servers[0].form;
-              parseOut.innerHTML = `<div class="card mn-detected is-ok">
-                <div class="mnd-h">${glyph('checkCircle', 'inl st-ok')}<b>${t('{kind} 감지됨', { kind: KIND_LABEL[r.kind] || t('설정') })}</b><span class="flag">${esc(s0.transport === 'stdio' ? t('로컬 실행') : s0.transport.toUpperCase())}</span></div>
-                <div class="mnd-sub"><code>${esc(s0.name)}</code><span class="small muted mono">${esc(clip1(s0.target, 80))}</span></div>
-              </div>`;
-            } else {
-              parseOut.innerHTML = `<div class="card mn-detected is-ok">
-                <div class="mnd-h">${glyph('checkCircle', 'inl st-ok')}<b>${t('{kind}에서 서버 {n}개를 찾았어요', { kind: KIND_LABEL[r.kind] || t('설정'), n: r.servers.length })}</b></div>
-                <p class="small muted" style="margin:2px 0 6px">${t('불러올 서버를 선택하세요.')}</p>
-                <div class="chips wrap">${r.servers.map((srv, idx) => `<button type="button" class="chip" data-pick="${idx}">${esc(srv.form.name || `#${idx + 1}`)}</button>`).join('')}</div>
-              </div>`;
-              $$('[data-pick]', parseOut).forEach((b) => (b.onclick = () => fillDirect(r.servers[+b.dataset.pick])));
-            }
-          } else {
-            parseOut.innerHTML = `<div class="card mn-detected">
-              <span class="small muted">${t('정해진 설정 형식이 아니에요. 자연어 설명이나 README 링크라면 AI로 찾아볼 수 있어요.')}</span>
-              <button type="button" class="btn sm ghost" id="mntoai">${glyph('spark')}${t('AI로 찾기 탭으로 보내기')}</button>
-            </div>`;
-            $('#mntoai', parseOut).onclick = () => { S.aiRequest = req.value; S.tab = 'ai'; keep(); drawAsk(); };
-          }
-          return r;
-        }).catch(() => { if (isCurrent(id)) parseRequest = null; });
-        return parseRequest;
-      };
-      const clearReqBtn = $('#mnclearreq', body);
-      const updateRequest = () => {
-        clearTimeout(parseTimer);
-        parseSerial++;
-        parseRequest = null;
-        parseOut.replaceChildren();
-        S.request = req.value; keep();
-        clearReqBtn.hidden = !req.value.trim();
-      };
-      pasteWrap.ontoggle = () => {
-        S.pasteOpen = pasteWrap.open;
-        keep();
-        if (pasteWrap.open) {
-          if (req.value.trim()) runParse();
-          else setTimeout(() => { if (alive() && req.isConnected) req.focus(); }, 30);
-        }
-      };
-      req.oninput = () => { updateRequest(); parseTimer = setTimeout(runParse, 260); };
-      clearReqBtn.onclick = () => { req.value = ''; updateRequest(); req.focus(); };
-      $('#mnimport', body).onclick = async () => {
-        if (!req.value.trim()) { toast(t('설정 JSON이나 설치 명령을 붙여넣어 주세요'), true); req.focus(); return; }
-        clearTimeout(parseTimer);
-        const id = parseSerial;
-        const parsed = await runParse();
-        if (!isCurrent(id)) return;
-        if (parsed?.matched && parsed.servers.length) {
-          const note = parsed.servers.length > 1 ? t('붙여넣은 설정에 서버가 {n}개 있어요 ({list}). 첫 번째만 가져왔어요', { n: parsed.servers.length, list: parsed.servers.map((x) => x.form.name || '?').join(', ') }) : '';
-          fillDirect(parsed.servers[0], note);
-        } else {
-          toast(t('설정 형식을 찾지 못했어요. 아래 양식에 직접 입력하거나 “AI로 찾기”를 이용해보세요'), true);
-        }
-      };
-      if (pasteWrap.open && S.request.trim()) runParse();
       return;
     }
 
@@ -8392,7 +8264,7 @@ async function viewMcpNew(_, params) {
 
   function drawWriting() {
     const tool = TOOL[S.job.tool]?.name || S.job.tool || 'AI';
-    const quote = S.job.fixing ? '' : (S.job.refining ? (S.feedback || '') : (S.aiRequest || S.request));
+    const quote = S.job.fixing ? '' : (S.job.refining ? (S.feedback || '') : (S.aiRequest || ''));
     v.innerHTML = `<div class="section"><div class="card sk-writing jobbox">
         <div class="jhead"><div class="spinner"></div><div class="jt"><b>${S.job.fixing ? t('{tool}가 테스트 결과를 보고 고치는 중…', { tool: esc(tool) }) : t('{tool}가 MCP 설정을 찾는 중…', { tool: esc(tool) })}</b><span class="jsub">${t('보통 30초~2분 걸려요. 다른 화면에 다녀와도 계속해요.')}</span></div><span class="jtime" id="mntime">0:00</span></div>
         ${quote ? `<p class="small muted sk-quote">${esc(clip1(quote, 300))}</p>` : ''}
@@ -8487,7 +8359,7 @@ async function viewMcpNew(_, params) {
             <label class="field"><span>${t('서버 이름')}</span><input id="mnname" value="${esc(f.name)}" placeholder="my-server" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
             <label class="field"><span>${t('서버 설정 JSON')}</span>
               <textarea id="mnjson" class="sk-text mono" rows="10" spellcheck="false">${esc(mcpFormToJson(f))}</textarea>
-              <small class="muted" id="mnjsonerr">${isEdit ? t('••• 로 표시된 항목은 기존 비밀 값을 그대로 유지해요. 값을 바꾸려면 새 값을 입력하세요.') : t('command/args/env 또는 url/headers 형식으로 직접 편집하거나 붙여넣을 수 있어요.')}</small>
+              <small class="muted" id="mnjsonerr">${isEdit ? t('••• 로 표시된 항목은 기존 비밀 값을 그대로 유지해요. 값을 바꾸려면 새 값을 입력하세요.') : t('Cursor·Claude Desktop용 mcpServers JSON이나 command/args/env, url/headers 형식을 그대로 붙여넣거나 편집할 수 있어요.')}</small>
             </label>
           </div>`}
         </div>
