@@ -7886,6 +7886,7 @@ async function viewMcpNew(_, params) {
   keep();
 
   let timer = null, polling = false, pushedStep = false, active = true;
+  let invalidJson = null;
   const alive = () => active && v.isConnected;
   G.cleanup = () => {
     active = false;
@@ -7919,6 +7920,7 @@ async function viewMcpNew(_, params) {
   };
   const resetForm = (redraw = drawReview) => {
     const hadErr = Boolean(S.error);
+    invalidJson = null;
     S.values = {};
     clearSecrets();
     S.trustCodex = '';
@@ -8077,6 +8079,12 @@ async function viewMcpNew(_, params) {
   const hasSecrets = () => (S.draft?.form.inputs || []).some((i) => i.secret && secrets[i.key]) || /(token|secret|password|key|authorization)\s*[=:]\s*(?!\{\{|•••)\S/i.test(S.draft?.form.pairs || '');
   const isFormVisible = () => S.stage === 'review' || (S.stage === 'ask' && S.tab === 'direct');
   const validateBasic = (root = v) => {
+    const jsonEl = $('#mnjson', root);
+    if (jsonEl?.validity.customError) {
+      toast(jsonEl.validationMessage, true);
+      jsonEl.focus();
+      return false;
+    }
     const fm = S.draft?.form || {};
     if (!String(fm.name || '').trim()) {
       toast(t('서버 이름을 입력해주세요 (영어·숫자·-·_)'), true);
@@ -8085,7 +8093,7 @@ async function viewMcpNew(_, params) {
     }
     if (!String(fm.target || '').trim()) {
       toast(t('실행 명령 또는 URL을 입력해주세요'), true);
-      ($('#mntarget', root) || $('#mnjson', root))?.focus();
+      ($('#mntarget', root) || jsonEl)?.focus();
       return false;
     }
     return true;
@@ -8291,12 +8299,13 @@ async function viewMcpNew(_, params) {
     const http = f.transport !== 'stdio';
     const inputs = f.inputs || [];
     const editTab = S.editTab === 'json' ? 'json' : 'form';
+    const jsonDraft = invalidJson?.form === f ? invalidJson : null;
     const secretKeys = S.edit?.secretKeys || [];
     const rows = mcpPairsToRows(f.pairs, http, secretKeys);
     const isDirectDirty = () => Boolean(
       f.name?.trim() || f.target?.trim() || f.pairs?.trim()
       || f.transport !== 'stdio' || inputs.length
-      || d.source === 'pasted' || S.probe
+      || d.source === 'pasted' || S.probe || invalidJson?.form === f
       || Object.values(S.values || {}).some((x) => String(x || '').trim())
       || Object.keys(secrets).some((k) => String(secrets[k] || '').trim())
     );
@@ -8358,7 +8367,7 @@ async function viewMcpNew(_, params) {
           </div>` : `<div class="sk-form">
             <label class="field"><span>${t('서버 이름')}</span><input id="mnname" value="${esc(f.name)}" placeholder="my-server" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
             <label class="field"><span>${t('서버 설정 JSON')}</span>
-              <textarea id="mnjson" class="sk-text mono" rows="10" spellcheck="false">${esc(mcpFormToJson(f))}</textarea>
+              <textarea id="mnjson" class="sk-text mono" rows="10" spellcheck="false" aria-describedby="mnjsonerr">${esc(jsonDraft?.text ?? mcpFormToJson(f))}</textarea>
               <small class="muted" id="mnjsonerr">${isEdit ? t('••• 로 표시된 항목은 기존 비밀 값을 그대로 유지해요. 값을 바꾸려면 새 값을 입력하세요.') : t('Cursor·Claude Desktop용 mcpServers JSON이나 command/args/env, url/headers 형식을 그대로 붙여넣거나 편집할 수 있어요.')}</small>
             </label>
           </div>`}
@@ -8446,7 +8455,9 @@ async function viewMcpNew(_, params) {
 
     // Form / JSON mode switcher
     $$('[data-edtab]', root).forEach((b) => (b.onclick = () => {
-      S.editTab = b.dataset.edtab; keep(); redraw();
+      S.editTab = b.dataset.edtab;
+      if (S.editTab === 'form') invalidJson = null;
+      keep(); redraw();
     }));
 
     // Name field (in both form and json modes)
@@ -8498,20 +8509,29 @@ async function viewMcpNew(_, params) {
     } else {
       const jsonEl = $('#mnjson', root);
       const errEl = $('#mnjsonerr', root);
+      const showJsonStatus = (error) => {
+        jsonEl.setCustomValidity(error);
+        jsonEl.setAttribute('aria-invalid', String(Boolean(error)));
+        errEl.classList.toggle('warn-text', Boolean(error));
+        errEl.textContent = error || t('형식이 올바르게 반영됐어요');
+      };
+      if (jsonDraft) showJsonStatus(jsonDraft.error);
       jsonEl.oninput = () => {
-        invalidateProbe();
+        let next;
         try {
-          const next = mcpJsonToForm(jsonEl.value, f);
-          Object.assign(f, next);
-          if (nameEl && next.name && nameEl.value !== next.name) nameEl.value = next.name;
-          errEl.classList.remove('warn-text');
-          errEl.textContent = t('형식이 올바르게 반영됐어요');
-          syncClearBtn();
-          keep(); drawPlan(); schedulePreview();
+          next = mcpJsonToForm(jsonEl.value, f);
         } catch (e) {
-          errEl.classList.add('warn-text');
-          errEl.textContent = e.message;
+          invalidJson = { form: f, text: jsonEl.value, error: e.message };
+          showJsonStatus(e.message);
+          invalidateProbe();
+          return;
         }
+        invalidJson = null;
+        Object.assign(f, next);
+        if (nameEl && next.name && nameEl.value !== next.name) nameEl.value = next.name;
+        showJsonStatus('');
+        invalidateProbe();
+        keep(); drawPlan(); schedulePreview();
       };
     }
 
