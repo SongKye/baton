@@ -7952,7 +7952,7 @@ async function viewMcpNew(_, params) {
     b.title = label;
     b.onclick = () => {
       if (S.stage === 'review' && !editId && !directEntry) { goAsk(); return; }
-      if (S.stage === 'result' && (S.result?.status === 'probe-failed' || mcpOutcome(S.result) === 'fail')) { S.stage = 'review'; keep(); draw(); return; }
+      if (S.stage === 'result' && (S.result?.status === 'probe-failed' || mcpOutcome(S.result) === 'fail')) { enterReview(); return; }
       if (!isJobActive()) clearSession();
       location.hash = backHref;
     };
@@ -8068,7 +8068,7 @@ async function viewMcpNew(_, params) {
     else S.stage = 'result';
     S.job = null; keep();
     try {
-      if (toReview || (job.kind === 'install' && S.stage === 'review')) enterReview();
+      if (toReview || S.stage === 'review') enterReview();
       else draw();
     } catch (e) {
       console.error(e);
@@ -8095,7 +8095,7 @@ async function viewMcpNew(_, params) {
   const hasSecrets = () => (S.draft?.form.inputs || []).some((i) => i.secret && secrets[i.key]) || /(token|secret|password|key|authorization)\s*[=:]\s*(?!\{\{|•••)\S/i.test(S.draft?.form.pairs || '');
   const install = (force = false) => {
     const miss = missingInputs();
-    if (miss.length && S.stage !== 'review') { S.stage = 'review'; keep(); draw(); }
+    if (miss.length && S.stage !== 'review') enterReview();
     if (miss.length) { toast(t('{name}을(를) 입력해주세요', { name: miss[0].label }), true); $(`[data-in="${miss[0].key}"]`, v)?.focus(); return; }
     if (!S.tools.length) { toast(t('추가할 CLI를 하나 이상 골라주세요'), true); return; }
     submitInstall({ ...ctx(), form: S.draft.form, values: values(), trustCodex: isCodexTrusted(), force });
@@ -8341,7 +8341,9 @@ async function viewMcpNew(_, params) {
       clearInterval(timer);
       await api(`/api/mcp/jobs/${jobId}/cancel`, { body: {} }).catch(() => {});
       if (!alive() || S.job?.id !== jobId) return;
-      S.stage = back; S.job = null; keep(); draw();
+      S.stage = back; S.job = null;
+      if (back === 'review') enterReview();
+      else { keep(); draw(); }
     };
   }
 
@@ -8628,7 +8630,7 @@ async function viewMcpNew(_, params) {
       if (!alive() || id !== prevSerial) return;
       box.innerHTML = r.items.map((x, i) => `<details class="card mn-prev" ${i === 0 ? 'open' : ''}><summary><span class="tool-badge ${x.tool}">${TOOL[x.tool].name}</span>${x.file ? `<code>${esc(x.file)}</code>` : ''}${x.error ? `<span class="flag err">${t('넣을 수 없어요')}</span>` : x.problems.length ? `<span class="flag err">${t('형식 오류')}</span>` : `<span class="flag ok">${t('형식 확인')}</span>`}</summary>
         ${x.error ? `<p class="small warn-text">${esc(x.error)}</p>` : `${x.command ? `<p class="small muted">${t('Claude Code 명령으로 넣어요:')}</p><pre class="mn-code">${esc(x.command)}</pre><p class="small muted">${t('→ 들어가는 내용')}</p>` : ''}<pre class="mn-code">${esc(x.text)}</pre>${x.problems.length ? `<p class="small warn-text">${esc(x.problems.join(', '))}</p>` : ''}`}</details>`).join('') || `<span class="small muted">${t('추가할 CLI를 하나 이상 골라주세요')}</span>`;
-    } catch (e) { if (id === prevSerial) box.innerHTML = `<p class="small muted">${esc(e.message)}</p>`; }
+    } catch (e) { if (alive() && id === prevSerial) box.innerHTML = `<p class="small muted">${esc(e.message)}</p>`; }
   }
   const schedulePreview = () => { clearTimeout(prevTimer); prevTimer = setTimeout(drawPreview, 400); };
 
@@ -8742,7 +8744,7 @@ async function viewMcpNew(_, params) {
         </div><p class="small muted">${t('새로 시작하는 세션부터 이 MCP를 불러와요.')}</p></div>` : ''}
       <div class="section pact sk-actions"><a class="btn ghost" href="#/mcp">${t('MCP 목록')}</a><button type="button" class="btn ghost" id="mnagain">${t('다른 MCP 추가')}</button>${fromProject ? `<a class="btn ghost" href="#/p/${encodeURIComponent(fromProject)}">${t('프로젝트로 돌아가기')}</a>` : fromSetup ? `<a class="btn ghost" href="#/setup">${t('설정으로 돌아가기')}</a>` : ''}</div>`;
     $('#mnfix', v) && ($('#mnfix', v).onclick = () => askFix(failureText(j)));
-    $('#mnedit', v) && ($('#mnedit', v).onclick = () => { S.stage = 'review'; keep(); draw(); });
+    $('#mnedit', v) && ($('#mnedit', v).onclick = () => enterReview());
     $('#mnforce', v) && ($('#mnforce', v).onclick = () => { if (confirm(t('연결 테스트에 실패했지만 그래도 CLI 설정에 넣을까요? (예: 아직 켜지 않은 앱의 서버)'))) install(true); });
     $('#mnretry', v) && ($('#mnretry', v).onclick = () => install(false));
     $('#mntrustfix', v) && ($('#mntrustfix', v).onclick = () => {
