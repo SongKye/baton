@@ -5,6 +5,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-10
+
+### Added
+- **Live tool approval cards for Claude Code (#237, #241).** When Claude Code needs permission mid-turn (including protected paths or safety rules in Full access mode), Baton now pauses and shows an interactive approval card right in the chat instead of immediately denying the tool. Review the full command, file diff (`replace_all` scope included), protected path, reason, and exact allow patterns, then choose **Allow once**, **Allow for this response**, **Always allow** (scoped by settings destination when permitted), or **Deny** with an optional reason. Long inputs require loading the full content before allowing, withdrawn requests (`control_cancel_request`) close automatically, and background runs send the same push/desktop/inbox notifications and Home "Needs you" / Routine waiting banners as questions.
+- **Terminal MCP installation entry point & streamlined direct-input tab (#240).** Open **Tools → MCP** to install MCP servers straight from Baton's built-in terminal, or switch directly to the **Direct input** form when adding a server manually without extra intermediate steps.
+
+### Changed
+- **Clearer permission-denied banners with blocked commands, reasons, and honest retry actions (#237, #238).** When a turn finishes with blocked tools across Claude, Codex, Antigravity or OpenCode, Baton now preserves and displays the actual blocked command/target and reason (`deniedDetails`) instead of just a tool name, records the run's permission level (`perm`), and shows accurate CLI policy guidance + a **View global CLI settings** shortcut when a Full access turn was blocked rather than a misleading "Retry with Full access" button. Non-full blocks also offer **Keep Full access for this session** alongside one-turn retry, and Home's "Needs you" inbox reflects detailed summaries and `Execution blocked` badges.
+
+### Fixed
+- **OpenCode permission-denial false positives (#238).** Ordinary shell, OS (`EACCES` / `Errno 13`), and SSH `Permission denied` errors are no longer mistaken for OpenCode permission-engine refusals.
+- **MCP Add flow reliability and navigation (#239).** Fixed the stuck completion screen when registering an MCP server, improved back/reset behavior, guarded stale async responses on screen exit or paste edits, and handled Windows paths cleanly via `fileURLToPath`.
+
 ## [0.18.1] - 2026-12-07
 
 ### Changed
