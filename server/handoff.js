@@ -215,7 +215,7 @@ export async function buildHandoffNote(s, msgs, { agentSummary = null, budget: n
   return [fixed.split('## Where it stopped')[0].trimEnd(), '', convo, '', stop.join('\n')].join('\n');
 }
 
-const SUMMARY_PROMPT = `Another AI coding agent is about to take over this exact session from you (you're running low on usage limits). Write a handoff summary for it, like the summary you'd write when compacting this conversation. Use these sections, be specific (file paths, function names, exact commands, error messages), and do not run tools:
+const SUMMARY_PROMPT = `Another AI coding agent is about to take over this exact session from you (the user is switching tools — e.g. usage limits, or wanting a different agent's take). Write a handoff summary for it, like the summary you'd write when compacting this conversation. Use these sections, be specific (file paths, function names, exact commands, error messages), and do not run tools:
 
 1. Primary request and intent — everything the user asked for, including later changes of mind.
 2. Key decisions and conventions — what was decided and why; approaches that were tried and rejected.
@@ -318,10 +318,10 @@ export async function handoff({ fromTool, fromId, toTool, toSessionId, prompt, m
     const file = await writeNote(cwd, s, note);
     const rel = path.relative(cwd, file);
     const ask = String(prompt || '').trim() || 'Continue the work from where it stopped.';
-    const check = 'Before changing anything, start your reply with 2-4 short lines: what you understand was being done, what state it is in, and what you will do next. Then proceed.';
+    const check = 'If the user\'s request below differs from where the note says it stopped, the request comes first — use the note as context. Before changing anything, start your reply with 2-4 short lines: what you understand was being done, what state it is in, and what you will do next. Then proceed.';
     const composed = toSessionId
       ? `While you were paused, this work continued in another agent (${toolName(fromTool)}). Read \`${rel}\` first — it records what happened there (decisions, files changed, where it stopped). Check the files' current state. ${check}\n\nUser's request: ${ask}`
-      : `You are continuing a session handed over from ${toolName(fromTool)} (it ran low on usage limits). First read \`${rel}\` in this folder — it has the goal, decisions, files touched, git state and where it stopped. Check the current state of the files. ${check}\n\nUser's request: ${ask}`;
+      : `You are continuing a session handed over from ${toolName(fromTool)} (the user chose to switch tools). First read \`${rel}\` in this folder — it has the goal, decisions, files touched, git state and where it stopped. Check the current state of the files. ${check}\n\nUser's request: ${ask}`;
     const mem = await withMemory({ tool: toTool, sessionId: toSessionId || null, cwd, prompt: composed, excludeSessionKey: fromKey, includeClaudeMemory: false });
     assertWorkspaceUsable(cwd);
     const wsNote = toSessionId ? '' : workspaceNote(cwd); // a new session in a work area learns which branch it owns
