@@ -49,7 +49,7 @@ import { usageReport, startUsageScheduler } from './usage.js';
 import { observeRun, seedDefaults } from './observe.js';
 import { readClaudeImage } from './sources/claude-images.js';
 import * as memory from './memory.js';
-import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, listWorkspaceTargets, createWorkspace, openBranchWorkspace, verifyExistingWorkspace, inspectWorkspaceForRemoval, removeWorkspace, workspaceNote, mergedStatesOf, hasGitDir, inspectRepoSync, syncRepoFastForward, listSwitchBranches, switchRepoBranch, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
+import { workspaceFor, isGone, groupOf, workspaceView, workspacesOf, allWorkspaces, assertWorkspaceUsable, holdWorkspace, sessionFolder, inspectFolder, listWorkspaceTargets, createWorkspace, openBranchWorkspace, verifyExistingWorkspace, inspectWorkspaceForRemoval, removeWorkspace, inspectMovedWorkspace, adoptCurrentBranch, revertMovedBranch, workspaceNote, mergedStatesOf, hasGitDir, inspectRepoSync, syncRepoFastForward, listSwitchBranches, switchRepoBranch, prepareSplitWorkspace, sameDir, realDir } from './worktrees.js';
 
 import { PORT, setPort } from './runtime.js';
 import { listenerConfig, listen } from './listener.js';
@@ -566,6 +566,103 @@ route('GET', '/api/workspaces/targets', async (req, url) => {
   catch { return { git: false, worktrees: [], branches: [] }; }
 });
 
+// Lightweight async status for a live Baton work area (merge badge & dirty count for chat banners).
+route('GET', '/api/workspaces/status', async (req, url) => {
+  const raw = url.searchParams.get('path');
+  if (!raw) return [400, { error: tr('작업 공간 경로가 필요해요') }];
+  let cwd;
+  try { cwd = resolveCwd(raw); } catch (e) { return [400, { error: e.message }]; }
+  const w = workspaceFor(cwd);
+  if (!w) return [404, { error: tr('작업 공간을 찾을 수 없어요'), code: 'NOT_FOUND' }];
+  const view = workspaceView(w.path);
+  if (!view || view.gone) return { ...view, gone: true, dirty: 0, merged: false, prNumber: null, prUrl: null };
+  const fresh = url.searchParams.get('fresh') === '1';
+  const [mergedMap, dirty] = await Promise.all([
+    mergedStatesOf(w.repo, [w], { fresh }).catch(() => new Map()),
+    gitDirtyCount(w.path, { fresh }).catch(() => 0),
+  ]);
+  const m = mergedMap.get(w.path);
+  return {
+    ...view,
+    dirty,
+    merged: Boolean(m?.merged && dirty === 0),
+    prNumber: m?.pr?.number || null,
+    prUrl: m?.pr?.url || null,
+  };
+});
+
+// Inspect a moved Baton work area (both original owned branch and current HEAD) before adopting, reverting, or splitting.
+route('GET', '/api/workspaces/moved-check', async (req, url) => {
+  const raw = url.searchParams.get('path');
+  if (!raw) return [400, { error: tr('작업 공간 경로가 필요해요') }];
+  let cwd;
+  try { cwd = resolveCwd(raw); } catch (e) { return [400, { error: e.message }]; }
+  const { liveSessions, activeRuns } = await originalFolderActivity();
+  try { return await inspectMovedWorkspace(cwd, { liveSessions, activeRuns }); }
+  catch (e) { return [e.code === 'NOT_FOUND' ? 404 : 400, { error: e.message, code: e.code || null }]; }
+});
+
+route('POST', '/api/workspaces/adopt-branch', async (req) => {
+  const b = await body(req);
+  if (!b?.path) return [400, { error: tr('작업 공간 경로가 필요해요') }];
+  let cwd;
+  try { cwd = resolveCwd(String(b.path)); } catch (e) { return [400, { error: e.message }]; }
+  const getActiveRuns = () => [
+    ...listRuns().filter((r) => r.status === 'running'),
+    ...listRoutineRuns({ status: 'running', limit: 100 }).map((r) => ({
+      status: 'running', cwd: r.cwd, id: `routine:${r.id}`,
+      sessionKey: r.lastStep?.status === 'running' ? r.lastStep.sessionKey : null,
+    })),
+  ];
+  const live = (await decoratedSessions({ includeHidden: true })).filter((s) => s.live || s.running);
+  try {
+    const r = await adoptCurrentBranch(cwd, {
+      deleteOwnedBranch: Boolean(b.deleteOwnedBranch),
+      confirmToken: b.confirmToken ? String(b.confirmToken) : null,
+      liveSessions: live,
+      activeRuns: getActiveRuns(),
+      getActiveRuns,
+    });
+    await forceRefresh();
+    return r;
+  } catch (e) {
+    const status = e.code === 'NOT_FOUND' ? 404
+      : (e.code === 'RUNNING' || e.code === 'STATE_CHANGED' || e.code === 'CANNOT_ADOPT' || e.code === 'WORKSPACE_GONE' ? 409 : 400);
+    return [status, { error: e.message, code: e.code || null, ...(e.check ? { check: e.check } : {}) }];
+  }
+});
+
+route('POST', '/api/workspaces/revert-branch', async (req) => {
+  const b = await body(req);
+  if (!b?.path) return [400, { error: tr('작업 공간 경로가 필요해요') }];
+  let cwd;
+  try { cwd = resolveCwd(String(b.path)); } catch (e) { return [400, { error: e.message }]; }
+  const getActiveRuns = () => [
+    ...listRuns().filter((r) => r.status === 'running'),
+    ...listRoutineRuns({ status: 'running', limit: 100 }).map((r) => ({
+      status: 'running', cwd: r.cwd, id: `routine:${r.id}`,
+      sessionKey: r.lastStep?.status === 'running' ? r.lastStep.sessionKey : null,
+    })),
+  ];
+  const live = (await decoratedSessions({ includeHidden: true })).filter((s) => s.live || s.running);
+  try {
+    const r = await revertMovedBranch(cwd, {
+      splitCurrent: Boolean(b.splitCurrent),
+      confirmToken: b.confirmToken ? String(b.confirmToken) : null,
+      liveSessions: live,
+      activeRuns: getActiveRuns(),
+      getActiveRuns,
+    });
+    await gitInfo(cwd, { fresh: true }).catch(() => null);
+    await forceRefresh();
+    return r;
+  } catch (e) {
+    const status = e.code === 'NOT_FOUND' ? 404
+      : (e.code === 'RUNNING' || e.code === 'STATE_CHANGED' || e.code === 'CANNOT_REVERT' || e.code === 'CANNOT_SPLIT' || e.code === 'WORKSPACE_GONE' ? 409 : 400);
+    return [status, { error: e.message, code: e.code || null, ...(e.check ? { check: e.check } : {}) }];
+  }
+});
+
 // Phase 2 (#137): check merge/dirty/.env/running status before removing a Baton work area.
 route('GET', '/api/workspaces/removal-check', async (req, url) => {
   const raw = url.searchParams.get('path');
@@ -620,6 +717,7 @@ route('POST', '/api/workspaces/remove', async (req) => {
       force: Boolean(b.force),
       deleteBranch: b.deleteBranch !== false,
       forceDeleteBranch: Boolean(b.forceDeleteBranch),
+      deleteOwnedBranch: Boolean(b.deleteOwnedBranch),
       confirmToken: b.confirmToken ? String(b.confirmToken) : null,
       liveSessions: live,
       activeRuns: getActiveRuns(),

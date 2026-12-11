@@ -540,6 +540,7 @@ body.kb-open .newbar { max-height: 40%; }
 .garea-n { font-size: 11px; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .garea-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 10px; border-radius: 12px; background: var(--surface-2); }
 .garea-acts { display: flex; align-items: center; gap: 6px; flex: none; }
+.garea-acts .btn svg.i.inl { width: 14px; height: 14px; margin-right: 0; }
 .pacts-new > span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .garea-meta { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; font-size: 13px; }
 .garea-meta b { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
@@ -551,6 +552,18 @@ body.kb-open .newbar { max-height: 40%; }
 .wsrm-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; }
 .wsrm-ck { font-size: 13.5px; }
 .wsrm-risk { display: block; margin-top: 2px; font-size: 12.5px; color: var(--warn); }
+.wsres-pair { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); }
+.wsres-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wsres-row > span { min-width: 68px; }
+.wsres-row code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
+.wsres-row code.is-cur { color: var(--warn); font-weight: 700; }
+.wsres-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); }
+.wsres-ct { display: flex; align-items: center; gap: 6px; font-size: 13.5px; min-width: 0; }
+.wsres-ct b { overflow-wrap: anywhere; }
+.wsres-ct svg.i.inl { flex: none; margin-right: 0; }
+.wsres-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; }
+.wsres-foot { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 8px; }
+.wsres-foot .btn { flex: 0 0 auto; }
 .wsbulk-list { display: flex; flex-direction: column; gap: 8px; }
 .wsbulk-row { align-items: flex-start; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
 .wsbulk-row > span { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
