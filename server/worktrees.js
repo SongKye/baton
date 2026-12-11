@@ -1730,9 +1730,10 @@ async function pushedToRemote(w, headSha) {
  * Inspect the original DB-owned branch (`w.branch`) of a moved work area so the user knows whether it was already
  * merged, untouched, pushed, or still holds unmerged local commits — and whether deleting it is safe.
  */
-async function inspectOwnedBranch(w) {
+async function inspectOwnedBranch(w, repoDefault = null) {
   const br = w.branch;
-  const isDefault = isDefaultBranchName(br, w.base);
+  const def = repoDefault === null ? baseLabel(await defaultBase(w.repo)) : repoDefault;
+  const isDefault = isDefaultBranchName(br, w.base) || isDefaultBranchName(br, def);
   const externalBranch = Boolean(w.external_branch);
   const ambiguousOwner = Boolean(w.placeholder);
   const headSha = await commitOf(w.repo, `refs/heads/${br}`);
@@ -2103,13 +2104,17 @@ export async function inspectMovedWorkspace(areaPath, { liveSessions = [], activ
     return { ...out, confirmToken: computeMovedConfirmToken(out) };
   }
 
-  const headSha = await commitOf(w.path, 'HEAD');
-  const isDefault = !detached && isDefaultBranchName(curBranch, w.base);
+  const [headSha, repoDefaultObj] = await Promise.all([
+    commitOf(w.path, 'HEAD'),
+    defaultBase(w.repo),
+  ]);
+  const repoDefault = baseLabel(repoDefaultObj);
+  const isDefault = !detached && (isDefaultBranchName(curBranch, w.base) || isDefaultBranchName(curBranch, repoDefault));
   const [statusRes, owned, currentPr, wtList, envRes, detachedHeldRes] = await Promise.all([
     git(w.path, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 6000 })
       .then((out) => ({ ok: true, out }))
       .catch(() => ({ ok: false, out: null })),
-    inspectOwnedBranch(w),
+    inspectOwnedBranch(w, repoDefault),
     (detached || isDefault) ? Promise.resolve(null) : prStatusOf(w.repo, curBranch),
     listGitWorktrees(w.repo),
     uniqueSettingsOf(w),
@@ -2295,7 +2300,16 @@ export async function revertMovedBranch(areaPath, {
       if (splitCurrent && !check.canSplitCurrent) {
         throw fail(tr('현재 브랜치를 별도 작업 공간으로 분리할 수 없어요'), 'CANNOT_SPLIT');
       }
-      // Re-check runs/holds, HEAD, detached-commit safety, and clean working tree right before switching.
+      const previousCurrent = check.current.branch;
+      // Capture this work area's ignored settings BEFORE the final HEAD/detached guard and `git switch`,
+      // merging `uniqueEnvFiles` (shown in the resolution sheet) with `ignoredSettings()` so nested `.env`
+      // files inside ignored directories are never silently skipped.
+      let splitFiles = [];
+      if (splitCurrent && previousCurrent) {
+        const scanned = await ignoredSettings(w.path).catch(() => ({ files: [] }));
+        splitFiles = [...new Set([...(check.uniqueEnvFiles || []), ...(scanned.files || [])])];
+      }
+      // Re-check runs/holds, HEAD, detached-commit safety, and clean working tree immediately before switching.
       if (collectRunningIn(w.path, [], getActiveRuns ? getActiveRuns() : []).length > 0) {
         throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 되돌릴 수 있어요'), 'RUNNING');
       }
@@ -2316,11 +2330,6 @@ export async function revertMovedBranch(areaPath, {
         throw stateChanged(await inspectMovedWorkspace(w.path, { liveSessions, activeRuns: getActiveRuns ? getActiveRuns() : latestRuns }));
       }
 
-      const previousCurrent = check.current.branch;
-      // Capture this work area's ignored settings BEFORE switching back so a split work area inherits them.
-      const splitSettings = (splitCurrent && previousCurrent)
-        ? await ignoredSettings(w.path).catch(() => ({ files: [] }))
-        : null;
       try {
         await git(w.path, ['switch', '--no-guess', '--no-overwrite-ignore', w.branch], { timeout: 30000 });
       } catch (e) {
@@ -2351,7 +2360,7 @@ export async function revertMovedBranch(areaPath, {
             explicitRemote: false,
             copy: true,
             externalBranch: !check.current.bornHere,
-            preferredSettings: splitSettings?.files?.length ? { src: w.path, files: splitSettings.files } : null,
+            preferredSettings: splitFiles.length ? { src: w.path, files: splitFiles } : null,
           });
           if (splitWorkspace?.warnings?.length) warnings.push(...splitWorkspace.warnings);
         } catch (e) {

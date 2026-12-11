@@ -1888,6 +1888,80 @@ try {
   }
   await wt.removeWorkspace(res9.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true });
 
+  //   (5f) Nested .env inside an ignored directory (e.g. apps/local/.env) shown in uniqueEnvFiles IS actually copied on split
+  const res10 = await wt.createWorkspace({ cwd: appDir, name: 'moved-nested-env', prefix: 'feat', copySettings: false });
+  write(path.join(res10.rawPath, 'n1.txt'), 'n1\n');
+  git(res10.rawPath, 'add', 'n1.txt');
+  git(res10.rawPath, 'commit', '-qm', 'n1');
+  git(res10.rawPath, 'checkout', '-qb', 'feat/moved-nested-b');
+  fs.appendFileSync(path.join(res10.rawPath, '.gitignore'), '\napps/local/\n');
+  git(res10.rawPath, 'add', '.gitignore');
+  git(res10.rawPath, 'commit', '-qm', 'ignore apps/local/');
+  write(path.join(res10.rawPath, 'apps', 'local', '.env'), 'NESTED=ok\n');
+  const mcNested = await wt.inspectMovedWorkspace(res10.rawPath);
+  assert.ok(mcNested.uniqueEnvFiles.includes('apps/local/.env'), 'nested .env in ignored dir is reported in uniqueEnvFiles');
+  const revNested = await wt.revertMovedBranch(res10.rawPath, { splitCurrent: true, confirmToken: mcNested.confirmToken });
+  assert.ok(revNested.splitWorkspace, 'split worktree created for nested .env test');
+  assert.equal(fs.readFileSync(path.join(revNested.splitWorkspace.rawPath, 'apps', 'local', '.env'), 'utf8'), 'NESTED=ok\n', 'nested .env inside ignored dir is copied to split worktree');
+  await wt.removeWorkspace(revNested.splitWorkspace.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true });
+  await wt.removeWorkspace(res10.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true });
+
+  //   (5g) Custom repo default branch (origin/HEAD -> origin/trunk) blocks adopt/split even when worktree started from `topic`
+  const trunkRemote = path.join(ws, 'trunk-app.git');
+  const trunkRepo = path.join(ws, 'trunk-app');
+  fs.mkdirSync(trunkRemote, { recursive: true });
+  git(trunkRemote, 'init', '--bare', '-b', 'trunk');
+  git(ws, 'clone', '-q', trunkRemote, trunkRepo);
+  git(trunkRepo, 'config', 'user.email', 'test@baton.local');
+  git(trunkRepo, 'config', 'user.name', 'Test');
+  write(path.join(trunkRepo, 'README.md'), '# trunk\n');
+  git(trunkRepo, 'add', 'README.md');
+  git(trunkRepo, 'commit', '-qm', 'init trunk');
+  git(trunkRepo, 'push', '-qu', 'origin', 'trunk');
+  git(trunkRepo, 'remote', 'set-head', 'origin', 'trunk');
+  git(trunkRepo, 'checkout', '-qb', 'topic');
+  const trunkWt = await wt.createWorkspace({ cwd: trunkRepo, name: 'from-topic', prefix: 'feat', base: 'current', copySettings: false });
+  assert.equal(trunkWt.base, 'topic');
+  git(trunkWt.rawPath, 'checkout', '-q', 'trunk');
+  const mcTrunk = await wt.inspectMovedWorkspace(trunkWt.rawPath);
+  assert.equal(mcTrunk.current.isDefault, true, 'repo default branch trunk is recognized even when w.base is topic');
+  assert.equal(mcTrunk.canAdopt, false, 'custom default branch trunk cannot be adopted');
+  assert.equal(mcTrunk.canSplitCurrent, false, 'custom default branch trunk cannot be split');
+  await wt.removeWorkspace(trunkWt.rawPath, { force: true, deleteBranch: true });
+
+  //   (5h) Detached commit created during settings scan is caught by the post-scan HEAD guard before `git switch`
+  const res11 = await wt.createWorkspace({ cwd: appDir, name: 'moved-scan-race', prefix: 'feat', copySettings: false });
+  write(path.join(res11.rawPath, 's1.txt'), 's1\n');
+  git(res11.rawPath, 'add', 's1.txt');
+  git(res11.rawPath, 'commit', '-qm', 's1');
+  git(res11.rawPath, 'checkout', '-qb', 'feat/moved-scan-b');
+  const mcRace = await wt.inspectMovedWorkspace(res11.rawPath);
+  let injectedDetached = false;
+  wt.setGitFn(async (cwd, args, opts, runGit) => {
+    const out = await runGit(cwd, args, opts);
+    if (!injectedDetached && cwd === res11.rawPath && args[0] === 'ls-files' && args.includes('--ignored')) {
+      injectedDetached = true;
+      git(res11.rawPath, 'checkout', '-q', '--detach', 'HEAD');
+      write(path.join(res11.rawPath, 'late.txt'), 'late\n');
+      git(res11.rawPath, 'add', 'late.txt');
+      git(res11.rawPath, 'commit', '-qm', 'late detached commit');
+    }
+    return out;
+  });
+  try {
+    await assert.rejects(
+      wt.revertMovedBranch(res11.rawPath, { splitCurrent: true, confirmToken: mcRace.confirmToken }),
+      (err) => err.code === 'STATE_CHANGED' && err.check?.detachedCommitsUnheld === true,
+      'detached commit created during settings scan is caught before git switch',
+    );
+    assert.equal(injectedDetached, true);
+    assert.equal(git(res11.rawPath, 'branch', '--show-current'), '', 'still on detached HEAD (did not switch away from unheld commit)');
+  } finally {
+    wt.setGitFn(null);
+  }
+  await wt.removeWorkspace(res11.rawPath, { force: true, deleteBranch: true });
+  git(appDir, 'branch', '-D', res11.branch, 'feat/moved-scan-b');
+
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal, removed-area guard, moved-branch resolution & existing worktree/branch targeting');
 } finally {
   for (const target of owned.reverse()) rmInTestHome(target, import.meta.url);
