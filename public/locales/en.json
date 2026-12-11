@@ -2487,7 +2487,7 @@
  "브랜치 상태를 확인하는 중…": "Checking branch status…",
  "지금은 원래 브랜치({branch})와 일치하는 정상 상태예요.": "This work area already matches its original branch ({branch}).",
  "현재 브랜치({branch})의 PR #{n}도 이미 머지됐어요. 아래 「작업 공간 정리」로 바로 비울 수 있어요.": "PR #{n} on the current branch ({branch}) is also merged. You can clean up the work area below.",
- "기존에 있던 브랜치라서, 나중에 작업 공간을 정리해도 이 로컬 브랜치는 자동 삭제하지 않아요.": "This branch already existed, so it won't be auto-deleted later when you clean up this work area.",
+ "이 작업 공간에서 직접 만든 브랜치로 확인되지 않아, 나중에 작업 공간을 정리해도 이 로컬 브랜치는 안전하게 남겨둬요.": "This branch wasn't verified as created in this work area, so it will be kept safely when you clean up later.",
  "이전 로컬 브랜치({branch})도 함께 삭제": "Also delete the previous local branch ({branch})",
  "이전 로컬 브랜치({branch})는 삭제하지 않고 그대로 남겨둬요.": "The previous local branch ({branch}) will be kept without deleting it.",
  "{branch} 브랜치는 새 작업 공간으로 따로 열기": "Open {branch} in a separate new work area",
@@ -2512,7 +2512,6 @@
  "{branch} → {current} 전환을 정리해요": "Resolve switching from {branch} to {current}",
  "PR #{n}이 머지됐어요. 새 작업은 새 작업 공간에서 시작하세요.": "PR #{n} is merged. Start your next task in a new work area.",
  "이 작업 공간의 브랜치가 머지됐어요. 새 작업은 새 작업 공간에서 시작하세요.": "This work area's branch is merged. Start your next task in a new work area.",
- "원래 폴더에서 새 세션": "New session in original folder",
  "브랜치에서 분리된 상태(detached HEAD)는 작업 공간 기준으로 전환할 수 없어요.": "A detached HEAD cannot be adopted as the work area's branch.",
  "기본 브랜치({branch})는 작업 공간 기준으로 전환할 수 없어요.": "The default branch ({branch}) cannot be adopted as the work area's branch.",
  "브랜치({branch})는 이미 다른 작업 공간이 사용 중이에요.": "Branch ({branch}) is already owned by another work area.",
@@ -2531,5 +2530,13 @@
  "현재 브랜치를 별도 작업 공간으로 분리할 수 없어요": "Cannot split the current branch into a separate work area",
  "원래 브랜치({branch})로 되돌리지 못했어요: {msg}": "Could not revert to the original branch ({branch}): {msg}",
  "원래 브랜치({branch})로 되돌리지 못했어요": "Could not revert to the original branch ({branch})",
- "원래 브랜치({branch})로 되돌렸지만 {cur} 작업 공간은 열지 못했어요: {msg}": "Reverted to {branch}, but could not open a work area for {cur}: {msg}"
+ "원래 브랜치({branch})로 되돌렸지만 {cur} 작업 공간은 열지 못했어요: {msg}": "Reverted to {branch}, but could not open a work area for {cur}: {msg}",
+ "현재 브랜치({branch})에 PR #{n} 머지 이후 새 커밋 {c}개가 더 있어요.": "The current branch ({branch}) has {c} new commits after PR #{n} was merged.",
+ "현재 브랜치({branch})의 PR #{n}은 머지됐지만 커밋하지 않은 변경 {d}개가 남아 있어요.": "PR #{n} on the current branch ({branch}) was merged, but {d} uncommitted changes remain.",
+ "현재 브랜치({branch})의 PR #{n}이 머지됐지만 현재 커밋과 일치하는지 확인하지 못했어요.": "PR #{n} on the current branch ({branch}) was merged, but could not be verified against the current commit.",
+ "현재 작업 공간에서 바뀐 설정 파일({files})도 새 작업 공간에 함께 복사해요.": "Modified settings ({files}) in this work area will also be copied to the new work area.",
+ "일부 설정 파일을 확인하지 못했어요. 분리 후 새 작업 공간의 설정 파일을 확인해주세요.": "Some settings files couldn't be scanned. Check settings in the new work area after splitting.",
+ "작업 공간({branch})의 브랜치를 정리하는 중이에요. 잠시 후 다시 시도해주세요": "Updating the branch for work area ({branch}). Please try again in a moment",
+ "지금 커밋({sha})은 어느 브랜치에도 없어서, 되돌리면 찾기 어려워져요. 먼저 새 브랜치를 만들어 주세요.": "This commit ({sha}) isn't on any branch and would be hard to find after reverting. Create a new branch first.",
+ "원래 브랜치({branch})로 되돌리지 못했어요. 덮어써질 수 있는 로컬/무시 파일을 옮긴 뒤 다시 시도해주세요 ({msg})": "Could not revert to the original branch ({branch}). Move any local or ignored files that would be overwritten and try again ({msg})"
 }

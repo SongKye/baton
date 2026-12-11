@@ -1772,6 +1772,122 @@ try {
   }
   git(appDir, 'branch', '-D', 'feat/moved-rm-second');
 
+  // (5) PR #244 review regression checks:
+  //   (5a) --no-overwrite-ignore protects ignored local files on revert
+  const res5 = await wt.createWorkspace({ cwd: appDir, name: 'moved-ignore-guard', prefix: 'feat', copySettings: false });
+  write(path.join(res5.rawPath, 'local.cfg'), 'tracked-in-A\n');
+  git(res5.rawPath, 'add', 'local.cfg');
+  git(res5.rawPath, 'commit', '-qm', 'track local.cfg on A');
+  git(res5.rawPath, 'checkout', '-qb', 'feat/moved-ignore-b');
+  git(res5.rawPath, 'rm', '-q', 'local.cfg');
+  fs.appendFileSync(path.join(res5.rawPath, '.gitignore'), '\nlocal.cfg\n');
+  git(res5.rawPath, 'add', '.gitignore');
+  git(res5.rawPath, 'commit', '-qm', 'ignore local.cfg on B');
+  write(path.join(res5.rawPath, 'local.cfg'), 'user-custom-in-B\n');
+  const mcIgn = await wt.inspectMovedWorkspace(res5.rawPath);
+  assert.equal(mcIgn.current.dirty, 0, 'ignored local.cfg is clean in git status');
+  assert.equal(mcIgn.canRevert, true);
+  await assert.rejects(
+    wt.revertMovedBranch(res5.rawPath, { confirmToken: mcIgn.confirmToken }),
+    (err) => err.code === 'SWITCH_FAILED',
+    '--no-overwrite-ignore blocks overwriting ignored file when reverting',
+  );
+  assert.equal(fs.readFileSync(path.join(res5.rawPath, 'local.cfg'), 'utf8'), 'user-custom-in-B\n', 'ignored local file is untouched');
+  assert.equal(git(res5.rawPath, 'branch', '--show-current'), 'feat/moved-ignore-b');
+  await wt.removeWorkspace(res5.rawPath, { force: true, deleteBranch: true });
+  git(appDir, 'branch', '-D', res5.branch, 'feat/moved-ignore-b');
+
+  //   (5b) Detached HEAD with unheld commit blocks revert (while held detached commit allows revert)
+  const res6 = await wt.createWorkspace({ cwd: appDir, name: 'moved-detached-guard', prefix: 'feat', copySettings: false });
+  write(path.join(res6.rawPath, 'base.txt'), 'a\n');
+  git(res6.rawPath, 'add', 'base.txt');
+  git(res6.rawPath, 'commit', '-qm', 'a');
+  git(res6.rawPath, 'checkout', '-q', '--detach', 'HEAD');
+  const mcDetHeld = await wt.inspectMovedWorkspace(res6.rawPath);
+  assert.equal(mcDetHeld.detachedCommitsUnheld, false, 'detached HEAD at branch tip is held');
+  assert.equal(mcDetHeld.canRevert, true);
+  write(path.join(res6.rawPath, 'orphan.txt'), 'orphan\n');
+  git(res6.rawPath, 'add', 'orphan.txt');
+  git(res6.rawPath, 'commit', '-qm', 'unheld detached commit');
+  const mcDetUnheld = await wt.inspectMovedWorkspace(res6.rawPath);
+  assert.equal(mcDetUnheld.detachedCommitsUnheld, true, 'unreferenced detached commit is flagged');
+  assert.equal(mcDetUnheld.canRevert, false, 'unheld detached commit blocks revert');
+  await assert.rejects(
+    wt.revertMovedBranch(res6.rawPath, { confirmToken: mcDetUnheld.confirmToken }),
+    (err) => err.code === 'CANNOT_REVERT',
+  );
+  await wt.removeWorkspace(res6.rawPath, { force: true, deleteBranch: true });
+  git(appDir, 'branch', '-D', res6.branch);
+
+  //   (5c) Foreign branch created in original folder AFTER worktree creation stays external (bornHere=false)
+  const res7 = await wt.createWorkspace({ cwd: appDir, name: 'moved-foreign-guard', prefix: 'feat', copySettings: false });
+  git(appDir, 'branch', 'feat/foreign-after-wt');
+  git(res7.rawPath, 'switch', '-q', 'feat/foreign-after-wt');
+  const mcForeign = await wt.inspectMovedWorkspace(res7.rawPath);
+  assert.equal(mcForeign.current.bornHere, false, 'branch created in original repo after worktree is NOT bornHere');
+  const adoptedForeign = await wt.adoptCurrentBranch(res7.rawPath, { deleteOwnedBranch: true, confirmToken: mcForeign.confirmToken });
+  assert.equal(adoptedForeign.externalBranch, true, 'foreign branch is marked external_branch=1');
+  const rmForeign = await wt.inspectWorkspaceForRemoval(res7.rawPath);
+  assert.equal(rmForeign.canDeleteBranch, false, 'adopted foreign branch is never auto-deleted on cleanup');
+  await wt.removeWorkspace(res7.rawPath, { force: true, deleteBranch: true });
+  git(appDir, 'branch', '-D', 'feat/foreign-after-wt');
+
+  //   (5d) Mutual exclusion: holdWorkspace is rejected while revert/adopt is running, and late-starting runs block switch
+  const res8 = await wt.createWorkspace({ cwd: appDir, name: 'moved-race-guard', prefix: 'feat', copySettings: false });
+  write(path.join(res8.rawPath, 'r.txt'), '1\n');
+  git(res8.rawPath, 'add', 'r.txt');
+  git(res8.rawPath, 'commit', '-qm', '1');
+  git(res8.rawPath, 'checkout', '-qb', 'feat/moved-race-b');
+  let activeRunsMid = [];
+  let holdBlocked = false;
+  wt.setPrStatusFn(async () => {
+    try { wt.holdWorkspace(res8.rawPath); } catch (e) { if (e.code === 'WORKSPACE_SWITCHING') holdBlocked = true; }
+    activeRunsMid = [{ id: 'late-run', tool: 'claude', status: 'running', cwd: res8.rawPath, title: 'late' }];
+    return null;
+  });
+  try {
+    await assert.rejects(
+      wt.revertMovedBranch(res8.rawPath, { getActiveRuns: () => activeRunsMid }),
+      (err) => err.code === 'RUNNING',
+      'late-starting run during inspection blocks revert before git switch',
+    );
+    assert.equal(holdBlocked, true, 'holdWorkspace is rejected with WORKSPACE_SWITCHING during branch switch');
+    assert.equal(git(res8.rawPath, 'branch', '--show-current'), 'feat/moved-race-b', 'branch was not switched while run was active');
+  } finally {
+    wt.setPrStatusFn(null);
+  }
+  await wt.removeWorkspace(res8.rawPath, { force: true, deleteBranch: true });
+  git(appDir, 'branch', '-D', res8.branch, 'feat/moved-race-b');
+
+  //   (5e) Split inherits customized .env from the moved worktree, and PR merged with post-merge commits is NOT flagged prMergedCurrent
+  const res9 = await wt.createWorkspace({ cwd: appDir, name: 'moved-env-split', prefix: 'feat', copySettings: true });
+  write(path.join(res9.rawPath, 'e1.txt'), 'e1\n');
+  git(res9.rawPath, 'add', 'e1.txt');
+  git(res9.rawPath, 'commit', '-qm', 'e1');
+  git(res9.rawPath, 'checkout', '-qb', 'feat/moved-env-b');
+  write(path.join(res9.rawPath, 'e2.txt'), 'e2\n');
+  git(res9.rawPath, 'add', 'e2.txt');
+  git(res9.rawPath, 'commit', '-qm', 'e2');
+  const mergedOidB = git(res9.rawPath, 'rev-parse', 'HEAD');
+  write(path.join(res9.rawPath, 'e3.txt'), 'after-merge\n');
+  git(res9.rawPath, 'add', 'e3.txt');
+  git(res9.rawPath, 'commit', '-qm', 'commit after merge on B');
+  write(path.join(res9.rawPath, '.env'), 'TOKEN=custom-b-value\n');
+  wt.setPrStatusFn(async (_repo, br) => (br === 'feat/moved-env-b' ? { state: 'MERGED', number: 709, url: 'https://example/pr/709', title: 'b', headRefOid: mergedOidB } : null));
+  try {
+    const mcEnv = await wt.inspectMovedWorkspace(res9.rawPath);
+    assert.deepEqual(mcEnv.uniqueEnvFiles, ['.env'], 'modified .env in moved worktree is surfaced');
+    assert.equal(mcEnv.current.prMergedCurrent, false, 'post-merge commit on current branch clears prMergedCurrent');
+    assert.equal(mcEnv.current.commitsAfterMerge, 1, 'reports exact commitsAfterMerge count');
+    const revEnv = await wt.revertMovedBranch(res9.rawPath, { splitCurrent: true, confirmToken: mcEnv.confirmToken });
+    assert.ok(revEnv.splitWorkspace, 'split worktree created');
+    assert.equal(fs.readFileSync(path.join(revEnv.splitWorkspace.rawPath, '.env'), 'utf8'), 'TOKEN=custom-b-value\n', 'split worktree inherits modified .env from active worktree');
+    await wt.removeWorkspace(revEnv.splitWorkspace.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true });
+  } finally {
+    wt.setPrStatusFn(null);
+  }
+  await wt.removeWorkspace(res9.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true });
+
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal, removed-area guard, moved-branch resolution & existing worktree/branch targeting');
 } finally {
   for (const target of owned.reverse()) rmInTestHome(target, import.meta.url);

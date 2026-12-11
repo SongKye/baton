@@ -1,5 +1,5 @@
 // Baton — mobile-first PWA front-end (no build step).
-import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=5';
+import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=6';
 import { createRoutinesUI } from './routines.js?v=10';
 import { createTerminalDock } from './terminal.js?v=4';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
@@ -2233,7 +2233,17 @@ function resolveMovedWorkspaceSheet(area, onDone) {
         const ownedNote = ownedBranchBannerHtml(check.owned);
         if (ownedNote) notes.push(ownedNote);
         if (check.current?.pr?.state === 'MERGED') {
-          notes.push(`<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('현재 브랜치({branch})의 PR #{n}도 이미 머지됐어요. 아래 「작업 공간 정리」로 바로 비울 수 있어요.', { branch: esc(check.current.branch), n: check.current.pr.number || '' })}</span></div>`);
+          const curPrLink = check.current.pr.url ? `<a class="btn sm ghost" href="${esc(check.current.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : '';
+          if (check.current.prMergedCurrent && check.current.dirty === 0) {
+            notes.push(`<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('현재 브랜치({branch})의 PR #{n}도 이미 머지됐어요. 아래 「작업 공간 정리」로 바로 비울 수 있어요.', { branch: esc(check.current.branch), n: check.current.pr.number || '' })}</span>${curPrLink}</div>`);
+          } else {
+            const curMsg = check.current.commitsAfterMerge > 0
+              ? t('현재 브랜치({branch})에 PR #{n} 머지 이후 새 커밋 {c}개가 더 있어요.', { branch: esc(check.current.branch), n: check.current.pr.number || '', c: check.current.commitsAfterMerge })
+              : check.current.dirty > 0
+                ? t('현재 브랜치({branch})의 PR #{n}은 머지됐지만 커밋하지 않은 변경 {d}개가 남아 있어요.', { branch: esc(check.current.branch), n: check.current.pr.number || '', d: check.current.dirty })
+                : t('현재 브랜치({branch})의 PR #{n}이 머지됐지만 현재 커밋과 일치하는지 확인하지 못했어요.', { branch: esc(check.current.branch), n: check.current.pr.number || '' });
+            notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${curMsg}</span>${curPrLink}</div>`);
+          }
         }
 
         const preferAdopt = Boolean(check.canAdopt && (check.owned?.deleteSafe || !check.owned?.exists));
@@ -2243,7 +2253,7 @@ function resolveMovedWorkspaceSheet(area, onDone) {
         const adoptExtra = [];
         if (check.canAdopt) {
           if (!check.current.bornHere) {
-            adoptExtra.push(`<div class="wshint">${t('기존에 있던 브랜치라서, 나중에 작업 공간을 정리해도 이 로컬 브랜치는 자동 삭제하지 않아요.')}</div>`);
+            adoptExtra.push(`<div class="wshint">${t('이 작업 공간에서 직접 만든 브랜치로 확인되지 않아, 나중에 작업 공간을 정리해도 이 로컬 브랜치는 안전하게 남겨둬요.')}</div>`);
           }
           if (check.owned?.deleteSafe) {
             adoptExtra.push(`<label class="ck wsrm-ck"><input type="checkbox" data-wsres-del-owned ${delOwnedChecked ? 'checked' : ''}><span>${t('이전 로컬 브랜치({branch})도 함께 삭제', { branch: esc(check.owned.branch) })}</span></label>`);
@@ -2258,6 +2268,11 @@ function resolveMovedWorkspaceSheet(area, onDone) {
         if (check.canRevert) {
           if (check.canSplitCurrent) {
             revertExtra.push(`<label class="ck wsrm-ck"><input type="checkbox" data-wsres-split ${splitChecked ? 'checked' : ''}><span>${t('{branch} 브랜치는 새 작업 공간으로 따로 열기', { branch: esc(check.current.branch) })}</span></label>`);
+            if (check.uniqueEnvFiles?.length) {
+              revertExtra.push(`<div class="wshint">${t('현재 작업 공간에서 바뀐 설정 파일({files})도 새 작업 공간에 함께 복사해요.', { files: esc(check.uniqueEnvFiles.slice(0, 4).join(', ')) })}</div>`);
+            } else if (check.envScanIncomplete) {
+              revertExtra.push(`<div class="wshint">${t('일부 설정 파일을 확인하지 못했어요. 분리 후 새 작업 공간의 설정 파일을 확인해주세요.')}</div>`);
+            }
           }
         } else if (check.revertBlocker) {
           revertExtra.push(`<div class="wshint warn">${esc(check.revertBlocker)}</div>`);
@@ -4986,7 +5001,7 @@ function mountChatPane(root, opts = {}) {
       const mergedMsg = wsStatus.prNumber
         ? t('PR #{n}이 머지됐어요. 새 작업은 새 작업 공간에서 시작하세요.', { n: wsStatus.prNumber })
         : t('이 작업 공간의 브랜치가 머지됐어요. 새 작업은 새 작업 공간에서 시작하세요.');
-      const origBtn = session.project ? `<button type="button" class="btn sm ghost" data-ws-orig-new>${t('원래 폴더에서 새 세션')}</button>` : '';
+      const origBtn = session.project ? `<button type="button" class="btn sm ghost" data-ws-orig-new>${t('새 작업 공간')}</button>` : '';
       parts.push(`<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${mergedMsg}</span><span class="bb"><button type="button" class="btn sm primary" data-ws-rm-banner>${t('작업 공간 정리')}</button>${origBtn}</span></div>`);
     }
     if (!readOnly && session.terminal) parts.push(session.background
@@ -5016,8 +5031,8 @@ function mountChatPane(root, opts = {}) {
     }));
     $$('[data-ws-orig-new]', alertsEl).forEach((b) => (b.onclick = () => {
       if (!session?.project) return;
-      if (WS?.isMounted?.()) WS.openPane({ kind: 'new', cwd: session.project });
-      else location.hash = `#/new?cwd=${encodeURIComponent(session.project)}`;
+      if (WS?.isMounted?.()) WS.openPane({ kind: 'new', cwd: session.project, ws: 'new' });
+      else location.hash = `#/new?cwd=${encodeURIComponent(session.project)}&ws=new`;
     }));
     $$('[data-sched-now]', alertsEl).forEach((b) => (b.onclick = async () => { if (await scheduleSheet(session)) load({ keepScroll: true }); }));
     const retryBtns = $$('[data-retryfull], [data-retryfull-session]', alertsEl);
@@ -5777,12 +5792,16 @@ function mountNewChatPane(root, opts = {}) {
     const isRetry = area.for === cwd;
     area.for = cwd;
     area.inspectFailed = false;
+    let wantNewWs = false;
     if (!isRetry) {
       area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'auto'; area.baseTouched = false;
       area.targetsSeq++; // Discard any pending target list from the previous folder.
       area.targets = null; area.targetsFor = null; area.targetsLoading = false; area.targetsFetching = false; area.targetQuery = ''; area.moreBranches = 0; area.target = null;
       const saved = savedArea();
-      if (saved && saved.cwd === cwd) {
+      if (firstFolder && opts.ws === 'new' && (!opts.cwd || cwd === opts.cwd)) {
+        area.mode = 'new';
+        wantNewWs = true;
+      } else if (saved && saved.cwd === cwd) {
         const m = saved.mode === 'new' || saved.mode === 'existing' ? saved.mode : 'here';
         Object.assign(area, {
           mode: m,
@@ -5807,6 +5826,7 @@ function mountNewChatPane(root, opts = {}) {
       catch { failed = true; }
       if (destroyed || my !== area.seq) return;
       area.info = info;
+      if (wantNewWs && !failed && (!info?.git || !info?.eligible)) area.mode = 'here';
       // Git inspection can also return a successful HTTP response without eligible workspace data.
       area.inspectFailed = failed || (area.mode !== 'here' && !info?.gone && !info?.eligible);
       // the picked sub-folder only exists on the current branch: start there unless the user chose otherwise
@@ -6239,6 +6259,7 @@ function newChatSpec(params) {
     kind: 'new',
     tool: params.get('tool') || undefined,
     cwd: params.get('cwd') || undefined,
+    ws: params.get('ws') || undefined,
     from: params.get('from') || undefined,
     attach: params.get('attach') || undefined,
     label: params.get('label') || undefined,

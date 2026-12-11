@@ -263,6 +263,7 @@ export function hasWorkspaces(repo) {
 }
 
 const removingPaths = new Set(); // work areas currently being removed: blocks new runs from racing with deletion
+const switchingPaths = new Set(); // work areas currently switching/adopting branches: blocks new runs from racing with switch
 const busyHolds = new Map();     // work areas preparing a run (handoff summary, image save, memory): blocks removal
 let holdSeq = 0;
 
@@ -338,7 +339,7 @@ function branchBirth(repoPath, branchName) {
     } finally { fs.closeSync(fd); }
   } catch { return null; }
   // "<old> <new> <name> <email> <unix-seconds> <tz>\t<message>"
-  const m = /^([0-9a-f]+) ([0-9a-f]+) .*> (\d+) [+-]\d{4}/i.exec(first || '');
+  const m = /^([0-9a-f]+) ([0-9a-f]+) .*> (\d+) [+-]\d{4}(?:\t(.*))?$/i.exec(first || '');
   if (!m) return null;
   const ts = Number(m[3]) * 1000;
   // Prefer birthtimeMs only when it agrees with the reflog second (Windows NTFS tunneling can reuse an older
@@ -346,13 +347,41 @@ function branchBirth(repoPath, branchName) {
   const inBirthSec = (ms) => ms > 0 && ms >= ts - 50 && ms < ts + 1500;
   const mtimeMs = st && st.mtimeMs > 0 ? st.mtimeMs : null;
   const fileMs = st ? (inBirthSec(st.birthtimeMs) ? st.birthtimeMs : (inBirthSec(st.mtimeMs) ? st.mtimeMs : null)) : null;
-  return { old: m[1].toLowerCase(), sha: m[2].toLowerCase(), ts, fileMs, mtimeMs };
+  return { old: m[1].toLowerCase(), sha: m[2].toLowerCase(), ts, msg: (m[4] || '').trim(), fileMs, mtimeMs };
 }
 
-/** True when `branch` was created as a brand-new ref after `w` was created (not a pre-existing branch). */
-function branchBirthAfterWorkspace(w, branch) {
+/** Read the tail of this worktree's own HEAD reflog (not the shared repo reflog). */
+function readWorktreeHeadLog(wtPath) {
+  try {
+    const fd = fs.openSync(path.join(gitDir(wtPath), 'logs', 'HEAD'), 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const buf = Buffer.alloc(Math.min(size, 64 * 1024));
+      return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, size - buf.length));
+    } finally { fs.closeSync(fd); }
+  } catch { return ''; }
+}
+
+/**
+ * True ONLY when this work area's own HEAD reflog unambiguously proves `branch` was created inside this worktree
+ * (direct rename of `w.branch`, or created from this worktree's own unique HEAD commit — never a foreign branch created
+ * in the original checkout or another worktree). Fails closed (`bornHere: false`) whenever provenance is uncertain.
+ */
+function branchBornInWorkspace(w, branch, activeWorktrees = []) {
   const born = branchBirth(w.repo, branch);
-  if (!born || !/^0+$/.test(born.old)) return { bornHere: false, startSha: born?.sha || null };
+  const startSha = born?.sha || null;
+  const log = readWorktreeHeadLog(w.path);
+  if (!log) return { bornHere: false, startSha };
+
+  // Proof A: direct rename chain from `w.branch` recorded in this worktree's HEAD reflog.
+  let renamed = w.branch;
+  for (const line of log.split('\n')) {
+    const rm = /\tBranch: renamed refs\/heads\/(\S+) to refs\/heads\/(\S+)$/.exec(line);
+    if (rm && rm[1] === renamed) renamed = rm[2];
+  }
+  if (renamed === branch && renamed !== w.branch) return { bornHere: true, startSha };
+
+  if (!born || !/^0+$/.test(born.old)) return { bornHere: false, startSha };
   const createdSecMs = Math.floor(w.created / 1000) * 1000;
   let bornAfter = born.ts >= w.created;
   if (!bornAfter && born.ts === createdSecMs && born.fileMs != null) {
@@ -360,7 +389,27 @@ function branchBirthAfterWorkspace(w, branch) {
     const phMs = ph?.mtimeMs ?? ph?.fileMs;
     bornAfter = phMs != null ? born.fileMs > phMs : born.fileMs >= w.created;
   }
-  return { bornHere: bornAfter, startSha: born.sha || null };
+  if (!bornAfter) return { bornHere: false, startSha };
+
+  // Proof B: `git checkout -b` / `git switch -c` from this worktree's own HEAD commit (not `git branch <br> <ref>` or
+  // `git branch <br>` from another checkout sitting on the same commit).
+  if (born.msg !== 'branch: Created from HEAD') return { bornHere: false, startSha };
+  if (w.base_sha && born.sha === w.base_sha.toLowerCase()) return { bornHere: false, startSha };
+  const otherHasTip = activeWorktrees.some((wt) => !sameDir(wt.path, w.path) && wt.head && wt.head.toLowerCase() === born.sha);
+  if (otherHasTip) return { bornHere: false, startSha };
+
+  for (const line of log.split('\n')) {
+    const m = /^([0-9a-f]+) ([0-9a-f]+) .*> (\d+) [+-]\d{4}\tcheckout: moving from .+ to (.+)$/i.exec(line);
+    if (!m) continue;
+    const oldSha = m[1].toLowerCase();
+    const newSha = m[2].toLowerCase();
+    const ts = Number(m[3]) * 1000;
+    const target = m[4].trim();
+    if (target === branch && oldSha === born.sha && newSha === born.sha && ts >= born.ts && ts <= born.ts + 1000) {
+      return { bornHere: true, startSha };
+    }
+  }
+  return { bornHere: false, startSha };
 }
 
 /**
@@ -491,12 +540,17 @@ export function headBranch(wtPath) {
   return headState(wtPath)?.branch || null;
 }
 
-/** Throws (WORKSPACE_GONE or WORKSPACE_REMOVING) when `cwd` is in an unusable work area; returns the work area otherwise. */
+/** Throws (WORKSPACE_GONE, WORKSPACE_REMOVING, or WORKSPACE_SWITCHING) when `cwd` is in an unusable work area. */
 export function assertWorkspaceUsable(cwd) {
   const w = workspaceFor(cwd);
   if (w && removingPaths.has(w.path)) {
     const e = new Error(tr('작업 공간({branch})을 정리하는 중이에요. 잠시 후 원래 프로젝트에서 새 세션을 시작해주세요', { branch: w.branch }));
     e.code = 'WORKSPACE_REMOVING';
+    throw e;
+  }
+  if (w && switchingPaths.has(w.path)) {
+    const e = new Error(tr('작업 공간({branch})의 브랜치를 정리하는 중이에요. 잠시 후 다시 시도해주세요', { branch: w.branch }));
+    e.code = 'WORKSPACE_SWITCHING';
     throw e;
   }
   if (w && isGone(w)) {
@@ -1117,7 +1171,7 @@ export async function verifyExistingWorkspace({ cwd, path: targetPath = '', bran
  *   deletes the pre-existing branch.
  */
 /** Unlocked core of `openBranchWorkspace` so callers already holding `serialize(project)` can reuse it safely. */
-async function openBranchWorkspaceLocked({ top, project, cwd, br, cleanRef, explicitLocal, explicitRemote, copy = true, externalBranch = true }) {
+async function openBranchWorkspaceLocked({ top, project, cwd, br, cleanRef, explicitLocal, explicitRemote, copy = true, externalBranch = true, preferredSettings = null }) {
   const warnings = [];
   const sub = subdirOf(top, cwd);
   const missingSubdir = () => fail(tr('고른 폴더({dir})가 {base}에는 없어요. 프로젝트 최상위 폴더를 골라주세요', { dir: sub, base: br }), 'SUBDIR_MISSING');
@@ -1238,15 +1292,25 @@ async function openBranchWorkspaceLocked({ top, project, cwd, br, cleanRef, expl
 
   const settingsSrc = fs.existsSync(project) ? project : top;
   const settings = await ignoredSettings(settingsSrc).catch(() => ({ files: [] }));
-  let copied = [];
+  const copied = [];
+  const allCandidates = new Set(settings.files);
+  if (copy && preferredSettings?.src && preferredSettings.files?.length) {
+    for (const f of preferredSettings.files) allCandidates.add(f);
+    const pr = await copySettings(preferredSettings.src, real, preferredSettings.files);
+    copied.push(...pr.copied);
+    warnings.push(...pr.warnings);
+  }
   if (copy && settings.files.length) {
-    const r = await copySettings(settingsSrc, real, settings.files);
-    copied = r.copied;
-    warnings.push(...r.warnings);
+    const remaining = settings.files.filter((f) => !copied.includes(f));
+    if (remaining.length) {
+      const r = await copySettings(settingsSrc, real, remaining);
+      copied.push(...r.copied);
+      warnings.push(...r.warnings);
+    }
   }
   db.prepare('UPDATE worktrees SET copied_paths = ? WHERE path = ?').run(JSON.stringify(copied), real);
   cache = null;
-  const skipped = settings.files.filter((f) => !copied.includes(f));
+  const skipped = [...allCandidates].filter((f) => !copied.includes(f));
   const runCwd = runFolder(real);
   return { ...workspaceView(real), cwd: runCwd, rawPath: real, reused: false, externalBranch: Boolean(externalBranch), copied, skipped, warnings };
 }
@@ -1988,6 +2052,7 @@ function computeMovedConfirmToken(s) {
     gone: Boolean(s.gone),
     moved: Boolean(s.moved),
     detached: Boolean(s.detached),
+    detachedCommitsUnheld: Boolean(s.detachedCommitsUnheld),
     ownedBranch: s.owned?.branch || null,
     ownedSha: s.owned?.headSha || null,
     ownedDeleteSafe: Boolean(s.owned?.deleteSafe),
@@ -1997,6 +2062,10 @@ function computeMovedConfirmToken(s) {
     currentDirty: s.current?.dirty ?? null,
     currentDirtyDigest: s.current?.dirtyDigest || null,
     currentGitInProgress: Boolean(s.current?.gitInProgress),
+    currentPrMergedCurrent: Boolean(s.current?.prMergedCurrent),
+    currentCommitsAfterMerge: s.current?.commitsAfterMerge || 0,
+    uniqueEnvFiles: [...(s.uniqueEnvFiles || [])].sort(),
+    envScanIncomplete: Boolean(s.envScanIncomplete),
     canAdopt: Boolean(s.canAdopt),
     canRevert: Boolean(s.canRevert),
     canSplitCurrent: Boolean(s.canSplitCurrent),
@@ -2022,9 +2091,10 @@ export async function inspectMovedWorkspace(areaPath, { liveSessions = [], activ
   if (gone || !moved) {
     const out = {
       path: shortHome(w.path), rawPath: w.path, repo: w.repo, name: w.name || w.branch, base: w.base || null,
-      gone, moved: false, detached,
+      gone, moved: false, detached, detachedCommitsUnheld: false,
       owned: { branch: w.branch, exists: !gone },
-      current: { branch: curBranch || w.branch, detached },
+      current: { branch: curBranch || w.branch, detached, prMergedCurrent: false, commitsAfterMerge: 0 },
+      uniqueEnvFiles: [], envScanIncomplete: false,
       runningSessions: running,
       canAdopt: false, adoptBlocker: null,
       canRevert: false, revertBlocker: null,
@@ -2035,18 +2105,40 @@ export async function inspectMovedWorkspace(areaPath, { liveSessions = [], activ
 
   const headSha = await commitOf(w.path, 'HEAD');
   const isDefault = !detached && isDefaultBranchName(curBranch, w.base);
-  const [statusRes, owned, currentPr] = await Promise.all([
+  const [statusRes, owned, currentPr, wtList, envRes, detachedHeldRes] = await Promise.all([
     git(w.path, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 6000 })
       .then((out) => ({ ok: true, out }))
       .catch(() => ({ ok: false, out: null })),
     inspectOwnedBranch(w),
     (detached || isDefault) ? Promise.resolve(null) : prStatusOf(w.repo, curBranch),
+    listGitWorktrees(w.repo),
+    uniqueSettingsOf(w),
+    detached
+      ? git(w.path, ['for-each-ref', '--count=1', '--contains', 'HEAD', '--format=%(refname)', 'refs/heads/', 'refs/remotes/', 'refs/tags/'], { timeout: 8000 })
+          .then((out) => ({ ok: true, held: Boolean(out.trim()) }))
+          .catch(() => ({ ok: false, held: false }))
+      : Promise.resolve({ ok: true, held: true }),
   ]);
   const dirty = statusRes.ok ? countPorcelainZ(statusRes.out) : null;
   const dirtyDigest = statusRes.ok ? crypto.createHash('sha256').update(statusRes.out || '').digest('hex').slice(0, 16) : null;
   const gitInProgress = hasGitOperationInProgress(w.path);
-  const birth = (!detached && curBranch) ? branchBirthAfterWorkspace(w, curBranch) : { bornHere: false, startSha: null };
+  const detachedCommitsUnheld = Boolean(detached && (!detachedHeldRes.ok || !detachedHeldRes.held));
+  const birth = (!detached && curBranch) ? branchBornInWorkspace(w, curBranch, wtList) : { bornHere: false, startSha: null };
   const takenByOtherWorktree = Boolean(!detached && curBranch && rows().some((x) => x.path !== w.path && !isGone(x) && sameDir(x.repo, w.repo) && x.branch === curBranch));
+
+  let currentPrMergedCurrent = false;
+  let currentCommitsAfterMerge = 0;
+  if (currentPr?.state === 'MERGED' && !detached && headSha) {
+    if (currentPr.headRefOid && headSha.toLowerCase() === currentPr.headRefOid.toLowerCase()) {
+      currentPrMergedCurrent = true;
+    } else if (currentPr.headRefOid && await commitOf(w.path, currentPr.headRefOid)) {
+      try {
+        const after = await git(w.path, ['rev-list', '--count', `${currentPr.headRefOid}..${headSha}`], { timeout: 6000 });
+        const n = Number.parseInt(String(after).trim(), 10);
+        if (Number.isFinite(n) && n >= 0) currentCommitsAfterMerge = n;
+      } catch { /* keep 0 */ }
+    }
+  }
 
   let adoptBlocker = null;
   if (running.length > 0) adoptBlocker = tr('이 작업 공간에서 AI가 작업 중이에요. 응답이 끝난 뒤 정리할 수 있어요.');
@@ -2062,17 +2154,20 @@ export async function inspectMovedWorkspace(areaPath, { liveSessions = [], activ
   else if (gitInProgress) revertBlocker = tr('병합·리베이스 같은 Git 작업이 진행 중이라 되돌릴 수 없어요. 먼저 마무리해 주세요.');
   else if (!statusRes.ok) revertBlocker = tr('Git 상태를 확인하지 못해 되돌릴 수 없어요.');
   else if (dirty > 0) revertBlocker = tr('커밋하지 않은 변경 {n}개가 있어 바로 되돌릴 수 없어요. 먼저 커밋하거나 정리해주세요.', { n: dirty });
+  else if (detachedCommitsUnheld) revertBlocker = tr('지금 커밋({sha})은 어느 브랜치에도 없어서, 되돌리면 찾기 어려워져요. 먼저 새 브랜치를 만들어 주세요.', { sha: curBranch || 'HEAD' });
   const canRevert = !revertBlocker;
   const canSplitCurrent = Boolean(canRevert && !detached && curBranch && !isDefault && !takenByOtherWorktree);
 
   const result = {
     path: shortHome(w.path), rawPath: w.path, repo: w.repo, name: w.name || w.branch, base: w.base || null,
-    gone: false, moved: true, detached,
+    gone: false, moved: true, detached, detachedCommitsUnheld,
     owned,
     current: {
       branch: curBranch, headSha, detached, dirty, dirtyDigest, gitInProgress, isDefault,
-      bornHere: birth.bornHere, startSha: birth.startSha, takenByOtherWorktree, pr: currentPr,
+      bornHere: birth.bornHere, startSha: birth.startSha, takenByOtherWorktree,
+      pr: currentPr, prMergedCurrent: currentPrMergedCurrent, commitsAfterMerge: currentCommitsAfterMerge,
     },
+    uniqueEnvFiles: envRes.files, envScanIncomplete: envRes.incomplete,
     runningSessions: running,
     canAdopt, adoptBlocker,
     canRevert, revertBlocker,
@@ -2095,69 +2190,78 @@ export async function adoptCurrentBranch(areaPath, {
     if (collectRunningIn(w.path, liveSessions, preRuns).length > 0) {
       throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 정리해주세요'), 'RUNNING');
     }
-    const latestRuns = getActiveRuns ? getActiveRuns() : activeRuns;
-    const check = await inspectMovedWorkspace(w.path, { liveSessions, activeRuns: latestRuns });
-    if (check.runningSessions.length > 0) {
-      throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 정리해주세요'), 'RUNNING');
-    }
-    if (check.gone) {
-      throw fail(tr('작업 공간({branch})이 이미 정리됐어요', { branch: w.branch }), 'WORKSPACE_GONE');
-    }
-    if (!check.moved) {
-      return { ok: true, alreadySynced: true, branch: w.branch, previousBranch: w.branch, previousBranchDeleted: false, warnings: [], workspace: workspaceView(w.path) };
-    }
-    if (confirmToken && check.confirmToken !== confirmToken) {
-      throw stateChanged(check);
-    }
-    if (!check.canAdopt) {
-      throw fail(check.adoptBlocker || tr('현재 브랜치로 전환할 수 없어요'), 'CANNOT_ADOPT');
-    }
-    // Re-verify HEAD right before updating DB in case a terminal switched branches during remote inspection.
-    headCache.delete(w.path);
-    const lastHead = headState(w.path);
-    const lastSha = await commitOf(w.path, 'HEAD');
-    if (!lastHead || lastHead.detached || lastHead.branch !== check.current.branch || lastSha !== check.current.headSha) {
-      throw stateChanged(await inspectMovedWorkspace(w.path, { liveSessions, activeRuns: getActiveRuns ? getActiveRuns() : latestRuns }));
-    }
-
-    const newBranch = check.current.branch;
-    const newExternal = check.current.bornHere ? 0 : 1;
-    const d = await defaultBase(w.repo);
-    const defaultSha = d ? await commitOf(w.repo, defaultRef(d)) : '';
-    const newBaseSha = check.current.startSha || defaultSha || w.base_sha || lastSha;
-
-    db.prepare('UPDATE worktrees SET branch = ?, base_sha = ?, auto_named = 0, placeholder = NULL, external_branch = ? WHERE path = ?')
-      .run(newBranch, newBaseSha, newExternal, w.path);
-    cache = null;
-    headCache.delete(w.path);
-    mergedPrCache.delete(realDir(w.repo));
-
-    const warnings = [];
-    let previousBranchDeleted = false;
-    if (deleteOwnedBranch) {
-      if (check.owned?.deleteSafe && check.owned?.headSha) {
-        try {
-          await deleteInspectedBranch(w.repo, check.owned.branch, check.owned.headSha);
-          previousBranchDeleted = true;
-        } catch (e) {
-          warnings.push(tr('기준 브랜치는 바꿨지만 이전 로컬 브랜치({branch})는 남았어요: {msg}', { branch: check.owned.branch, msg: gitErr(e) }));
-        }
-      } else if (check.owned?.exists) {
-        warnings.push(tr('이전 로컬 브랜치({branch})는 안전을 위해 삭제하지 않고 남겨두었어요', { branch: check.owned.branch }));
+    switchingPaths.add(w.path);
+    try {
+      const latestRuns = getActiveRuns ? getActiveRuns() : activeRuns;
+      const check = await inspectMovedWorkspace(w.path, { liveSessions, activeRuns: latestRuns });
+      if (check.runningSessions.length > 0) {
+        throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 정리해주세요'), 'RUNNING');
       }
+      if (check.gone) {
+        throw fail(tr('작업 공간({branch})이 이미 정리됐어요', { branch: w.branch }), 'WORKSPACE_GONE');
+      }
+      if (!check.moved) {
+        return { ok: true, alreadySynced: true, branch: w.branch, previousBranch: w.branch, previousBranchDeleted: false, warnings: [], workspace: workspaceView(w.path) };
+      }
+      if (confirmToken && check.confirmToken !== confirmToken) {
+        throw stateChanged(check);
+      }
+      if (!check.canAdopt) {
+        throw fail(check.adoptBlocker || tr('현재 브랜치로 전환할 수 없어요'), 'CANNOT_ADOPT');
+      }
+      // Re-check runs/holds and HEAD right before mutating DB in case anything started during remote inspection.
+      if (collectRunningIn(w.path, [], getActiveRuns ? getActiveRuns() : []).length > 0) {
+        throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 정리해주세요'), 'RUNNING');
+      }
+      headCache.delete(w.path);
+      const lastHead = headState(w.path);
+      const lastSha = await commitOf(w.path, 'HEAD');
+      if (!lastHead || lastHead.detached || lastHead.branch !== check.current.branch || lastSha !== check.current.headSha) {
+        throw stateChanged(await inspectMovedWorkspace(w.path, { liveSessions, activeRuns: getActiveRuns ? getActiveRuns() : latestRuns }));
+      }
+
+      const newBranch = check.current.branch;
+      const newExternal = check.current.bornHere ? 0 : 1;
+      const d = await defaultBase(w.repo);
+      const defaultSha = d ? await commitOf(w.repo, defaultRef(d)) : '';
+      const newBaseSha = check.current.startSha || defaultSha || w.base_sha || lastSha;
+
+      db.prepare('UPDATE worktrees SET branch = ?, base_sha = ?, auto_named = 0, placeholder = NULL, external_branch = ? WHERE path = ?')
+        .run(newBranch, newBaseSha, newExternal, w.path);
+      cache = null;
+      headCache.delete(w.path);
+      mergedPrCache.delete(realDir(w.repo));
+
+      const warnings = [];
+      let previousBranchDeleted = false;
+      if (deleteOwnedBranch) {
+        if (check.owned?.deleteSafe && check.owned?.headSha) {
+          try {
+            await deleteInspectedBranch(w.repo, check.owned.branch, check.owned.headSha);
+            previousBranchDeleted = true;
+          } catch (e) {
+            warnings.push(tr('기준 브랜치는 바꿨지만 이전 로컬 브랜치({branch})는 남았어요: {msg}', { branch: check.owned.branch, msg: gitErr(e) }));
+          }
+        } else if (check.owned?.exists) {
+          warnings.push(tr('이전 로컬 브랜치({branch})는 안전을 위해 삭제하지 않고 남겨두었어요', { branch: check.owned.branch }));
+        }
+      }
+      return {
+        ok: true, alreadySynced: false,
+        branch: newBranch, previousBranch: check.owned.branch,
+        previousBranchDeleted, externalBranch: Boolean(newExternal),
+        warnings, workspace: workspaceView(w.path),
+      };
+    } finally {
+      switchingPaths.delete(w.path);
     }
-    return {
-      ok: true, alreadySynced: false,
-      branch: newBranch, previousBranch: check.owned.branch,
-      previousBranchDeleted, externalBranch: Boolean(newExternal),
-      warnings, workspace: workspaceView(w.path),
-    };
   });
 }
 
 /**
- * Switch a moved work area back to its original owned branch (`git switch --no-guess`, never `--force`).
- * When `splitCurrent` is true, also opens the displaced branch in its own dedicated work area immediately.
+ * Switch a moved work area back to its original owned branch (`git switch --no-guess --no-overwrite-ignore`, never `--force`).
+ * When `splitCurrent` is true, also opens the displaced branch in its own dedicated work area immediately, inheriting
+ * any ignored settings (`.env*` / `.worktreeinclude`) modified in this work area.
  */
 export async function revertMovedBranch(areaPath, {
   splitCurrent = false, confirmToken = null, liveSessions = [], activeRuns = [], getActiveRuns = null,
@@ -2169,76 +2273,99 @@ export async function revertMovedBranch(areaPath, {
     if (collectRunningIn(w.path, liveSessions, preRuns).length > 0) {
       throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 되돌릴 수 있어요'), 'RUNNING');
     }
-    const latestRuns = getActiveRuns ? getActiveRuns() : activeRuns;
-    const check = await inspectMovedWorkspace(w.path, { liveSessions, activeRuns: latestRuns });
-    if (check.runningSessions.length > 0) {
-      throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 되돌릴 수 있어요'), 'RUNNING');
-    }
-    if (check.gone) {
-      throw fail(tr('작업 공간({branch})이 이미 정리됐어요', { branch: w.branch }), 'WORKSPACE_GONE');
-    }
-    if (!check.moved) {
-      return { ok: true, alreadySynced: true, branch: w.branch, previousCurrent: w.branch, splitWorkspace: null, warnings: [], workspace: workspaceView(w.path) };
-    }
-    if (confirmToken && check.confirmToken !== confirmToken) {
-      throw stateChanged(check);
-    }
-    if (!check.canRevert) {
-      throw fail(check.revertBlocker || tr('원래 브랜치로 되돌릴 수 없어요'), 'CANNOT_REVERT');
-    }
-    if (splitCurrent && !check.canSplitCurrent) {
-      throw fail(tr('현재 브랜치를 별도 작업 공간으로 분리할 수 없어요'), 'CANNOT_SPLIT');
-    }
-    // Re-check HEAD and clean working tree right before switching.
-    headCache.delete(w.path);
-    const [lastHead, lastSha, lastSt] = await Promise.all([
-      Promise.resolve(headState(w.path)),
-      commitOf(w.path, 'HEAD'),
-      git(w.path, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 6000 }).catch(() => null),
-    ]);
-    if (!lastHead || lastHead.branch !== check.current.branch || Boolean(lastHead.detached) !== check.detached
-      || lastSha !== check.current.headSha || lastSt === null || countPorcelainZ(lastSt) > 0 || hasGitOperationInProgress(w.path)) {
-      throw stateChanged(await inspectMovedWorkspace(w.path, { liveSessions, activeRuns: getActiveRuns ? getActiveRuns() : latestRuns }));
-    }
-
-    const previousCurrent = check.current.branch;
+    switchingPaths.add(w.path);
     try {
-      await git(w.path, ['switch', '--no-guess', w.branch], { timeout: 30000 });
-    } catch (e) {
-      throw fail(tr('원래 브랜치({branch})로 되돌리지 못했어요: {msg}', { branch: w.branch, msg: gitErr(e) }), 'SWITCH_FAILED');
-    }
-    headCache.delete(w.path);
-    mergedPrCache.delete(realDir(w.repo));
-    const afterHead = headState(w.path);
-    if (!afterHead || afterHead.detached || afterHead.branch !== w.branch) {
-      throw fail(tr('원래 브랜치({branch})로 되돌리지 못했어요', { branch: w.branch }), 'SWITCH_FAILED');
-    }
-
-    const warnings = [];
-    let splitWorkspace = null;
-    if (splitCurrent && previousCurrent) {
-      try {
-        splitWorkspace = await openBranchWorkspaceLocked({
-          top: w.repo,
-          project: w.repo,
-          cwd: w.repo,
-          br: previousCurrent,
-          cleanRef: `refs/heads/${previousCurrent}`,
-          explicitLocal: true,
-          explicitRemote: false,
-          copy: true,
-          externalBranch: !check.current.bornHere,
-        });
-        if (splitWorkspace?.warnings?.length) warnings.push(...splitWorkspace.warnings);
-      } catch (e) {
-        warnings.push(tr('원래 브랜치({branch})로 되돌렸지만 {cur} 작업 공간은 열지 못했어요: {msg}', { branch: w.branch, cur: previousCurrent, msg: e.message }));
+      const latestRuns = getActiveRuns ? getActiveRuns() : activeRuns;
+      const check = await inspectMovedWorkspace(w.path, { liveSessions, activeRuns: latestRuns });
+      if (check.runningSessions.length > 0) {
+        throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 되돌릴 수 있어요'), 'RUNNING');
       }
+      if (check.gone) {
+        throw fail(tr('작업 공간({branch})이 이미 정리됐어요', { branch: w.branch }), 'WORKSPACE_GONE');
+      }
+      if (!check.moved) {
+        return { ok: true, alreadySynced: true, branch: w.branch, previousCurrent: w.branch, splitWorkspace: null, warnings: [], workspace: workspaceView(w.path) };
+      }
+      if (confirmToken && check.confirmToken !== confirmToken) {
+        throw stateChanged(check);
+      }
+      if (!check.canRevert) {
+        throw fail(check.revertBlocker || tr('원래 브랜치로 되돌릴 수 없어요'), 'CANNOT_REVERT');
+      }
+      if (splitCurrent && !check.canSplitCurrent) {
+        throw fail(tr('현재 브랜치를 별도 작업 공간으로 분리할 수 없어요'), 'CANNOT_SPLIT');
+      }
+      // Re-check runs/holds, HEAD, detached-commit safety, and clean working tree right before switching.
+      if (collectRunningIn(w.path, [], getActiveRuns ? getActiveRuns() : []).length > 0) {
+        throw fail(tr('이 작업 공간에서 실행 중인 AI 세션이 있어요. 응답이 끝난 뒤 되돌릴 수 있어요'), 'RUNNING');
+      }
+      headCache.delete(w.path);
+      const [lastHead, lastSha, lastSt, lastHeld] = await Promise.all([
+        Promise.resolve(headState(w.path)),
+        commitOf(w.path, 'HEAD'),
+        git(w.path, ['status', '--porcelain=v1', '--untracked-files=all', '-z'], { timeout: 6000 }).catch(() => null),
+        check.detached
+          ? git(w.path, ['for-each-ref', '--count=1', '--contains', 'HEAD', '--format=%(refname)', 'refs/heads/', 'refs/remotes/', 'refs/tags/'], { timeout: 8000 })
+              .then((out) => Boolean(out.trim()))
+              .catch(() => false)
+          : Promise.resolve(true),
+      ]);
+      if (!lastHead || lastHead.branch !== check.current.branch || Boolean(lastHead.detached) !== check.detached
+        || lastSha !== check.current.headSha || lastSt === null || countPorcelainZ(lastSt) > 0
+        || hasGitOperationInProgress(w.path) || !lastHeld) {
+        throw stateChanged(await inspectMovedWorkspace(w.path, { liveSessions, activeRuns: getActiveRuns ? getActiveRuns() : latestRuns }));
+      }
+
+      const previousCurrent = check.current.branch;
+      // Capture this work area's ignored settings BEFORE switching back so a split work area inherits them.
+      const splitSettings = (splitCurrent && previousCurrent)
+        ? await ignoredSettings(w.path).catch(() => ({ files: [] }))
+        : null;
+      try {
+        await git(w.path, ['switch', '--no-guess', '--no-overwrite-ignore', w.branch], { timeout: 30000 });
+      } catch (e) {
+        const msg = gitErr(e);
+        if (/would be overwritten/i.test(msg)) {
+          throw fail(tr('원래 브랜치({branch})로 되돌리지 못했어요. 덮어써질 수 있는 로컬/무시 파일을 옮긴 뒤 다시 시도해주세요 ({msg})', { branch: w.branch, msg }), 'SWITCH_FAILED');
+        }
+        throw fail(tr('원래 브랜치({branch})로 되돌리지 못했어요: {msg}', { branch: w.branch, msg }), 'SWITCH_FAILED');
+      }
+      headCache.delete(w.path);
+      mergedPrCache.delete(realDir(w.repo));
+      const afterHead = headState(w.path);
+      if (!afterHead || afterHead.detached || afterHead.branch !== w.branch) {
+        throw fail(tr('원래 브랜치({branch})로 되돌리지 못했어요', { branch: w.branch }), 'SWITCH_FAILED');
+      }
+
+      const warnings = [];
+      let splitWorkspace = null;
+      if (splitCurrent && previousCurrent) {
+        try {
+          splitWorkspace = await openBranchWorkspaceLocked({
+            top: w.repo,
+            project: w.repo,
+            cwd: w.repo,
+            br: previousCurrent,
+            cleanRef: `refs/heads/${previousCurrent}`,
+            explicitLocal: true,
+            explicitRemote: false,
+            copy: true,
+            externalBranch: !check.current.bornHere,
+            preferredSettings: splitSettings?.files?.length ? { src: w.path, files: splitSettings.files } : null,
+          });
+          if (splitWorkspace?.warnings?.length) warnings.push(...splitWorkspace.warnings);
+        } catch (e) {
+          warnings.push(tr('원래 브랜치({branch})로 되돌렸지만 {cur} 작업 공간은 열지 못했어요: {msg}', { branch: w.branch, cur: previousCurrent, msg: e.message }));
+        }
+      }
+      return {
+        ok: true, alreadySynced: false,
+        branch: w.branch, previousCurrent,
+        splitWorkspace, warnings, workspace: workspaceView(w.path),
+      };
+    } finally {
+      switchingPaths.delete(w.path);
     }
-    return {
-      ok: true, alreadySynced: false,
-      branch: w.branch, previousCurrent,
-      splitWorkspace, warnings, workspace: workspaceView(w.path),
-    };
   });
 }
 
