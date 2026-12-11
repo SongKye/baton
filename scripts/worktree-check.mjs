@@ -1601,6 +1601,9 @@ try {
   assert.equal(largeTargets.branches.filter((b) => b.name.startsWith('search-fixture-')).length, 205, 'supplies all branch refs to the branch search');
 
   // ---------------------------------------------------------------- moved work-area resolution (adopt / revert / split / owned-branch cleanup)
+  // Keep `prStatusOf` mocked offline across the entire block so slow Windows CI never spawns real `gh.exe` processes.
+  wt.setPrStatusFn(async () => null);
+  try {
   // (1) Adopt when 1st branch PR is merged: deletes 1st branch cleanly, adopts 2nd branch as owned, and supports chaining to a 3rd branch
   const res1 = await wt.createWorkspace({ cwd: appDir, name: 'moved-res-first', prefix: 'feat', copySettings: false });
   write(path.join(res1.rawPath, 'first.txt'), 'first work\n');
@@ -1665,7 +1668,7 @@ try {
     assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/feat/moved-res-second'], { cwd: appDir }).status, 0, '2nd local branch is preserved');
     assert.equal(git(appDir, 'rev-parse', 'refs/heads/feat/moved-res-second'), secondSha);
   } finally {
-    wt.setPrStatusFn(null);
+    wt.setPrStatusFn(async () => null);
   }
   await wt.removeWorkspace(res1.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true });
   git(appDir, 'branch', '-D', 'feat/moved-res-second');
@@ -1768,7 +1771,7 @@ try {
     assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${res4.branch}`], { cwd: appDir }).status, 1, '1st branch ref deleted');
     assert.equal(spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/feat/moved-rm-second'], { cwd: appDir }).status, 0, '2nd branch ref kept');
   } finally {
-    wt.setPrStatusFn(null);
+    wt.setPrStatusFn(async () => null);
   }
   git(appDir, 'branch', '-D', 'feat/moved-rm-second');
 
@@ -1854,7 +1857,7 @@ try {
     assert.equal(holdBlocked, true, 'holdWorkspace is rejected with WORKSPACE_SWITCHING during branch switch');
     assert.equal(git(res8.rawPath, 'branch', '--show-current'), 'feat/moved-race-b', 'branch was not switched while run was active');
   } finally {
-    wt.setPrStatusFn(null);
+    wt.setPrStatusFn(async () => null);
   }
   await wt.removeWorkspace(res8.rawPath, { force: true, deleteBranch: true });
   git(appDir, 'branch', '-D', res8.branch, 'feat/moved-race-b');
@@ -1884,7 +1887,7 @@ try {
     assert.equal(fs.readFileSync(path.join(revEnv.splitWorkspace.rawPath, '.env'), 'utf8'), 'TOKEN=custom-b-value\n', 'split worktree inherits modified .env from active worktree');
     await wt.removeWorkspace(revEnv.splitWorkspace.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true });
   } finally {
-    wt.setPrStatusFn(null);
+    wt.setPrStatusFn(async () => null);
   }
   await wt.removeWorkspace(res9.rawPath, { force: true, deleteBranch: true, forceDeleteBranch: true });
 
@@ -1961,6 +1964,9 @@ try {
   }
   await wt.removeWorkspace(res11.rawPath, { force: true, deleteBranch: true });
   git(appDir, 'branch', '-D', res11.branch, 'feat/moved-scan-b');
+  } finally {
+    wt.setPrStatusFn(null);
+  }
 
   console.log('PASS: work areas — default-branch start without upstream, standard prefixes & AI auto-rename, settings copies, grouping (sessions/memory/servers), server-card boundary, first-turn note, safe removal, removed-area guard, moved-branch resolution & existing worktree/branch targeting');
 } finally {

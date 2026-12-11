@@ -10,7 +10,7 @@ import { createTestEnv } from './lib-test-home.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'baton-safety-')));
 const run = (script, cwd, env, ...args) => {
-  const result = spawnSync(process.execPath, ['--no-warnings', script, ...args], { cwd, env, encoding: 'utf8', timeout: 150000 });
+  const result = spawnSync(process.execPath, ['--no-warnings', script, ...args], { cwd, env, encoding: 'utf8', timeout: 240000 });
   if (result.error) throw result.error;
   return result;
 };
