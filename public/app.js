@@ -3664,7 +3664,7 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
     ...(!readOnly && !s.workspace && s.cwd && s.inGit !== false ? [{ value: 'wsSplit', icon: glyph('branch'), label: t('새 작업 공간으로 분리'), desc: t('이 대화를 별도 폴더·브랜치로 옮겨서 다른 AI와 섞이지 않게 이어가요') }] : []),
     ...(!readOnly && s.workspace?.moved && !s.workspace.inferred ? [{ value: 'wsResolve', icon: glyph('alert'), label: t('브랜치 변경 정리'), desc: t('{branch} → {current} 전환을 정리해요', { branch: s.workspace.branch, current: s.workspace.current }) }] : []),
     ...(!readOnly && s.workspace && !s.workspace.inferred ? [{ value: 'wsRemove', icon: glyph('trash'), label: t('작업 공간 정리'), desc: t('{branch} 폴더와 브랜치를 정리해요', { branch: s.workspace.current || s.workspace.branch }), danger: true }] : []),
-    ...(!readOnly ? [{ value: 'handoff', icon: glyph('shuffle'), label: t('다른 CLI로 이어가기'), desc: t('토큰이 부족할 때 다른 도구가 이 세션을 이어받아요') }] : []),
+    ...(!readOnly ? [{ value: 'handoff', icon: glyph('shuffle'), label: t('다른 CLI로 이어가기'), desc: t('지금까지의 맥락을 넘겨서 다른 도구로 이어가요') }] : []),
     { value: 'pin', icon: glyph('pin'), label: s.pinned ? t('고정 해제') : t('고정') },
     { value: 'rename', icon: glyph('edit'), label: t('이름 바꾸기') },
     { value: 'project', icon: glyph('folder'), label: t('프로젝트 보기'), desc: shortPath(s.project || s.cwd) },
@@ -9960,8 +9960,10 @@ async function handoffSheet(session, links = { from: [], to: [] }, { reason = ''
   const srcReadOnly = permOptionOf(session.tool, srcPerm)?.tier === 'plan';
   const handoffPerm = (srcReadOnly && permOptionOf(toTool, prefs.perm)?.tier !== 'plan') ? 'plan' : prefs.perm;
   const handoffPermLabel = permChipLabel(toTool, handoffPerm);
-  const msg = await promptSheet(t('{name}에게 보낼 메시지', { name: TOOL[toTool].name }), t('이어서 진행해줘'), { multiline: true, okLabel: `${t('넘기기')} · ${handoffPermLabel}` });
-  if (msg === undefined || msg === null) return;
+  // Empty by default: the user may want to ask something new, not only "continue" (blank = continue).
+  const typed = await promptSheet(t('{name}에게 보낼 메시지', { name: TOOL[toTool].name }), '', { multiline: true, placeholder: t('하고 싶은 말을 적어요. 비워두면 「이어서 진행해줘」로 보내요'), okLabel: `${t('넘기기')} · ${handoffPermLabel}` });
+  if (typed === undefined || typed === null) return;
+  const msg = typed.trim() || t('이어서 진행해줘');
   let r;
   if (mode === 'summary') toast(t('{name}가 지금까지를 정리하는 중… (최대 2분)', { name: TOOL[session.tool].name }));
   try {
