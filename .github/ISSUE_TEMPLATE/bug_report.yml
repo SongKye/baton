@@ -1,40 +1,83 @@
-name: Bug report
-description: Something doesn't work as expected
+name: 버그 제보 / Bug report
+description: 오류가 발생했거나 기대한 대로 동작하지 않나요? / Something isn't working as expected
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **한국어·영어 모두 편하게 작성해 주세요.** (Korean or English welcome!)
+        필수 항목은 아래 **문제 상황** 하나뿐입니다. 모르거나 확인하기 어려운 항목은 비워두셔도 괜찮아요.
+
+        원인 파악에 도움이 되는 내용 *(아시는 만큼만 편하게 적어주세요 · 스크린샷 첨부 환영)*:
+        - **어느 화면·기능**에서 겪으셨나요? (예: 설치, 세션 채팅, 모바일 접속, Worktree, MCP 등)
+        - **무엇을 하려 했고**, 실제로 어떤 일이 일어났나요?
+        - **반복 여부** — 다시 시도해도 같은 문제가 발생하나요?
+
+        <sub>Only the first box is required. Feel free to skip any optional fields below if you're not sure.</sub>
+
   - type: textarea
     id: what
     attributes:
-      label: What happened?
-      description: What did you do, what did you expect, what happened instead? Screenshots help.
+      label: 문제 상황 / What happened?
+      description: 자유 형식으로 편하게 적어주세요. 스크린샷을 드래그해 붙여넣으셔도 됩니다. / Describe what happened in your own words. Screenshots help a lot.
+      placeholder: |
+        편하게 자유 형식으로 적어주세요! 기억나는 내용만 간단히 남겨주셔도 괜찮습니다.
+        What did you do, what did you expect, and what happened instead?
     validations:
       required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        ---
+        **환경 정보 (모두 선택 사항 / All optional)** — 아시는 항목만 골라주시면 해결에 큰 도움이 됩니다. 모르시면 그대로 넘어가세요.
+
   - type: dropdown
     id: os
     attributes:
-      label: Where does Baton run?
-      options: [Linux, macOS, Windows, WSL]
-    validations:
-      required: true
+      label: Baton 실행 환경 / Where does Baton run?
+      description: PC나 서버의 OS를 골라주세요. 모르시면 비워두세요. / Leave blank if unsure.
+      options:
+        - macOS
+        - Windows
+        - WSL
+        - Linux
+
   - type: dropdown
     id: cli
     attributes:
-      label: Which CLI is involved?
+      label: 관련된 AI CLI / Which CLI is involved?
+      description: 해당하는 항목을 모두 선택할 수 있어요. / Select all that apply.
       multiple: true
-      options: [Claude Code, Codex, Antigravity, OpenCode, Not CLI-specific]
+      options:
+        - Claude Code
+        - Codex
+        - Antigravity
+        - OpenCode
+        - 특정 CLI 무관 / Not CLI-specific
+
   - type: dropdown
     id: backend
     attributes:
-      label: How is that CLI connected?
-      options: [Subscription login, API key, Amazon Bedrock, Google Vertex, LLM gateway / own server, Other]
+      label: AI 연결 방식 / How is that CLI connected?
+      options:
+        - 구독 로그인 / Subscription login
+        - API 키 / API key
+        - Amazon Bedrock
+        - Google Vertex
+        - 사내 게이트웨이 · 로컬 모델 / Gateway or local model
+        - 기타 / Other
+
   - type: input
     id: version
     attributes:
-      label: Baton version
-      description: Shown at the bottom of Settings
+      label: Baton 버전 / Baton version
+      description: 설정(Settings) 화면 하단에서 확인할 수 있어요. / Shown at the bottom of Settings.
+      placeholder: 예) v0.19.0
+
   - type: textarea
     id: log
     attributes:
-      label: Server log
-      description: Output of `npm start` (or `journalctl --user -u baton` on Linux). Remove anything secret.
+      label: 서버 로그 또는 에러 메시지 / Server log or error message
+      description: 터미널에 뜬 에러나 `npm start` (Linux는 `journalctl --user -u baton`) 출력이 있으면 붙여넣어 주세요. API 키·토큰 등 민감한 정보는 꼭 지워주세요. / Paste error output if available (remove any secrets first).
       render: text

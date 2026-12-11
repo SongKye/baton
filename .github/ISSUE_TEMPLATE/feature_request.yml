@@ -1,15 +1,29 @@
-name: Feature request
-description: Suggest something that would make Baton better
+name: 기능 제안 · 사용 의견 / Feature request & feedback
+description: 이런 기능이 있으면 좋겠다, 쓰면서 아쉬웠다 싶은 점을 편하게 남겨주세요 / Suggest an improvement or share feedback
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **한국어·영어 모두 편하게 작성해 주세요.** (Korean or English welcome!)
+        거창한 기획이 아니어도 괜찮습니다. 사용하면서 불편했던 점이나 "이런 게 있으면 좋겠다" 싶은 아이디어를 가볍게 남겨주세요.
+
+        <sub>Only the first box is required. Feel free to leave a short note in Korean or English.</sub>
+
   - type: textarea
     id: problem
     attributes:
-      label: What are you trying to do?
-      description: The situation or pain point, in your own words.
+      label: 어떤 점이 불편하거나 필요하셨나요? / What are you trying to do or improve?
+      description: 겪으신 상황이나 아쉬웠던 점을 편하게 적어주세요. 스크린샷이나 예시도 환영합니다. / Share the situation, pain point, or feedback in your own words.
+      placeholder: |
+        예) 모바일에서 세션을 볼 때 OO 기능이 있으면 좋겠어요 / 설치 과정에서 OO 부분이 헷갈렸어요
+        Describe the situation, pain point, or idea freely.
     validations:
       required: true
+
   - type: textarea
     id: idea
     attributes:
-      label: What would help?
+      label: 원하시는 동작이나 아이디어 (선택) / How would you like it to work? (optional)
+      description: 떠올리신 해결 방식이나 참고할 만한 다른 도구가 있다면 적어주세요. 없으시면 비워두셔도 됩니다. / Share any ideas or examples if you have them, or leave blank.
+      placeholder: 생각나는 아이디어가 있으면 자유롭게 적어주세요. (비워두셔도 괜찮아요)
