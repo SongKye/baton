@@ -1,0 +1,923 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Baton 보안 · 권한 승인 · 질문 브릿지 · 원격/모바일 아키텍처</title>
+  <script>
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search).get('theme');
+        var saved = localStorage.getItem('baton-docs-theme') || localStorage.getItem('baton-ext-doc-theme');
+        var theme = (q === 'light' || q === 'dark') ? q
+          : (saved === 'light' || saved === 'dark') ? saved
+          : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --bg: #0c0f16;
+      --bg-elev: #131824;
+      --bg-card: #161c2a;
+      --bg-subtle: #1c2436;
+      --bg-code: #0f1420;
+      --border: #273147;
+      --border-strong: #3a4866;
+
+      --text: #e6ecf8;
+      --text-muted: #9aa7c0;
+      --text-dim: #73829e;
+
+      --accent-green: #34d399;
+      --accent-green-bg: rgba(52, 211, 153, 0.12);
+      --accent-green-bd: rgba(52, 211, 153, 0.38);
+
+      --accent-blue: #60a5fa;
+      --accent-blue-bg: rgba(96, 165, 250, 0.12);
+      --accent-blue-bd: rgba(96, 165, 250, 0.38);
+
+      --accent-purple: #a78bfa;
+      --accent-purple-bg: rgba(167, 139, 250, 0.12);
+      --accent-purple-bd: rgba(167, 139, 250, 0.38);
+
+      --accent-amber: #fbbf24;
+      --accent-amber-bg: rgba(251, 191, 36, 0.12);
+      --accent-amber-bd: rgba(251, 191, 36, 0.38);
+
+      --accent-cyan: #22d3ee;
+      --accent-cyan-bg: rgba(34, 211, 238, 0.12);
+      --accent-cyan-bd: rgba(34, 211, 238, 0.38);
+
+      --accent-rose: #fb7185;
+      --accent-rose-bg: rgba(251, 113, 133, 0.12);
+      --accent-rose-bd: rgba(251, 113, 133, 0.38);
+
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+      --radius: 14px;
+      --radius-sm: 9px;
+    }
+
+    [data-theme="light"] {
+      --bg: #f6f8fc;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-subtle: #eef2f9;
+      --bg-code: #f1f5fb;
+      --border: #d8e0ef;
+      --border-strong: #b8c6de;
+
+      --text: #141c2e;
+      --text-muted: #4b5973;
+      --text-dim: #6e7d99;
+
+      --accent-green: #059669;
+      --accent-green-bg: rgba(5, 150, 105, 0.10);
+      --accent-green-bd: rgba(5, 150, 105, 0.35);
+
+      --accent-blue: #2563eb;
+      --accent-blue-bg: rgba(37, 99, 235, 0.09);
+      --accent-blue-bd: rgba(37, 99, 235, 0.35);
+
+      --accent-purple: #7c3aed;
+      --accent-purple-bg: rgba(124, 58, 237, 0.09);
+      --accent-purple-bd: rgba(124, 58, 237, 0.35);
+
+      --accent-amber: #b45309;
+      --accent-amber-bg: rgba(217, 119, 6, 0.10);
+      --accent-amber-bd: rgba(217, 119, 6, 0.35);
+
+      --accent-cyan: #0891b2;
+      --accent-cyan-bg: rgba(8, 145, 178, 0.10);
+      --accent-cyan-bd: rgba(8, 145, 178, 0.35);
+
+      --accent-rose: #e11d48;
+      --accent-rose-bg: rgba(225, 29, 72, 0.09);
+      --accent-rose-bd: rgba(225, 29, 72, 0.35);
+
+      --shadow: 0 6px 22px rgba(20, 28, 46, 0.07);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent-rose);
+      box-shadow: 0 0 0 4px var(--accent-rose-bg);
+    }
+    .nav-links {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .nav-links a {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 13px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      transition: all 0.15s ease;
+    }
+    .nav-links a:hover {
+      color: var(--text);
+      background: var(--bg-subtle);
+      border-color: var(--border);
+    }
+    .theme-btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--border-strong); }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+
+    header.doc-head {
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 36px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      color: var(--accent-rose);
+      background: var(--accent-rose-bg);
+      border: 1px solid var(--accent-rose-bd);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(26px, 3.4vw, 36px);
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+    }
+    .subtitle {
+      margin: 0;
+      font-size: 15.5px;
+      color: var(--text-muted);
+      max-width: 860px;
+    }
+
+    .principles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+      margin-top: 24px;
+    }
+    .principle-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .principle-card .kicker {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 5px;
+    }
+    .principle-card h3 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+    }
+    .principle-card p {
+      margin: 0;
+      font-size: 13.2px;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+
+    section {
+      margin-top: 52px;
+      scroll-margin-top: 72px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    h3.subsec {
+      margin: 26px 0 10px;
+      font-size: 16.5px;
+      letter-spacing: -0.015em;
+    }
+    .sec-num {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--accent-rose);
+      background: var(--accent-rose-bg);
+      border: 1px solid var(--accent-rose-bd);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .sec-desc {
+      margin: 0 0 18px;
+      font-size: 14.5px;
+      color: var(--text-muted);
+    }
+
+    .diagram-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+      overflow-x: auto;
+      margin-top: 14px;
+    }
+    .diagram-caption {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .legend {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-muted);
+    }
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    svg.arch {
+      display: block;
+      width: 100%;
+      height: auto;
+      min-width: 820px;
+      font-family: var(--font-sans);
+    }
+    svg.arch text.mono { font-family: var(--font-mono); }
+
+    .table-wrap {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+      margin-top: 16px;
+      box-shadow: var(--shadow);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.4px;
+      min-width: 720px;
+    }
+    th, td {
+      text-align: left;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    thead th {
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-weight: 700;
+      font-size: 12.4px;
+      white-space: nowrap;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: color-mix(in srgb, var(--bg-subtle) 45%, transparent); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.87em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1.5px 5px;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .b-green { color: var(--accent-green); background: var(--accent-green-bg); border-color: var(--accent-green-bd); }
+    .b-blue { color: var(--accent-blue); background: var(--accent-blue-bg); border-color: var(--accent-blue-bd); }
+    .b-purple { color: var(--accent-purple); background: var(--accent-purple-bg); border-color: var(--accent-purple-bd); }
+    .b-amber { color: var(--accent-amber); background: var(--accent-amber-bg); border-color: var(--accent-amber-bd); }
+    .b-cyan { color: var(--accent-cyan); background: var(--accent-cyan-bg); border-color: var(--accent-cyan-bd); }
+    .b-rose { color: var(--accent-rose); background: var(--accent-rose-bg); border-color: var(--accent-rose-bd); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .callout {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent-rose);
+      border-radius: var(--radius-sm);
+      padding: 15px 18px;
+      font-size: 13.4px;
+    }
+    .callout.green { border-left-color: var(--accent-green); }
+    .callout.blue { border-left-color: var(--accent-blue); }
+    .callout.purple { border-left-color: var(--accent-purple); }
+    .callout.amber { border-left-color: var(--accent-amber); }
+    .callout.cyan { border-left-color: var(--accent-cyan); }
+    .callout h4 {
+      margin: 0 0 6px;
+      font-size: 14.2px;
+    }
+    .callout p, .callout ul {
+      margin: 0;
+      color: var(--text-muted);
+    }
+    .callout ul { padding-left: 18px; margin-top: 6px; }
+    .callout li { margin-bottom: 4px; }
+
+    a { color: var(--accent-blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    footer {
+      margin-top: 64px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--text-dim);
+      font-size: 12.8px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    @media print {
+      .topbar, .theme-btn { display: none; }
+      body { background: #fff; color: #111; }
+      .diagram-card, .table-wrap { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="topbar" aria-label="문서 탐색">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Baton 보안 · 권한 · 원격 접속</span>
+      </div>
+      <div class="nav-links">
+        <a href="#trust-boundary">신뢰 경계 · 게이트</a>
+        <a href="#permissions">권한 · 승인 브릿지</a>
+        <a href="#ask-bridge">질문 브릿지 (MCP Ask)</a>
+        <a href="#pwa-push">모바일 PWA · Web Push</a>
+        <a href="#hardening">보안 체크 · API</a>
+        <button class="theme-btn" id="themeToggle" type="button">테마 전환</button>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <!-- ============================================================ HEADER -->
+    <header class="doc-head">
+      <div class="eyebrow">Trust Boundary · Live Approvals · MCP Ask Bridge · Tailscale &amp; Web Push</div>
+      <h1>Baton 보안 · 권한 승인 · 원격/모바일 접속 아키텍처</h1>
+      <p class="subtitle">
+        로컬 PC의 AI CLI를 제어하면서 모바일에서도 안전하게 이어가는 <strong>5단 요청 게이트(Loopback + Tailscale Serve)</strong>,
+        CLI별 권한 모델과 <strong>실시간 승인·질문 브릿지</strong>, 그리고 <strong>iOS/Android PWA Web Push</strong>의 설계 구조입니다.
+      </p>
+
+      <div class="principles">
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-rose);">01 · Loopback Only by Default</div>
+          <h3>127.0.0.1 바인딩 · 공개 인터넷 미노출</h3>
+          <p>Baton은 기본적으로 루프백(<code>127.0.0.1</code>)에만 열리며 TLS를 직접 처리하지 않습니다. 원격 접속은 내 Tailnet 안의 <code>tailscale serve</code>에만 위임합니다(Funnel 미사용).</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-amber);">02 · Zero CORS + Origin Gate</div>
+          <h3>DNS Rebinding · CSRF 원천 차단</h3>
+          <p><code>Host</code>·<code>Origin</code> 화이트리스트 검증과 <code>application/json</code> 강제(CORS 헤더 미발행)로 악성 웹사이트의 로컬 요청을 403으로 막습니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-blue);">03 · Explicit Approval &amp; Ask</div>
+          <h3>실시간 승인 + 비블로킹 질문 브릿지</h3>
+          <p>Claude는 양방향 stdin 제어 프로토콜로 실시간 승인·질문을 처리하고, Codex·OpenCode는 192-bit 원샷 토큰을 쓰는 <code>baton_ask</code> MCP로 타임아웃 없이 질문합니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-green);">04 · Mobile-Safe Web Push</div>
+          <h3>자체 VAPID · iOS PWA 규칙 준수</h3>
+          <p>VAPID 키를 로컬 DB에 생성해 직접 푸시하며, 모바일 SW는 항상 알림을 표시해 iOS 구독 해제를 방지하고, 데스크톱 활성 탭과는 중복 알림을 억제합니다.</p>
+        </div>
+      </div>
+    </header>
+
+    <!-- ============================================================ SEC 1: TRUST BOUNDARY -->
+    <section id="trust-boundary">
+      <div class="sec-head">
+        <h2><span class="sec-num">01</span> 네트워크 신뢰 경계 &amp; 5단 HTTP 보안 게이트</h2>
+      </div>
+      <p class="sec-desc">
+        Baton에는 별도 비밀번호 로그인 대신 OS 루프백 격리와 Tailscale 사용자 신원 헤더(<code>tailscale-user-login</code>)를 조합한 5단계 요청 파이프라인을 적용합니다(필요 시 <code>extensions</code>로 외부 SSO 훅 연결 가능).
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <span><strong>Figure 1.</strong> PC 로컬 · 모바일(Tailscale Serve) 접속 경로 및 5단 HTTP 인증·CSRF 게이트</span>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background:var(--accent-green)"></span>신뢰 통과 경로</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--accent-rose)"></span>차단 게이트 (403 / 401)</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--accent-cyan)"></span>로컬 전용 내부 경로</span>
+          </div>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 390" role="img" aria-label="Baton 네트워크 신뢰 경계 및 5단 요청 게이트">
+          <defs>
+            <marker id="t-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-green)" />
+            </marker>
+            <marker id="t-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-rose)" />
+            </marker>
+            <marker id="t-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-cyan)" />
+            </marker>
+          </defs>
+
+          <!-- Left: Clients -->
+          <rect x="16" y="24" width="218" height="92" rx="10" fill="var(--bg-subtle)" stroke="var(--accent-green-bd)" />
+          <text x="30" y="47" fill="var(--accent-green)" font-size="12" font-weight="700">PC 로컬 브라우저</text>
+          <text x="30" y="67" fill="var(--text-muted)" font-size="10.5" class="mono">http://127.0.0.1:7420</text>
+          <text x="30" y="84" fill="var(--text-dim)" font-size="10">Win: 7421 / POSIX·WSL: 7420</text>
+          <text x="30" y="100" fill="var(--text-dim)" font-size="10">(OS별 포트 레인 분리)</text>
+
+          <rect x="16" y="140" width="218" height="122" rx="10" fill="var(--bg-subtle)" stroke="var(--accent-blue-bd)" />
+          <text x="30" y="163" fill="var(--accent-blue)" font-size="12" font-weight="700">폰 · 원격 기기 (PWA)</text>
+          <text x="30" y="182" fill="var(--text-muted)" font-size="10.5" class="mono">https://&lt;host&gt;.ts.net:8443</text>
+          <text x="30" y="200" fill="var(--text-dim)" font-size="10">• 로컬 SVG QR(server/qr.js) 스캔</text>
+          <text x="30" y="216" fill="var(--text-dim)" font-size="10">• tailscale serve 리버스 프록시</text>
+          <text x="30" y="232" fill="var(--text-dim)" font-size="10">• tailscale-user-login 헤더 주입</text>
+          <text x="30" y="248" fill="var(--text-dim)" font-size="10">• 개발 서버 포트도 별도 HTTPS 공유</text>
+
+          <rect x="16" y="286" width="218" height="82" rx="10" fill="var(--bg-subtle)" stroke="var(--accent-cyan-bd)" />
+          <text x="30" y="309" fill="var(--accent-cyan)" font-size="12" font-weight="700">로컬 내부 프로세스</text>
+          <text x="30" y="328" fill="var(--text-muted)" font-size="10.5" class="mono">mcp-ask.js · listener.js</text>
+          <text x="30" y="346" fill="var(--text-dim)" font-size="10">127.0.0.1 직접 호출 (프록시 헤더 無)</text>
+
+          <!-- Arrows to Gate Pipeline -->
+          <line x1="234" y1="70" x2="294" y2="70" stroke="var(--accent-green)" stroke-width="2" marker-end="url(#t-green)" />
+          <line x1="234" y1="200" x2="294" y2="120" stroke="var(--accent-green)" stroke-width="2" marker-end="url(#t-green)" />
+          <line x1="234" y1="326" x2="294" y2="180" stroke="var(--accent-cyan)" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#t-cyan)" />
+
+          <!-- Center: 5-Stage Security Gate Container -->
+          <rect x="296" y="16" width="538" height="358" rx="12" fill="var(--bg-subtle)" stroke="var(--accent-rose-bd)" />
+          <text x="316" y="39" fill="var(--accent-rose)" font-size="12" font-weight="700" class="mono">SERVER REQUEST GATE PIPELINE (server/auth.js · index.js)</text>
+
+          <!-- Gate 1 -->
+          <rect x="312" y="52" width="506" height="52" rx="8" fill="var(--bg-card)" stroke="var(--accent-rose-bd)" />
+          <text x="326" y="72" fill="var(--accent-rose)" font-size="11.5" font-weight="700" class="mono">GATE 1 · authorized()</text>
+          <text x="506" y="72" fill="var(--text)" font-size="11.5" font-weight="600">Loopback 필수 + Tailscale 로그인 허용목록 검사</text>
+          <text x="326" y="92" fill="var(--text-muted)" font-size="10">isLoopback(127.0.0.1/::1) 확인 · 프록시 헤더 있으면 tailscale-user-login ∈ BATON_ALLOWED_LOGINS 검증</text>
+
+          <!-- Gate 2 -->
+          <rect x="312" y="114" width="506" height="50" rx="8" fill="var(--accent-cyan-bg)" stroke="var(--accent-cyan-bd)" />
+          <text x="326" y="134" fill="var(--accent-cyan)" font-size="11.5" font-weight="700" class="mono">GATE 2 · Local-Only Bypass</text>
+          <text x="526" y="134" fill="var(--text)" font-size="11.5" font-weight="600">isLocal(req) 전용 단락 처리</text>
+          <text x="326" y="153" fill="var(--text-muted)" font-size="10">GET /api/instance (중복 기동 감지) · POST /api/internal/ask (192-bit Bearer 필수)</text>
+
+          <!-- Gate 3 -->
+          <rect x="312" y="174" width="506" height="54" rx="8" fill="var(--bg-card)" stroke="var(--accent-rose-bd)" />
+          <text x="326" y="194" fill="var(--accent-rose)" font-size="11.5" font-weight="700" class="mono">GATE 3 · sameSiteHost()</text>
+          <text x="506" y="194" fill="var(--text)" font-size="11.5" font-weight="600">DNS Rebinding &amp; Origin 검증</text>
+          <text x="326" y="214" fill="var(--text-muted)" font-size="10">Host ∈ {localhost, 127.0.0.1, ::1, *.ts.net, EXTRA_HOSTS, ext} · Origin은 동일 host 또는 https://*.ts.net만 허용</text>
+
+          <!-- Gate 4 -->
+          <rect x="312" y="238" width="506" height="50" rx="8" fill="var(--bg-card)" stroke="var(--accent-rose-bd)" />
+          <text x="326" y="258" fill="var(--accent-rose)" font-size="11.5" font-weight="700" class="mono">GATE 4 · jsonOrReadOnly()</text>
+          <text x="518" y="258" fill="var(--text)" font-size="11.5" font-weight="600">CSRF 차단 (/api/* 상태 변경 보호)</text>
+          <text x="326" y="277" fill="var(--text-muted)" font-size="10">GET/HEAD 외에는 Content-Type: application/json 필수 · CORS 헤더 미발행으로 크로스사이트 폼/페치 차단</text>
+
+          <!-- Gate 5 -->
+          <rect x="312" y="298" width="506" height="62" rx="8" fill="var(--bg-card)" stroke="var(--accent-purple-bd)" />
+          <text x="326" y="318" fill="var(--accent-purple)" font-size="11.5" font-weight="700" class="mono">GATE 5 · Extension Auth Hook</text>
+          <text x="546" y="318" fill="var(--text)" font-size="11.5" font-weight="600">선택적 SSO / 외부 인증 확장</text>
+          <text x="326" y="336" fill="var(--text-muted)" font-size="10">registerAuth() 등록 시 checkExtensionAuth() 실행 → req.batonUser 설정</text>
+          <text x="326" y="351" fill="var(--text-dim)" font-size="10">null 반환 시 기본 authorized()로 폴백 · /api/internal/* · /api/instance 인터셉트 금지</text>
+
+          <!-- Right: Outcomes -->
+          <line x1="834" y1="264" x2="884" y2="264" stroke="var(--accent-green)" stroke-width="2" marker-end="url(#t-green)" />
+          <rect x="886" y="218" width="178" height="92" rx="10" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" />
+          <text x="975" y="246" text-anchor="middle" fill="var(--accent-green)" font-size="12.5" font-weight="700">API / 정적 앱 실행</text>
+          <text x="975" y="268" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">kv.public_origin 자동 캡처</text>
+          <text x="975" y="286" text-anchor="middle" fill="var(--text-dim)" font-size="10">(Tailscale https origin 저장)</text>
+
+          <line x1="834" y1="90" x2="884" y2="90" stroke="var(--accent-rose)" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#t-rose)" />
+          <rect x="886" y="52" width="178" height="76" rx="10" fill="var(--accent-rose-bg)" stroke="var(--accent-rose-bd)" />
+          <text x="975" y="80" text-anchor="middle" fill="var(--accent-rose)" font-size="12.5" font-weight="700">403 Forbidden</text>
+          <text x="975" y="100" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">x-content-type-options:</text>
+          <text x="975" y="114" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">nosniff</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 2: PERMISSIONS & APPROVALS -->
+    <section id="permissions">
+      <div class="sec-head">
+        <h2><span class="sec-num">02</span> CLI별 권한 모델 &amp; 실시간 도구 승인 브릿지</h2>
+      </div>
+      <p class="sec-desc">
+        <code>server/permissions.js</code>는 4대 CLI의 권한 플래그·설정 편집·사후 거부 감지를 담당하고,
+        <strong>실시간 양방향 도구 승인 브릿지</strong>는 <code>server/runner.js</code>에서 Claude Code의 Agent SDK 제어 프로토콜을 통해 동작합니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>CLI</th>
+              <th>권한 모드</th>
+              <th>실행 경계 방식</th>
+              <th>실시간 승인</th>
+              <th>거부 감지 방식</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge b-amber">Claude Code</span></td>
+              <td><code>plan</code> · <code>auto</code> · <code>native</code> · <code>full</code></td>
+              <td>AI 분류기(<code>auto</code>) + 사용자 <code>~/.claude/settings.json</code> deny 규칙</td>
+              <td><span class="badge b-green">지원</span> 양방향 stdin <code>control_request</code></td>
+              <td>실시간 <code>can_use_tool</code> 카드 + 종료 시 <code>permission_denials</code> (중복 제거)</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-green">Codex</span></td>
+              <td><code>plan</code> · <code>auto</code> · <code>sandbox-offline</code> · <code>native</code> · <code>full</code></td>
+              <td>OS 샌드박스(<code>read-only</code> / <code>workspace-write</code>) + 신뢰 프로젝트(<code>trust_level</code>) 계층 규칙</td>
+              <td><span class="badge b-rose">미지원</span> (비대화형)</td>
+              <td>실패한 <code>command_execution</code> 출력의 샌드박스 차단 패턴 사후 감지</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-blue">Antigravity</span></td>
+              <td><code>plan</code> · <code>auto</code> · <code>native</code> · <code>full</code></td>
+              <td><code>--mode accept-edits</code> + 사용자 설정 &amp; 편의 명령 허용목록 병합 (<strong>OS 샌드박스 아님</strong>)</td>
+              <td><span class="badge b-rose">미지원</span> (stdin 없음)</td>
+              <td>종료 결과의 <code>result.denied_actions</code> 수집</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-purple">OpenCode 2</span></td>
+              <td><code>plan</code> · <code>auto</code> · <code>full</code></td>
+              <td><code>--agent plan|build</code> + <code>opencode.json(c)</code> 에이전트 규칙</td>
+              <td><span class="badge b-rose">미지원</span> (비대화형)</td>
+              <td>오류 난 <code>tool_use</code>에서 권한 거부 패턴 감지 (일반 <code>EACCES</code>/SSH 제외)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <span><strong>Figure 2.</strong> Claude Code 실시간 도구 승인 시퀀스 &amp; 축약 입력 강제 열람 보호(<code>FULL_INPUT_REQUIRED</code>)</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 320" role="img" aria-label="Claude Code 실시간 도구 승인 시퀀스">
+          <defs>
+            <marker id="p-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-amber)" />
+            </marker>
+            <marker id="p-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-blue)" />
+            </marker>
+            <marker id="p-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-green)" />
+            </marker>
+          </defs>
+
+          <!-- Lifelines -->
+          <rect x="30" y="16" width="210" height="38" rx="8" fill="var(--accent-amber-bg)" stroke="var(--accent-amber-bd)" />
+          <text x="135" y="40" text-anchor="middle" fill="var(--accent-amber)" font-size="12.5" font-weight="700">Claude CLI (stdin 열린 상태)</text>
+          <line x1="135" y1="54" x2="135" y2="306" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+
+          <rect x="400" y="16" width="280" height="38" rx="8" fill="var(--bg-subtle)" stroke="var(--accent-blue-bd)" />
+          <text x="540" y="40" text-anchor="middle" fill="var(--accent-blue)" font-size="12.5" font-weight="700">Baton Server (runner.js · index.js)</text>
+          <line x1="540" y1="54" x2="540" y2="306" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+
+          <rect x="830" y="16" width="220" height="38" rx="8" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" />
+          <text x="940" y="40" text-anchor="middle" fill="var(--accent-green)" font-size="12.5" font-weight="700">PC / 모바일 UI (app.js)</text>
+          <line x1="940" y1="54" x2="940" y2="306" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+
+          <!-- Step 1 -->
+          <line x1="135" y1="84" x2="536" y2="84" stroke="var(--accent-amber)" stroke-width="2" marker-end="url(#p-amber)" />
+          <text x="336" y="76" text-anchor="middle" fill="var(--text)" font-size="11" class="mono">stdout: control_request (can_use_tool)</text>
+          <text x="336" y="98" text-anchor="middle" fill="var(--text-dim)" font-size="10">tool_name · input · permission_suggestions · suppress_always_allow_rule</text>
+
+          <!-- Step 2 -->
+          <line x1="540" y1="130" x2="936" y2="130" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#p-blue)" />
+          <text x="738" y="122" text-anchor="middle" fill="var(--text)" font-size="11" class="mono">SSE { t: 'approval', inputTruncated } + Web Push</text>
+          <text x="738" y="144" text-anchor="middle" fill="var(--text-dim)" font-size="10">4,000자/깊이4 초과 시 inputTruncated=true → 허용 버튼 잠금</text>
+
+          <!-- Step 3 (Optional full input) -->
+          <rect x="556" y="158" width="372" height="44" rx="6" fill="var(--accent-rose-bg)" stroke="var(--accent-rose-bd)" />
+          <text x="742" y="176" text-anchor="middle" fill="var(--accent-rose)" font-size="11" font-weight="700">입력 축약 시 필수 단계 (미열람 승인 → 409 FULL_INPUT_REQUIRED)</text>
+          <text x="742" y="193" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">GET /api/runs/:id/approval/:requestId → fullInputViewed = true</text>
+
+          <!-- Step 4 -->
+          <line x1="940" y1="228" x2="544" y2="228" stroke="var(--accent-green)" stroke-width="2" marker-end="url(#p-green)" />
+          <text x="742" y="220" text-anchor="middle" fill="var(--text)" font-size="11" class="mono">POST /api/runs/:id/approval { behavior, scope, destination }</text>
+          <text x="742" y="242" text-anchor="middle" fill="var(--text-dim)" font-size="10">scope: once | session | always(local/project/userSettings) | deny</text>
+
+          <!-- Step 5 -->
+          <line x1="540" y1="274" x2="139" y2="274" stroke="var(--accent-green)" stroke-width="2" marker-end="url(#p-green)" />
+          <text x="336" y="266" text-anchor="middle" fill="var(--text)" font-size="11" class="mono">stdin: control_response (allow + updatedPermissions / deny)</text>
+          <text x="336" y="288" text-anchor="middle" fill="var(--text-dim)" font-size="10">처리된 tool_use_id 기록(중복 거부 배너 방지) + SSE approval_done</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 3: MCP ASK BRIDGE -->
+    <section id="ask-bridge">
+      <div class="sec-head">
+        <h2><span class="sec-num">03</span> 구조화 질문 브릿지 (<code>mcp-ask.js</code> vs 네이티브 제어)</h2>
+      </div>
+      <p class="sec-desc">
+        AI가 사용자에게 객관식 선택지를 물을 때, stdin 제어 채널이 없는 Codex·OpenCode에서는 Baton이 내장 stdio MCP 서버(<code>server/mcp-ask.js</code>)를 실행 시점에 자동 주입해 <strong>타임아웃 없는 비블로킹 질문</strong>을 구현합니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <span><strong>Figure 3.</strong> Codex · OpenCode <code>baton_ask</code> 비블로킹 질문 시퀀스 (192-bit 원샷 토큰 격리)</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 300" role="img" aria-label="MCP Ask 비블로킹 질문 브릿지 시퀀스">
+          <defs>
+            <marker id="a-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-purple)" />
+            </marker>
+            <marker id="a-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-cyan)" />
+            </marker>
+            <marker id="a-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-green)" />
+            </marker>
+          </defs>
+
+          <!-- 4 actors -->
+          <rect x="16" y="14" width="210" height="40" rx="8" fill="var(--bg-subtle)" stroke="var(--accent-green-bd)" />
+          <text x="121" y="38" text-anchor="middle" fill="var(--accent-green)" font-size="12" font-weight="700">Codex / OpenCode CLI</text>
+          <line x1="121" y1="54" x2="121" y2="286" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+
+          <rect x="276" y="14" width="226" height="40" rx="8" fill="var(--accent-purple-bg)" stroke="var(--accent-purple-bd)" />
+          <text x="389" y="38" text-anchor="middle" fill="var(--accent-purple)" font-size="12" font-weight="700">mcp-ask.js (stdio 자식)</text>
+          <line x1="389" y1="54" x2="389" y2="286" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+
+          <rect x="556" y="14" width="234" height="40" rx="8" fill="var(--bg-subtle)" stroke="var(--accent-cyan-bd)" />
+          <text x="673" y="38" text-anchor="middle" fill="var(--accent-cyan)" font-size="12" font-weight="700">Baton 127.0.0.1 + SQLite</text>
+          <line x1="673" y1="54" x2="673" y2="286" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+
+          <rect x="844" y="14" width="220" height="40" rx="8" fill="var(--bg-subtle)" stroke="var(--accent-blue-bd)" />
+          <text x="954" y="38" text-anchor="middle" fill="var(--accent-blue)" font-size="12" font-weight="700">브라우저 / 모바일 UI</text>
+          <line x1="954" y1="54" x2="954" y2="286" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+
+          <!-- Step 1: Boot & Ready -->
+          <line x1="121" y1="84" x2="385" y2="84" stroke="var(--accent-purple)" stroke-width="1.8" marker-end="url(#a-purple)" />
+          <text x="253" y="77" text-anchor="middle" fill="var(--text-muted)" font-size="10.5" class="mono">tools/list (기동 시 토큰 파일 즉시 unlink)</text>
+          <line x1="389" y1="98" x2="669" y2="98" stroke="var(--accent-cyan)" stroke-width="1.8" marker-end="url(#a-cyan)" />
+          <text x="529" y="91" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">POST /api/internal/ask { ready: true }</text>
+
+          <!-- Step 2: ask_user -->
+          <line x1="121" y1="136" x2="385" y2="136" stroke="var(--accent-purple)" stroke-width="2" marker-end="url(#a-purple)" />
+          <text x="253" y="129" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="600" class="mono">tools/call: ask_user(1~4문항)</text>
+          <line x1="389" y1="152" x2="669" y2="152" stroke="var(--accent-cyan)" stroke-width="2" marker-end="url(#a-cyan)" />
+          <text x="529" y="145" text-anchor="middle" fill="var(--text)" font-size="10" class="mono">Bearer &lt;192-bit&gt; { questions }</text>
+          <line x1="673" y1="168" x2="950" y2="168" stroke="var(--accent-cyan)" stroke-width="2" marker-end="url(#a-cyan)" />
+          <text x="812" y="161" text-anchor="middle" fill="var(--text)" font-size="10.5">SSE ask(mode:'turn') + Web Push</text>
+
+          <!-- Step 3: Non-blocking return -->
+          <line x1="389" y1="202" x2="125" y2="202" stroke="var(--accent-purple)" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#a-purple)" />
+          <text x="253" y="195" text-anchor="middle" fill="var(--accent-purple)" font-size="10.5" font-weight="700">즉시 반환: "UI 표시 완료, 턴을 종료하세요"</text>
+          <text x="253" y="216" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">MCP 15초 타임아웃 방지 → 턴 종료 시 pending_ask DB 영속화</text>
+
+          <!-- Step 4: User answers as next turn -->
+          <line x1="954" y1="254" x2="677" y2="254" stroke="var(--accent-green)" stroke-width="2" marker-end="url(#a-green)" />
+          <text x="814" y="247" text-anchor="middle" fill="var(--accent-green)" font-size="10.5" font-weight="700" class="mono">POST /api/run (askRequestId 포함)</text>
+          <text x="814" y="268" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">ID 불일치 시 409 STALE_ASK · 스폰 성공 후 pending_ask 삭제</text>
+        </svg>
+      </div>
+
+      <div class="callout cyan" style="margin-top:14px;">
+        <h4>Antigravity 및 폴백 처리 (<code>public/choice-parser.js</code>)</h4>
+        <p><code>agy</code>는 SDK 제어·<code>baton_ask</code>를 주입하지 않으며, 클라이언트 <code>choice-parser.js</code>가 응답 텍스트에서 번호 매긴 질문·선택지를 추출해 빠른 응답 카드(<code>textAskCard</code>)를 구성합니다. <code>ask_mcp_at</code>가 기록된 세션에서는 오탐을 막기 위해 엄격 모드(<code>askMcpStrict</code>)로 동작합니다.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 4: MOBILE PWA & WEB PUSH -->
+    <section id="pwa-push">
+      <div class="sec-head">
+        <h2><span class="sec-num">04</span> 모바일 PWA · Web Push 알림 아키텍처</h2>
+      </div>
+      <p class="sec-desc">
+        <code>server/push.js</code>는 SQLite <code>kv.vapid</code>에 VAPID 키쌍을 자동 생성·저장하고, <code>public/sw.js</code>와 협력해 PC·모바일 간 중복 없는 알림을 전달합니다.
+      </p>
+
+      <div class="grid-2">
+        <div class="callout blue">
+          <h4>VAPID · 전송 · 자동 정리 (<code>server/push.js</code>)</h4>
+          <ul>
+            <li><strong>Apple Push 호환 Subject</strong>: Tailscale 접속 시 캡처한 <code>https://*.ts.net</code>(<code>kv.public_origin</code>)을 우선 사용하고, 없으면 <code>https://github.com/SongKye/baton</code>을 사용(<code>mailto:...@localhost</code> 403 회피).</li>
+            <li><strong>재시도 &amp; 만료 정리</strong>: 네트워크 오류 시 2s→4s 간격 최대 3회 재시도, HTTP <code>404/410</code> 응답 구독은 <code>push_subs</code>에서 즉시 삭제.</li>
+            <li><strong>뮤트 규칙</strong>: <code>notifyOnRunDone=false</code>, 세션 <code>notify &lt; 0</code>, 프로젝트 <code>muted=1</code>(하위 폴더 포함) 시 자동 억제.</li>
+          </ul>
+        </div>
+        <div class="callout green">
+          <h4>iOS · Android · Desktop 분기 (<code>public/sw.js</code>)</h4>
+          <ul>
+            <li><strong>iOS 16.4+</strong>: 홈 화면에 추가된 Standalone PWA에서만 푸시 구독 가능.</li>
+            <li><strong>모바일 SW</strong>: 잠금/백그라운드 상태에서도 iOS가 <code>focused</code>를 오보고해 구독을 취소하는 것을 막기 위해 <strong>항상 <code>showNotification()</code> 호출</strong>.</li>
+            <li><strong>데스크톱 SW</strong>: 활성 탭에 <code>MessageChannel</code>(<code>desk-cards?</code>, 400ms) 질의 후 탭 자체 알림이 켜져 있으면 SW 푸시 중복 억제.</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3 class="subsec">Web Push 트리거 8종 매트릭스</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>알림 종류 (<code>kind</code>)</th>
+              <th>발생 모듈</th>
+              <th>발송 조건 · 중복 억제 규칙</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>ask</code> / <code>approval</code></td><td><code>server/index.js</code></td><td><code>run.listeners.size === 0</code> (보고 있는 화면이 없을 때) + 뮤트 아님</td></tr>
+            <tr><td><code>run_done</code> / <code>run_error</code></td><td><code>server/index.js</code></td><td><code>notifyOnRunDone</code> &amp;&amp; 미관찰 상태 &amp;&amp; <code>!(ok &amp;&amp; deferredAsk)</code> (MCP 질문 직후 이중 알림 차단)</td></tr>
+            <tr><td><code>watch_done</code></td><td><code>server/watch.js</code></td><td>외부 PC 터미널 세션이 Quiet-Window 뒤 종료 &amp;&amp; Baton 자체 <code>run_end</code> 후 60초 초과</td></tr>
+            <tr><td><code>routine_done</code> / <code>paused</code> / <code>error</code></td><td><code>server/routines.js</code></td><td>루틴 완료·실패·승인 대기·충돌 정지·루프 한도 등 (<code>/#/routines/run/:id</code> 딥링크)</td></tr>
+            <tr><td><code>scheduled</code></td><td><code>server/schedule.js</code></td><td>예약 메시지(시간/한도 리셋) 발송 직후</td></tr>
+            <tr><td><code>compat</code> / <code>test</code></td><td><code>compat-watch.js</code> / <code>index.js</code></td><td>주간 CLI 호환성 점검 주의 항목 발견 시 / 설정 화면 푸시 테스트</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 5: HARDENING & FILES -->
+    <section id="hardening">
+      <div class="sec-head">
+        <h2><span class="sec-num">05</span> 보안 하드닝 체크리스트 &amp; 파일 지도</h2>
+      </div>
+
+      <div class="grid-3">
+        <div class="callout">
+          <h4>경로 탈출 · 심볼릭 링크 차단</h4>
+          <p><code>resolveCwd</code>·<code>dirs/browse</code>·<code>mention</code>은 <code>realpath()</code>로 <code>HOME</code> 내부를 강제하고, 설정 편집기(<code>permissions.js</code>)는 허용 목록 파일·512KB 제한·<code>.bak</code> 백업·원자적 rename만 허용합니다.</p>
+        </div>
+        <div class="callout amber">
+          <h4>XSS · 이미지 샌드박싱</h4>
+          <p>모든 마크다운은 <code>DOMPurify</code>(<code>RETURN_DOM: true</code>)로 정화하며, Claude 대화 내 이미지는 <code>CSP: default-src 'none'; sandbox</code> + <code>nosniff</code> 헤더로 서빙합니다.</p>
+        </div>
+        <div class="callout purple">
+          <h4>Codex 비신뢰 프로젝트 방어</h4>
+          <p><code>readCodexSandboxConfig()</code>는 <code>trust_level = "trusted"</code>가 아닌 저장소의 <code>.codex/config.toml</code>이 샌드박스를 완화하거나 네트워크를 여는 것을 차단하며, 프로토타입 오염 방지 TOML 파서를 씁니다.</p>
+        </div>
+      </div>
+
+      <h3 class="subsec">핵심 파일 책임 지도</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>파일</th>
+              <th>핵심 책임</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>server/listener.js</code></td><td>OS별 포트 레인(<code>7420</code>/<code>7421</code>), SHA-256 인스턴스 중복 감지(<code>/api/instance</code>), 원자적 포트 저장</td></tr>
+            <tr><td><code>server/auth.js</code></td><td><code>isLoopback</code>, <code>isLocal</code>, Tailscale 로그인 화이트리스트, <code>sameSiteHost</code>(DNS Rebinding/Origin), <code>jsonOrReadOnly</code>(CSRF)</td></tr>
+            <tr><td><code>server/permissions.js</code></td><td>4대 CLI 권한 카탈로그, 인자 빌더, Codex 계층 신뢰 파서, 허용 목록 설정 편집기, 사후 거부 감지기</td></tr>
+            <tr><td><code>server/runner.js</code> · <code>server/mcp-ask.js</code></td><td>Claude 실시간 승인/질문 제어 프로토콜, Codex/OpenCode <code>baton_ask</code> 192-bit 토큰 주입 및 원샷 파일 unlink</td></tr>
+            <tr><td><code>server/setup.js</code> · <code>ports.js</code> · <code>qr.js</code></td><td><code>tailscale serve</code> 대시보드(8443)·개발 포트 HTTPS 공유, 제로 의존성 로컬 SVG QR 생성</td></tr>
+            <tr><td><code>server/push.js</code> · <code>public/sw.js</code></td><td>VAPID 키 생성·전송·재시도·404/410 정리, iOS/Android/Desktop 분기 서비스 워커</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>
+      <span>Baton Security, Permissions &amp; Remote Access Reference · Source: <code>server/auth.js</code>, <code>server/permissions.js</code>, <code>server/mcp-ask.js</code>, <code>server/push.js</code></span>
+      <span><a href="./" target="_top">← 문서 허브</a> · <a href="./#doc=mcp-skills-architecture.html" target="_top">MCP &amp; Skills 아키텍처</a> · <a href="./#doc=extensions-architecture.html" target="_top">확장 아키텍처</a></span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('themeToggle');
+      if (!btn) return;
+      function syncLabel() {
+        var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        btn.textContent = cur === 'dark' ? '라이트 모드' : '다크 모드';
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        var next = cur === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('baton-docs-theme', next); } catch (_) {}
+        syncLabel();
+      });
+    })();
+  </script>
+</body>
+</html>

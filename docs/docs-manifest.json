@@ -35,13 +35,22 @@
       "tags": ["core", "diagram", "interactive"]
     },
     {
-      "path": "extensions-architecture.html",
+      "path": "system-design-map.html",
       "category": "architecture",
-      "title": "Baton 확장 아키텍처 가이드",
-      "summary": "통합 interceptApi 원리, 5개 확장 소켓 레퍼런스, window.BatonExt UI 슬롯 배치 및 적용 경계",
+      "title": "설계 원칙 · Zero-Build 구조 · 데이터 저장소 지도",
+      "summary": "Zero-Build와 5개 의존성 선택 이유, 비목표 경계, data/baton.db 18개 테이블, 5개 저장 영역 및 전체 모듈 지도",
       "format": "html",
       "lang": "ko",
-      "tags": ["extensions", "interceptApi", "diagram"]
+      "tags": ["core", "storage", "sqlite", "diagram"]
+    },
+    {
+      "path": "cli-runtime-architecture.html",
+      "category": "architecture",
+      "title": "멀티 CLI 런타임 · 세션 수집 · Handoff 아키텍처",
+      "summary": "4대 CLI 어댑터 비교, 1턴 실행·SSE 스트리밍 흐름, 외부 터미널 감지·Quiet-Window 워처, 48KB 예산 Handoff 구조",
+      "format": "html",
+      "lang": "ko",
+      "tags": ["runner", "cli", "handoff", "diagram"]
     },
     {
       "path": "shared-memory.html",
@@ -60,6 +69,42 @@
       "format": "html",
       "lang": "ko",
       "tags": ["worktree", "git", "architecture", "diagram"]
+    },
+    {
+      "path": "routines-architecture.html",
+      "category": "architecture",
+      "title": "Routines · 예약 실행 아키텍처 가이드",
+      "summary": "다단계 워크플로우·VERDICT 루프·커밋 고정 승인 게이트·9종 복구 모드와 한도 리셋 기반 예약 실행 엔진 구조",
+      "format": "html",
+      "lang": "ko",
+      "tags": ["routines", "schedule", "workflow", "diagram"]
+    },
+    {
+      "path": "security-remote-architecture.html",
+      "category": "architecture",
+      "title": "보안 · 권한 승인 · 원격/모바일 접속 아키텍처",
+      "summary": "5단 요청 게이트(Loopback·Tailscale·CSRF), Claude 실시간 승인·mcp-ask 질문 브릿지, iOS/Android PWA Web Push 구조",
+      "format": "html",
+      "lang": "ko",
+      "tags": ["security", "permissions", "tailscale", "push", "diagram"]
+    },
+    {
+      "path": "mcp-skills-architecture.html",
+      "category": "architecture",
+      "title": "MCP & Skills 통합 관리 아키텍처",
+      "summary": "4대 CLI 설정 포맷 통합, Zero-AI 파서·읽기 전용 프로브·시크릿 비노출 복사, Greedy Set-Cover 스킬 배치 구조",
+      "format": "html",
+      "lang": "ko",
+      "tags": ["mcp", "skills", "probe", "diagram"]
+    },
+    {
+      "path": "extensions-architecture.html",
+      "category": "architecture",
+      "title": "Baton 확장 아키텍처 가이드",
+      "summary": "통합 interceptApi 원리, 5개 확장 소켓 레퍼런스, window.BatonExt UI 슬롯 배치 및 적용 경계",
+      "format": "html",
+      "lang": "ko",
+      "tags": ["extensions", "interceptApi", "diagram"]
     },
     {
       "path": "extensions.md",

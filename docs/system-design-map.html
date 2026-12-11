@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Baton 설계 원칙 · Zero-Build 구조 · 데이터 저장소 지도</title>
+  <script>
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search).get('theme');
+        var saved = localStorage.getItem('baton-docs-theme') || localStorage.getItem('baton-ext-doc-theme');
+        var theme = (q === 'light' || q === 'dark') ? q
+          : (saved === 'light' || saved === 'dark') ? saved
+          : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --bg: #0c0f16;
+      --bg-elev: #131824;
+      --bg-card: #161c2a;
+      --bg-subtle: #1c2436;
+      --bg-code: #0f1420;
+      --border: #273147;
+      --border-strong: #3a4866;
+
+      --text: #e6ecf8;
+      --text-muted: #9aa7c0;
+      --text-dim: #73829e;
+
+      --accent-green: #34d399;
+      --accent-green-bg: rgba(52, 211, 153, 0.12);
+      --accent-green-bd: rgba(52, 211, 153, 0.38);
+
+      --accent-blue: #60a5fa;
+      --accent-blue-bg: rgba(96, 165, 250, 0.12);
+      --accent-blue-bd: rgba(96, 165, 250, 0.38);
+
+      --accent-purple: #a78bfa;
+      --accent-purple-bg: rgba(167, 139, 250, 0.12);
+      --accent-purple-bd: rgba(167, 139, 250, 0.38);
+
+      --accent-amber: #fbbf24;
+      --accent-amber-bg: rgba(251, 191, 36, 0.12);
+      --accent-amber-bd: rgba(251, 191, 36, 0.38);
+
+      --accent-cyan: #22d3ee;
+      --accent-cyan-bg: rgba(34, 211, 238, 0.12);
+      --accent-cyan-bd: rgba(34, 211, 238, 0.38);
+
+      --accent-rose: #fb7185;
+      --accent-rose-bg: rgba(251, 113, 133, 0.12);
+      --accent-rose-bd: rgba(251, 113, 133, 0.38);
+
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+      --radius: 14px;
+      --radius-sm: 9px;
+    }
+
+    [data-theme="light"] {
+      --bg: #f6f8fc;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-subtle: #eef2f9;
+      --bg-code: #f1f5fb;
+      --border: #d8e0ef;
+      --border-strong: #b8c6de;
+
+      --text: #141c2e;
+      --text-muted: #4b5973;
+      --text-dim: #6e7d99;
+
+      --accent-green: #059669;
+      --accent-green-bg: rgba(5, 150, 105, 0.10);
+      --accent-green-bd: rgba(5, 150, 105, 0.35);
+
+      --accent-blue: #2563eb;
+      --accent-blue-bg: rgba(37, 99, 235, 0.09);
+      --accent-blue-bd: rgba(37, 99, 235, 0.35);
+
+      --accent-purple: #7c3aed;
+      --accent-purple-bg: rgba(124, 58, 237, 0.09);
+      --accent-purple-bd: rgba(124, 58, 237, 0.35);
+
+      --accent-amber: #b45309;
+      --accent-amber-bg: rgba(217, 119, 6, 0.10);
+      --accent-amber-bd: rgba(217, 119, 6, 0.35);
+
+      --accent-cyan: #0891b2;
+      --accent-cyan-bg: rgba(8, 145, 178, 0.10);
+      --accent-cyan-bd: rgba(8, 145, 178, 0.35);
+
+      --accent-rose: #e11d48;
+      --accent-rose-bg: rgba(225, 29, 72, 0.09);
+      --accent-rose-bd: rgba(225, 29, 72, 0.35);
+
+      --shadow: 0 6px 22px rgba(20, 28, 46, 0.07);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent-cyan);
+      box-shadow: 0 0 0 4px var(--accent-cyan-bg);
+    }
+    .nav-links {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .nav-links a {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 13px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      transition: all 0.15s ease;
+    }
+    .nav-links a:hover {
+      color: var(--text);
+      background: var(--bg-subtle);
+      border-color: var(--border);
+    }
+    .theme-btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--border-strong); }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+
+    header.doc-head {
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 36px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      color: var(--accent-cyan);
+      background: var(--accent-cyan-bg);
+      border: 1px solid var(--accent-cyan-bd);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(26px, 3.4vw, 36px);
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+    }
+    .subtitle {
+      margin: 0;
+      font-size: 15.5px;
+      color: var(--text-muted);
+      max-width: 860px;
+    }
+
+    .principles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+      margin-top: 24px;
+    }
+    .principle-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .principle-card .kicker {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 5px;
+    }
+    .principle-card h3 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+    }
+    .principle-card p {
+      margin: 0;
+      font-size: 13.2px;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+
+    section {
+      margin-top: 52px;
+      scroll-margin-top: 72px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    h3.subsec {
+      margin: 26px 0 10px;
+      font-size: 16.5px;
+      letter-spacing: -0.015em;
+    }
+    .sec-num {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      background: var(--accent-cyan-bg);
+      border: 1px solid var(--accent-cyan-bd);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .sec-desc {
+      margin: 0 0 18px;
+      font-size: 14.5px;
+      color: var(--text-muted);
+    }
+
+    .diagram-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+      overflow-x: auto;
+      margin-top: 14px;
+    }
+    .diagram-caption {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    svg.arch {
+      display: block;
+      width: 100%;
+      height: auto;
+      min-width: 820px;
+      font-family: var(--font-sans);
+    }
+    svg.arch text.mono { font-family: var(--font-mono); }
+
+    .table-wrap {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+      margin-top: 16px;
+      box-shadow: var(--shadow);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.4px;
+      min-width: 720px;
+    }
+    th, td {
+      text-align: left;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    thead th {
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-weight: 700;
+      font-size: 12.4px;
+      white-space: nowrap;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: color-mix(in srgb, var(--bg-subtle) 45%, transparent); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.87em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1.5px 5px;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .b-green { color: var(--accent-green); background: var(--accent-green-bg); border-color: var(--accent-green-bd); }
+    .b-blue { color: var(--accent-blue); background: var(--accent-blue-bg); border-color: var(--accent-blue-bd); }
+    .b-purple { color: var(--accent-purple); background: var(--accent-purple-bg); border-color: var(--accent-purple-bd); }
+    .b-amber { color: var(--accent-amber); background: var(--accent-amber-bg); border-color: var(--accent-amber-bd); }
+    .b-cyan { color: var(--accent-cyan); background: var(--accent-cyan-bg); border-color: var(--accent-cyan-bd); }
+    .b-rose { color: var(--accent-rose); background: var(--accent-rose-bg); border-color: var(--accent-rose-bd); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .callout {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent-cyan);
+      border-radius: var(--radius-sm);
+      padding: 15px 18px;
+      font-size: 13.4px;
+    }
+    .callout.rose { border-left-color: var(--accent-rose); }
+    .callout.green { border-left-color: var(--accent-green); }
+    .callout h4 {
+      margin: 0 0 6px;
+      font-size: 14.2px;
+    }
+    .callout ul {
+      margin: 6px 0 0;
+      padding-left: 18px;
+      color: var(--text-muted);
+    }
+    .callout li { margin-bottom: 4px; }
+
+    a { color: var(--accent-blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    footer {
+      margin-top: 64px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--text-dim);
+      font-size: 12.8px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    @media print {
+      .topbar, .theme-btn { display: none; }
+      body { background: #fff; color: #111; }
+      .diagram-card, .table-wrap { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="topbar" aria-label="문서 탐색">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Baton 설계 원칙 · 데이터 지도</span>
+      </div>
+      <div class="nav-links">
+        <a href="#decisions">설계 결정 (Why)</a>
+        <a href="#storage-map">저장소 지도</a>
+        <a href="#db-tables">baton.db 18테이블</a>
+        <a href="#module-map">코드베이스 지도</a>
+        <button class="theme-btn" id="themeToggle" type="button">테마 전환</button>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <!-- ============================================================ HEADER -->
+    <header class="doc-head">
+      <div class="eyebrow">Design Decisions · Zero-Build Runtime · Storage &amp; Module Map</div>
+      <h1>Baton 설계 원칙 · Zero-Build 구조 · 데이터 저장소 지도</h1>
+      <p class="subtitle">
+        <strong>"Baton은 왜 이렇게 만들었고, 어떤 파일이 어디에 저장되며, 어느 모듈을 열면 무엇을 고칠 수 있는지"</strong>를
+        한 장에 정리한 시스템 레퍼런스입니다. 세부 서브시스템은 하단 링크의 개별 아키텍처 문서와 연결됩니다.
+      </p>
+
+      <div class="principles">
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-cyan);">01 · Zero-Build &amp; 5 Deps</div>
+          <h3>번들러 0 · 외부 의존성 딱 5개</h3>
+          <p><code>Node &gt;= 22.13</code> 내장 <code>node:http</code>·<code>node:sqlite</code>와 순수 ES Module 프론트엔드로 구동합니다. 서버 런타임 외부 패키지는 <code>web-push</code> 1개뿐입니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-green);">02 · Local-First &amp; Non-Destructive</div>
+          <h3>클라우드 무전송 · 원본 비파괴</h3>
+          <p>대화 원본은 각 CLI 디렉터리에 그대로 두고 읽기 전용으로 인덱싱합니다. Baton 전용 데이터는 설치 폴더의 <code>data/baton.db</code>와 프로젝트의 <code>.baton/</code>에 격리됩니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-blue);">03 · Login-Shell Hydration</div>
+          <h3>터미널 환경 자동 상속 (env.js)</h3>
+          <p>기동 시 로그인 셸 환경을 1회 흡수해 <code>PATH</code>·프록시·Bedrock/Vertex·<code>CLAUDE_CONFIG_DIR</code> 설정이 데스크톱 아이콘/자동 시작에서도 동일하게 동작합니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-purple);">04 · Modular Architecture Docs</div>
+          <h3>관심사별 독립 서브시스템</h3>
+          <p>실행기 · 공유 메모리 · Worktree · Routines · 보안/원격 · MCP/Skills · Extensions가 명확한 파일과 DB 테이블 경계로 나뉘어 있습니다.</p>
+        </div>
+      </div>
+    </header>
+
+    <!-- ============================================================ SEC 1: DESIGN DECISIONS & NON-GOALS -->
+    <section id="decisions">
+      <div class="sec-head">
+        <h2><span class="sec-num">01</span> 핵심 설계 결정 (Why) &amp; 비목표 경계</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>설계 선택</th>
+              <th>택한 방식</th>
+              <th>배제한 대안 &amp; 이유</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>프론트엔드 스택</strong></td>
+              <td>순수 HTML/CSS/ES Modules (<code>public/</code>) + 4개 브라우저 벤더 파일 직접 서빙(<code>marked</code>, <code>dompurify</code>, <code>@xterm/xterm</code>, <code>addon-fit</code>)</td>
+              <td>React/Vite/Webpack 번들러 배제 → 설치 시 빌드 단계·네이티브 컴파일 없이 <code>git pull</code> 즉시 실행·업데이트 가능</td>
+            </tr>
+            <tr>
+              <td><strong>데이터베이스</strong></td>
+              <td>Node 22 내장 <code>node:sqlite</code> (<code>DatabaseSync</code>, WAL 모드)</td>
+              <td>외부 DB 서버·<code>better-sqlite3</code> C++ 애드온 배제 → macOS/Linux/WSL/Windows 전 플랫폼 네이티브 빌드 오류 제거</td>
+            </tr>
+            <tr>
+              <td><strong>AI 실행 방식</strong></td>
+              <td>설치된 로컬 CLI 프로세스 직접 스폰(<code>server/runner.js</code>)</td>
+              <td>LLM API 직접 프록시 배제 → 사용자 구독 한도·커스텀 게이트웨이·도구 생태계(MCP/스킬/샌드박스)를 100% 재사용</td>
+            </tr>
+            <tr>
+              <td><strong>원격 접속 &amp; 인증</strong></td>
+              <td><code>127.0.0.1</code> 바인딩 + <code>tailscale serve</code> HTTPS 위임</td>
+              <td>공개 포트 포워딩·자체 비밀번호 로그인 배제 → 인터넷 노출 면적을 없애고 개인 Tailnet 신원으로 인증 통합</td>
+            </tr>
+            <tr>
+              <td><strong>세션 저장 전략</strong></td>
+              <td>각 CLI 원본(JSONL/SQLite/Protobuf) 증분 읽기 + <code>baton.db</code> 오버레이</td>
+              <td>대화 전체 DB 복제 배제 → PC 터미널에서 하던 작업과 Baton에서 하던 작업이 단일 진실 소스(SoT)로 즉시 동기화</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid-2">
+        <div class="callout rose">
+          <h4>Baton이 의도적으로 하지 않는 것 (Non-Goals)</h4>
+          <ul>
+            <li>대화 내용이나 코드를 외부 클라우드 서버에 업로드·저장하지 않습니다.</li>
+            <li>사용자 대신 LLM 모델 API 키를 중계하거나 자체 요금제를 과금하지 않습니다.</li>
+            <li>워크트리 삭제/실패 시 원본 저장소 폴더로 조용히 폴백 실행하지 않습니다.</li>
+            <li>백그라운드 크론(반복 스케줄)으로 사용자 인지 없이 코드를 자동 수정하지 않습니다.</li>
+          </ul>
+        </div>
+        <div class="callout green">
+          <h4>런타임 의존성 전체 목록 (<code>package.json</code> · 총 5개, <code>devDependencies</code> 0개)</h4>
+          <ul>
+            <li><strong>서버 (1):</strong> <code>web-push</code> — VAPID Web Push 전송</li>
+            <li><strong>브라우저 <code>/vendor/*</code> (4):</strong> <code>marked</code>(마크다운), <code>dompurify</code>(XSS 정화), <code>@xterm/xterm</code> + <code>@xterm/addon-fit</code>(웹 터미널)</li>
+            <li><strong>보조 스크립트:</strong> <code>server/pty-helper.py</code> (POSIX PTY 브릿지)</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 2: STORAGE MAP -->
+    <section id="storage-map">
+      <div class="sec-head">
+        <h2><span class="sec-num">02</span> 전체 파일시스템 · 데이터 저장소 지도</h2>
+      </div>
+      <p class="sec-desc">
+        Baton은 홈 디렉터리에 <code>~/.baton/</code>을 만들지 않습니다. 모든 영속 상태는 설치 루트의 <strong><code>&lt;BATON_ROOT&gt;/data/</code></strong>와 각 프로젝트의 <strong><code>&lt;project&gt;/.baton/</code></strong>에 명확히 나뉘어 저장됩니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <span><strong>Figure 1.</strong> 5개 물리 저장 영역과 소유 모듈 지도</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 356" role="img" aria-label="Baton 전체 데이터 저장소 지도">
+          <!-- Box 1: BATON_ROOT/data -->
+          <rect x="16" y="18" width="334" height="320" rx="11" fill="var(--bg-subtle)" stroke="var(--accent-cyan-bd)" />
+          <text x="32" y="42" fill="var(--accent-cyan)" font-size="12" font-weight="700" class="mono">1. &lt;BATON_ROOT&gt;/data/ (DATA_DIR)</text>
+          <text x="32" y="60" fill="var(--text-dim)" font-size="10.5">Baton 영속 데이터 · 캐시 · 백업</text>
+
+          <rect x="30" y="74" width="306" height="62" rx="7" fill="var(--accent-cyan-bg)" stroke="var(--accent-cyan-bd)" />
+          <text x="42" y="94" fill="var(--accent-cyan)" font-size="11.5" font-weight="700" class="mono">baton.db (+ -wal, -shm)</text>
+          <text x="42" y="111" fill="var(--text-muted)" font-size="10">7개 모듈 · 18개 테이블 (설정/메타/메모리/루틴/</text>
+          <text x="42" y="125" fill="var(--text-muted)" font-size="10">워크트리/링크/휴지통/예약/푸시구독/VAPID)</text>
+
+          <rect x="30" y="146" width="306" height="178" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="42" y="166" fill="var(--text)" font-size="10.5" class="mono">usage-cache.json</text>
+          <text x="178" y="166" fill="var(--text-dim)" font-size="10">31일 토큰·MCP·스킬 캐시</text>
+          <text x="42" y="188" fill="var(--text)" font-size="10.5" class="mono">listener-&lt;os&gt;.json</text>
+          <text x="178" y="188" fill="var(--text-dim)" font-size="10">OS별 바인딩 포트 기억</text>
+          <text x="42" y="210" fill="var(--text)" font-size="10.5" class="mono">compat-remote.json</text>
+          <text x="178" y="210" fill="var(--text-dim)" font-size="10">CLI 호환성 매트릭스 캐시</text>
+          <text x="42" y="232" fill="var(--text)" font-size="10.5" class="mono">uploads/YYYY-MM-DD/</text>
+          <text x="178" y="232" fill="var(--text-dim)" font-size="10">첨부 이미지 (Claude/Codex)</text>
+          <text x="42" y="254" fill="var(--text)" font-size="10.5" class="mono">skill-backups/</text>
+          <text x="178" y="254" fill="var(--text-dim)" font-size="10">스킬 수정·삭제 30일 백업</text>
+          <text x="42" y="276" fill="var(--text)" font-size="10.5" class="mono">trash/</text>
+          <text x="178" y="276" fill="var(--text-dim)" font-size="10">소프트 삭제 세션 30일 보관</text>
+          <text x="42" y="298" fill="var(--text)" font-size="10.5" class="mono">server-logs/&lt;id&gt;.log</text>
+          <text x="178" y="298" fill="var(--text-dim)" font-size="10">개발 서버 출력 로그</text>
+
+          <!-- Box 2: Project .baton & Worktrees -->
+          <rect x="372" y="18" width="336" height="190" rx="11" fill="var(--bg-subtle)" stroke="var(--accent-purple-bd)" />
+          <text x="388" y="42" fill="var(--accent-purple)" font-size="12" font-weight="700" class="mono">2. &lt;project&gt;/.baton/ &amp; Worktrees</text>
+          <text x="388" y="60" fill="var(--text-dim)" font-size="10.5">자동 .gitignore(*) · CLI 간 공유 브릿지 파일</text>
+
+          <rect x="386" y="74" width="308" height="120" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="398" y="94" fill="var(--text)" font-size="10.5" class="mono">.baton/memory.md · memory/*.md</text>
+          <text x="398" y="110" fill="var(--text-dim)" font-size="10">Layer 2 공유 메모리 인덱스 및 토픽 파일</text>
+          <text x="398" y="130" fill="var(--text)" font-size="10.5" class="mono">.baton/sessions/*.md · handoff/*.md</text>
+          <text x="398" y="146" fill="var(--text-dim)" font-size="10">Layer 3 세션 로그 &amp; 48KB Handoff 인계 노트</text>
+          <text x="398" y="166" fill="var(--text)" font-size="10.5" class="mono">&lt;parent&gt;/&lt;repo&gt;-worktrees/&lt;slug&gt;/</text>
+          <text x="398" y="182" fill="var(--text-dim)" font-size="10">독립 Git Worktree (.env* · .baton/ 동기화 사본)</text>
+
+          <!-- Box 3: Ephemeral / Extensions -->
+          <rect x="372" y="224" width="336" height="114" rx="11" fill="var(--bg-subtle)" stroke="var(--accent-amber-bd)" />
+          <text x="388" y="248" fill="var(--accent-amber)" font-size="12" font-weight="700" class="mono">3. os.tmpdir() &amp; extensions/</text>
+          <text x="388" y="270" fill="var(--text-muted)" font-size="10.5">• <tspan font-family="var(--font-mono)" fill="var(--text)">baton-oneshot/</tspan>: 내부 AI 요약 격리 (세션 필터링)</text>
+          <text x="388" y="289" fill="var(--text-muted)" font-size="10.5">• <tspan font-family="var(--font-mono)" fill="var(--text)">baton-run-events-*/</tspan> (0o600): 20k 초과 스필오버</text>
+          <text x="388" y="308" fill="var(--text-muted)" font-size="10.5">• <tspan font-family="var(--font-mono)" fill="var(--text)">baton-ask-*.json</tspan> (0o600): OpenCode 원샷 토큰</text>
+          <text x="388" y="326" fill="var(--text-muted)" font-size="10.5">• <tspan font-family="var(--font-mono)" fill="var(--text)">&lt;BATON_ROOT&gt;/extensions/&lt;id&gt;/</tspan>: 선택적 확장</text>
+
+          <!-- Box 4: External CLI Dirs -->
+          <rect x="730" y="18" width="334" height="320" rx="11" fill="var(--bg-subtle)" stroke="var(--accent-green-bd)" />
+          <text x="746" y="42" fill="var(--accent-green)" font-size="12" font-weight="700" class="mono">4. 4대 CLI 네이티브 디렉터리</text>
+          <text x="746" y="60" fill="var(--text-dim)" font-size="10.5">세션 원본(RO) + MCP/스킬/권한 설정(RW)</text>
+
+          <rect x="744" y="74" width="306" height="56" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="756" y="94" fill="var(--accent-amber)" font-size="11" font-weight="700">Claude Code</text>
+          <text x="756" y="112" fill="var(--text-dim)" font-size="9.5" class="mono">~/.claude.json · ~/.claude/{projects,sessions,skills}</text>
+
+          <rect x="744" y="138" width="306" height="56" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="756" y="158" fill="var(--accent-green)" font-size="11" font-weight="700">OpenAI Codex</text>
+          <text x="756" y="176" fill="var(--text-dim)" font-size="9.5" class="mono">~/.codex/{config.toml,sessions,skills} · ~/.agents/</text>
+
+          <rect x="744" y="202" width="306" height="56" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="756" y="222" fill="var(--accent-blue)" font-size="11" font-weight="700">Antigravity (agy)</text>
+          <text x="756" y="240" fill="var(--text-dim)" font-size="9.5" class="mono">~/.gemini/{config,antigravity-cli/{conversations,brain}}</text>
+
+          <rect x="744" y="266" width="306" height="58" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="756" y="286" fill="var(--accent-purple)" font-size="11" font-weight="700">OpenCode 2</text>
+          <text x="756" y="304" fill="var(--text-dim)" font-size="9.5" class="mono">~/.config/opencode/ · ~/.local/share/opencode/opencode.db</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 3: BATON.DB 18 TABLES -->
+    <section id="db-tables">
+      <div class="sec-head">
+        <h2><span class="sec-num">03</span> <code>data/baton.db</code> 18개 SQLite 테이블 지도</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>소유 모듈</th>
+              <th>테이블 목록 (총 18개)</th>
+              <th>저장 데이터 요약</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>server/store.js</code> (8)</td>
+              <td><code>kv</code>, <code>session_meta</code>, <code>project_meta</code>, <code>briefs</code>, <code>push_subs</code>, <code>events</code>, <code>run_outcome</code>, <code>pending_ask</code></td>
+              <td>전역 설정·VAPID·MCP 헬스·확장 KV(<code>ext:*</code>), 세션 고정/숨김/제목/권한, 프로젝트 브리핑, 푸시 구독, 알림 인박스(≤200), 실패·질문 카드</td>
+            </tr>
+            <tr>
+              <td><code>server/memory.js</code> (3)</td>
+              <td><code>project_memory</code>, <code>project_activity</code>, <code>project_memory_state</code></td>
+              <td>L1/L2 구조화 기억 항목(Pinned/Auto), L0 실시간 활동 로그, 세션별 추출 커서</td>
+            </tr>
+            <tr>
+              <td><code>server/routines.js</code> (3)</td>
+              <td><code>routines</code>, <code>routine_runs</code>, <code>routine_run_steps</code></td>
+              <td>루틴 정의, 실행 스냅샷·커밋 고정·승인 상태, 스텝별 출력·판정 로그(30일 보존)</td>
+            </tr>
+            <tr>
+              <td><code>server/worktrees.js</code> (1)</td>
+              <td><code>worktrees</code></td>
+              <td>Baton 관리 워크트리 경로·원본 저장소·브랜치·복사된 <code>.env</code> 목록·임시 브랜치 추적</td>
+            </tr>
+            <tr>
+              <td><code>server/handoff.js</code> (1)</td>
+              <td><code>session_links</code></td>
+              <td>Handoff로 이어진 <code>from_key ↔ to_key</code> 양방향 세션 링크 및 노트 경로</td>
+            </tr>
+            <tr>
+              <td><code>server/trash.js</code> (1)</td>
+              <td><code>trash</code></td>
+              <td>휴지통으로 이동된 세션 원본 경로 및 30일 복원 메타데이터</td>
+            </tr>
+            <tr>
+              <td><code>server/schedule.js</code> (1)</td>
+              <td><code>scheduled</code></td>
+              <td>시간 또는 한도 리셋 기반 1회 예약 프롬프트 큐 및 재시도 횟수</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 4: MODULE MAP -->
+    <section id="module-map">
+      <div class="sec-head">
+        <h2><span class="sec-num">04</span> 코드베이스 기능별 지도 &amp; 세부 문서 연결</h2>
+      </div>
+      <p class="sec-desc">
+        특정 동작이 궁금하거나 수정할 파일을 찾을 때, 아래 표에서 담당 파일과 세부 아키텍처 문서로 바로 이동할 수 있습니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>기능 영역</th>
+              <th>백엔드 핵심 모듈 (<code>server/</code>)</th>
+              <th>프론트엔드 (<code>public/</code>)</th>
+              <th>세부 아키텍처 문서</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>코어 HTTP · 부트 · 환경</strong></td>
+              <td><code>index.js</code>, <code>env.js</code>, <code>listener.js</code>, <code>store.js</code>, <code>util.js</code>, <code>platform.js</code>, <code>i18n.js</code></td>
+              <td><code>index.html</code>, <code>app.js</code>, <code>theme.js</code>, <code>palettes.css</code></td>
+              <td><a href="./#doc=architecture.html" target="_top">전체 구조 다이어그램</a></td>
+            </tr>
+            <tr>
+              <td><strong>멀티 CLI 실행 · 수집 · Handoff</strong></td>
+              <td><code>runner.js</code>, <code>run-events.js</code>, <code>sources/*</code>, <code>indexer.js</code>, <code>live.js</code>, <code>watch.js</code>, <code>handoff.js</code>, <code>models.js</code>, <code>limits.js</code>, <code>observe.js</code></td>
+              <td><code>app.js</code>, <code>choice-parser.js</code></td>
+              <td><a href="./#doc=cli-runtime-architecture.html" target="_top">멀티 CLI 런타임 · Handoff</a></td>
+            </tr>
+            <tr>
+              <td><strong>Shared Memory</strong></td>
+              <td><code>memory.js</code></td>
+              <td><code>app.js</code></td>
+              <td><a href="./#doc=shared-memory.html" target="_top">Shared Memory 아키텍처</a></td>
+            </tr>
+            <tr>
+              <td><strong>Worktree (병렬 작업 공간)</strong></td>
+              <td><code>worktrees.js</code>, <code>move.js</code>, <code>projects.js</code></td>
+              <td><code>workspace.js</code>, <code>app.js</code></td>
+              <td><a href="./#doc=worktree-architecture.html" target="_top">Worktree 아키텍처</a></td>
+            </tr>
+            <tr>
+              <td><strong>Routines · 예약 실행</strong></td>
+              <td><code>routines.js</code>, <code>schedule.js</code></td>
+              <td><code>routines.js</code>, <code>app.js</code></td>
+              <td><a href="./#doc=routines-architecture.html" target="_top">Routines · 예약 실행</a></td>
+            </tr>
+            <tr>
+              <td><strong>보안 · 권한 · 질문 · 원격/PWA</strong></td>
+              <td><code>auth.js</code>, <code>permissions.js</code>, <code>mcp-ask.js</code>, <code>push.js</code>, <code>setup.js</code>, <code>connect.js</code>, <code>qr.js</code></td>
+              <td><code>sw.js</code>, <code>manifest.webmanifest</code>, <code>app.js</code></td>
+              <td><a href="./#doc=security-remote-architecture.html" target="_top">보안 · 권한 · 원격 접속</a></td>
+            </tr>
+            <tr>
+              <td><strong>MCP · Skills 통합 관리</strong></td>
+              <td><code>mcp.js</code>, <code>mcp-probe.js</code>, <code>mcp-install.js</code>, <code>mcp-paste.js</code>, <code>mcp-create.js</code>, <code>opencode-config.js</code>, <code>skills.js</code>, <code>skill-create.js</code>, <code>usage.js</code>, <code>mention.js</code></td>
+              <td><code>app.js</code></td>
+              <td><a href="./#doc=mcp-skills-architecture.html" target="_top">MCP &amp; Skills 아키텍처</a></td>
+            </tr>
+            <tr>
+              <td><strong>확장 · 개발 서버 · 터미널</strong></td>
+              <td><code>extensions.js</code>, <code>servers.js</code>, <code>ports.js</code>, <code>terminal.js</code>, <code>pty-helper.py</code>, <code>links.js</code>, <code>vscode.js</code>, <code>trash.js</code></td>
+              <td><code>terminal.js</code>, <code>server-card-parser.js</code>, <code>studio.js</code></td>
+              <td><a href="./#doc=extensions-architecture.html" target="_top">확장 아키텍처</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>
+      <span>Baton System Design &amp; Storage Map · Source: <code>package.json</code>, <code>server/store.js</code>, <code>server/util.js</code>, <code>server/env.js</code></span>
+      <span><a href="./" target="_top">← 문서 허브</a> · <a href="./#doc=architecture.html" target="_top">전체 구조 다이어그램</a> · <a href="./#doc=cli-runtime-architecture.html" target="_top">멀티 CLI 런타임</a></span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('themeToggle');
+      if (!btn) return;
+      function syncLabel() {
+        var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        btn.textContent = cur === 'dark' ? '라이트 모드' : '다크 모드';
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        var next = cur === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('baton-docs-theme', next); } catch (_) {}
+        syncLabel();
+      });
+    })();
+  </script>
+</body>
+</html>
