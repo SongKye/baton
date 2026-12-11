@@ -1,5 +1,5 @@
 // Baton — mobile-first PWA front-end (no build step).
-import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=5';
+import { createDesktopWorkspace, WS_ICON } from './workspace.js?v=6';
 import { createRoutinesUI } from './routines.js?v=10';
 import { createTerminalDock } from './terminal.js?v=4';
 import { parseChoices, parseQuestions } from './choice-parser.js?v=3';
@@ -1062,10 +1062,10 @@ function sessionRow(s, { showProject = true, focusAttention = false } = {}) {
 function wsFlag(w) {
   if (!w) return '';
   const named = w.name && w.name !== w.branch ? `${w.name} · ` : '';
-  // switched to another branch outside Baton: show the branch the AI will really work on
+  // switched to another branch outside Baton: show the current branch clearly so narrow screens never truncate it away
   if (w.moved && !w.gone) {
-    const tip = t('지금 {current} 브랜치예요 (처음 만든 브랜치: {branch})', { current: w.current, branch: w.branch });
-    return `<span class="flag ws moved" title="${esc(named + tip)}">${glyph('alert', 'inl')}<span>${esc(`${w.branch} → ${w.current}`)}</span></span>`;
+    const tip = t('지금 {current} 브랜치예요 (원래 브랜치: {branch})', { current: w.current, branch: w.branch });
+    return `<span class="flag ws moved" title="${esc(named + tip)}">${glyph('alert', 'inl')}<span>${esc(w.current)}</span></span>`;
   }
   const tip = w.gone ? t('정리된 작업 공간 · {branch}', { branch: w.branch }) : `${w.branch} · ${w.path || ''}`;
   return `<span class="flag ws${w.gone ? ' gone' : ''}" title="${esc(named + tip)}">${glyph('branch', 'inl')}<span>${esc(w.branch)}</span></span>`;
@@ -2013,6 +2013,37 @@ async function askAiAboutFile(ctx, filePath, btn) {
   }
 }
 
+/** Status banner for a moved work area's original owned branch (`w.branch`). Shared by removal & resolution sheets. */
+function ownedBranchBannerHtml(owned) {
+  if (!owned?.branch) return '';
+  if (!owned.exists) {
+    return `<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('원래 브랜치({branch})는 이미 삭제됐어요.', { branch: esc(owned.branch) })}</span></div>`;
+  }
+  const prLink = owned.pr?.url ? `<a class="btn sm ghost" href="${esc(owned.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : '';
+  if (owned.pr?.state === 'MERGED' && owned.prMergedCurrent) {
+    return `<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('원래 브랜치({branch})는 PR #{n}로 머지됐어요.', { branch: esc(owned.branch), n: owned.pr.number || '' })}</span>${prLink}</div>`;
+  }
+  if (owned.pr?.state === 'MERGED' && !owned.prMergedCurrent) {
+    const msg = owned.commitsAfterMerge > 0
+      ? t('원래 브랜치({branch})에 PR #{n} 머지 이후 커밋 {c}개가 더 있어요.', { branch: esc(owned.branch), n: owned.pr.number || '', c: owned.commitsAfterMerge })
+      : t('원래 브랜치({branch})의 PR #{n} 머지 상태를 현재 커밋과 대조하지 못했어요.', { branch: esc(owned.branch), n: owned.pr.number || '' });
+    return `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${msg}</span>${prLink}</div>`;
+  }
+  if (owned.gitCheckFailed) {
+    return `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('원래 브랜치({branch}) 상태를 확인하지 못했어요. 안전을 위해 로컬 브랜치는 보존해요.', { branch: esc(owned.branch) })}</span></div>`;
+  }
+  if (owned.untouched) {
+    return `<div class="banner">${glyph('checkCircle', 'inl')}<span class="bt">${t('원래 브랜치({branch})에는 추가된 커밋이 없어요.', { branch: esc(owned.branch) })}</span></div>`;
+  }
+  if (owned.unmergedCommits === 0) {
+    return `<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('원래 브랜치({branch})는 기본 브랜치에 이미 반영됐어요.', { branch: esc(owned.branch) })}</span></div>`;
+  }
+  if (owned.pushed === true) {
+    return `<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('원래 브랜치({branch})에 머지 전 커밋 {n}개가 있지만 원격에 올라가 있어요.', { branch: esc(owned.branch), n: owned.unmergedCommits })}</span></div>`;
+  }
+  return `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('원래 브랜치({branch})에 푸시도 머지도 안 된 커밋 {n}개가 남아 있어요. 로컬 브랜치는 보존해요.', { branch: esc(owned.branch), n: owned.unmergedCommits })}</span></div>`;
+}
+
 /** Phase 2 (#137): inspect merge/dirty/.env status and safely remove a work area. */
 function removeWorkspaceSheet(area, onRemoved) {
   sheet({
@@ -2026,6 +2057,7 @@ function removeWorkspaceSheet(area, onRemoved) {
       $('[data-wsrm-cancel]', el).onclick = () => close();
       let check = null;
       let canDelBranch = false;
+      let canDelOwned = false;
       let branchRisky = false;
 
       const renderCheck = (next, staleNotice = false) => {
@@ -2043,9 +2075,11 @@ function removeWorkspaceSheet(area, onRemoved) {
         // Deleting the branch is on by default only when no commit can be lost (merged, or on a remote). A refreshed
         // check keeps the user's choice only if that did not change: a box ticked while safe must not carry over.
         const prevBr = $('[data-wsrm-br]', box);
+        const prevOwned = $('[data-wsrm-owned]', box);
         const wasRisky = branchRisky;
         branchRisky = !check.branchDeleteSafe;
         const keepChecked = prevBr && wasRisky === branchRisky ? prevBr.checked : !branchRisky;
+        const keepOwnedChecked = prevOwned ? prevOwned.checked : true;
         const notes = [];
         if (staleNotice) {
           notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('방금 작업 공간 상태가 바뀌었어요. 최신 내용을 다시 확인해주세요.')}</span></div>`);
@@ -2065,8 +2099,11 @@ function removeWorkspaceSheet(area, onRemoved) {
           notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('PR #{n}이 아직 열려 있어요.', { n: check.pr.number || '' })}</span>${check.pr.url ? `<a class="btn sm ghost" href="${esc(check.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : ''}</div>`);
         }
         if (check.gitCheckFailed) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('Git 상태를 확인하지 못했어요. 정리하면 폴더의 변경 사항은 사라질 수 있어요. 로컬 브랜치는 보존해요.')}</span></div>`);
-        if (check.moved) notes.push(check.safe ? `<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>` : `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
-        else if (check.ambiguousOwner && !check.detached) notes.push(`<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('임시 브랜치({placeholder})에서 전환된 브랜치({branch})는 로컬 브랜치를 남기고 폴더만 정리해요.', { placeholder: esc(check.placeholder || ''), branch: esc(check.branch) })}</span></div>`);
+        if (check.moved) {
+          notes.push(check.safe ? `<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 현재 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>` : `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('지금 다른 브랜치({branch})로 전환돼 있어 현재 로컬 브랜치는 지우지 않고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
+          const ownedNote = ownedBranchBannerHtml(check.ownedBranchCheck);
+          if (ownedNote) notes.push(ownedNote);
+        } else if (check.ambiguousOwner && !check.detached) notes.push(`<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('임시 브랜치({placeholder})에서 전환된 브랜치({branch})는 로컬 브랜치를 남기고 폴더만 정리해요.', { placeholder: esc(check.placeholder || ''), branch: esc(check.branch) })}</span></div>`);
         else if (check.externalBranch && !check.detached) notes.push(`<div class="banner">${glyph('branch', 'inl')}<span class="bt">${t('기존 브랜치({branch})를 열어 만든 작업 공간이라 로컬 브랜치는 남기고 폴더만 정리해요.', { branch: esc(check.branch) })}</span></div>`);
         if (check.dirty > 0) notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('커밋하지 않은 변경 {n}개가 사라져요.', { n: check.dirty })}</span></div>`);
         if (check.unmergedCommits > 0 && !check.prMergedCurrent && !(check.pr?.state === 'MERGED' && check.commitsAfterMerge > 0)) {
@@ -2082,12 +2119,14 @@ function removeWorkspaceSheet(area, onRemoved) {
         if (check.runningServers?.length) notes.push(`<div class="banner">${glyph('alert', 'inl')}<span class="bt">${t('실행 중인 개발 서버({ports})도 함께 중지해요.', { ports: check.runningServers.map((s) => `:${s.port}`).join(', ') })}</span></div>`);
 
         canDelBranch = Boolean(check.canDeleteBranch); // the server's rule (owned branch, not the default/base branch)
+        canDelOwned = Boolean(check.moved && check.ownedBranchCheck?.deleteSafe);
         const brRisk = !branchRisky ? ''
           : `<span class="wsrm-risk">${t('켜면 푸시도 머지도 안 된 커밋 {n}개가 함께 사라져요.', { n: check.unmergedCommits ?? 0 })}</span>`;
         const heading = check.name && check.name !== check.branch ? `${check.name} · ${check.branch}` : (check.branch || area.current || area.branch);
         box.innerHTML = `<div class="wsrm-head">${glyph('branch', 'inl')}<b>${esc(heading)}</b><span class="small muted">${esc(check.path)}</span></div>
           ${notes.join('')}
           ${canDelBranch && !blocked ? `<label class="ck wsrm-ck"><input type="checkbox" data-wsrm-br ${keepChecked ? 'checked' : ''}><span>${t('로컬 브랜치({branch})도 함께 삭제', { branch: esc(check.branch) })}${brRisk}</span></label>` : ''}
+          ${canDelOwned && !blocked ? `<label class="ck wsrm-ck"><input type="checkbox" data-wsrm-owned ${keepOwnedChecked ? 'checked' : ''}><span>${t('원래 로컬 브랜치({branch})도 함께 삭제', { branch: esc(check.ownedBranch) })}</span></label>` : ''}
           <div class="wshint">${t('정리해도 대화 기록은 원래 프로젝트에서 읽기 전용으로 볼 수 있어요.')}</div>`;
 
         okBtn.classList.add(check.safe ? 'primary' : 'danger-fill');
@@ -2103,8 +2142,11 @@ function removeWorkspaceSheet(area, onRemoved) {
       };
 
       try {
-        renderCheck(await api(`/api/workspaces/removal-check?path=${encodeURIComponent(area.path)}`));
+        const res = await api(`/api/workspaces/removal-check?path=${encodeURIComponent(area.path)}`);
+        if (!box.isConnected) return;
+        renderCheck(res);
       } catch (e) {
+        if (!box.isConnected) return;
         box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${esc(e.message)}</span></div>`;
         return;
       }
@@ -2115,11 +2157,12 @@ function removeWorkspaceSheet(area, onRemoved) {
         okBtn.disabled = true;
         okBtn.textContent = t('작업 공간 정리 중…');
         const deleteBranch = canDelBranch ? Boolean($('[data-wsrm-br]', box)?.checked) : false;
+        const deleteOwnedBranch = canDelOwned ? Boolean($('[data-wsrm-owned]', box)?.checked) : false;
         // force = discard the folder anyway; deleting an unmerged, unpushed branch is a separate, explicit choice
         const forceDeleteBranch = deleteBranch && branchRisky && !check.gitCheckFailed;
         try {
-          const r = await api('/api/workspaces/remove', { body: { path: check.path, force: !check.safe, deleteBranch, forceDeleteBranch, confirmToken: check.confirmToken } });
-          toast(r.branchDeleted ? t('작업 공간을 정리했어요 (브랜치도 삭제)') : t('작업 공간을 정리했어요'));
+          const r = await api('/api/workspaces/remove', { body: { path: check.path, force: !check.safe, deleteBranch, forceDeleteBranch, deleteOwnedBranch, confirmToken: check.confirmToken } });
+          toast((r.branchDeleted || r.ownedBranchDeleted) ? t('작업 공간을 정리했어요 (브랜치도 삭제)') : t('작업 공간을 정리했어요'));
           for (const w of r.warnings || []) toast(w, true);
           if (r.repoSync?.canFastForward) {
             toast(t('원래 폴더({branch})에 원격 최신 커밋 {n}개가 있어요. Git 탭에서 바로 받을 수 있어요', { branch: r.repoSync.branch, n: r.repoSync.behind }));
@@ -2137,6 +2180,199 @@ function removeWorkspaceSheet(area, onRemoved) {
           okBtn.textContent = idleText;
         }
       };
+    },
+  });
+}
+
+/** Resolution sheet for a moved work area: inspect both original & current branches and adopt, revert (+ optional split), or remove cleanly. */
+function resolveMovedWorkspaceSheet(area, onDone) {
+  sheet({
+    title: t('작업 공간 브랜치 정리'),
+    closable: true,
+    body: `<div class="wsrm-box" data-wsres-body><div class="wsbusy"><i class="spin"></i><span>${t('브랜치 상태를 확인하는 중…')}</span></div></div>`,
+    footer: `<div class="wsres-foot"><button type="button" class="btn ghost garea-rm" data-wsres-rm>${glyph('trash', 'inl')}${t('작업 공간 정리')}</button><button type="button" class="btn ghost" data-wsres-close>${t('닫기')}</button></div>`,
+    onMount: async (el, close) => {
+      const box = $('[data-wsres-body]', el);
+      const rmBtn = $('[data-wsres-rm]', el);
+      const closeBtn = $('[data-wsres-close]', el);
+      let check = null;
+      let busy = false;
+
+      closeBtn.onclick = () => close();
+      rmBtn.onclick = () => {
+        if (busy) return;
+        close();
+        removeWorkspaceSheet(area, onDone);
+      };
+
+      const renderState = (next, staleNotice = false) => {
+        check = next;
+        if (check.gone) {
+          box.innerHTML = `<div class="banner">${glyph('checkCircle', 'inl')}<span class="bt">${t('작업 공간 정리가 끝났어요. 폴더는 이미 없어요.')}</span></div>`;
+          rmBtn.hidden = true;
+          onDone?.();
+          return;
+        }
+        if (!check.moved) {
+          box.innerHTML = `<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('지금은 원래 브랜치({branch})와 일치하는 정상 상태예요.', { branch: esc(check.owned?.branch || check.current?.branch || '') })}</span></div>`;
+          onDone?.();
+          return;
+        }
+        const prevDelOwned = $('[data-wsres-del-owned]', box);
+        const prevSplit = $('[data-wsres-split]', box);
+        const delOwnedChecked = prevDelOwned ? prevDelOwned.checked : true;
+        const splitChecked = prevSplit ? prevSplit.checked : false;
+
+        const notes = [];
+        if (staleNotice) {
+          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('방금 작업 공간 상태가 바뀌었어요. 최신 내용을 다시 확인해주세요.')}</span></div>`);
+        }
+        if (check.runningSessions?.length) {
+          notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간에서 AI가 작업 중이에요. 응답이 끝난 뒤 정리할 수 있어요.')}</span></div>`);
+        }
+        const ownedNote = ownedBranchBannerHtml(check.owned);
+        if (ownedNote) notes.push(ownedNote);
+        if (check.current?.pr?.state === 'MERGED') {
+          const curPrLink = check.current.pr.url ? `<a class="btn sm ghost" href="${esc(check.current.pr.url)}" target="_blank" rel="noopener">${t('PR 보기')} ↗</a>` : '';
+          if (check.current.prMergedCurrent && check.current.dirty === 0) {
+            notes.push(`<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${t('현재 브랜치({branch})의 PR #{n}도 이미 머지됐어요. 아래 「작업 공간 정리」로 바로 비울 수 있어요.', { branch: esc(check.current.branch), n: check.current.pr.number || '' })}</span>${curPrLink}</div>`);
+          } else {
+            const curMsg = check.current.commitsAfterMerge > 0
+              ? t('현재 브랜치({branch})에 PR #{n} 머지 이후 새 커밋 {c}개가 더 있어요.', { branch: esc(check.current.branch), n: check.current.pr.number || '', c: check.current.commitsAfterMerge })
+              : check.current.dirty > 0
+                ? t('현재 브랜치({branch})의 PR #{n}은 머지됐지만 커밋하지 않은 변경 {d}개가 남아 있어요.', { branch: esc(check.current.branch), n: check.current.pr.number || '', d: check.current.dirty })
+                : t('현재 브랜치({branch})의 PR #{n}이 머지됐지만 현재 커밋과 일치하는지 확인하지 못했어요.', { branch: esc(check.current.branch), n: check.current.pr.number || '' });
+            notes.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${curMsg}</span>${curPrLink}</div>`);
+          }
+        }
+
+        const preferAdopt = Boolean(check.canAdopt && (check.owned?.deleteSafe || !check.owned?.exists));
+        const preferRevert = Boolean(check.canRevert && !preferAdopt);
+        const curLabel = check.detached ? `${check.current.branch} (detached)` : check.current.branch;
+
+        const adoptExtra = [];
+        if (check.canAdopt) {
+          if (!check.current.bornHere) {
+            adoptExtra.push(`<div class="wshint">${t('이 작업 공간에서 직접 만든 브랜치로 확인되지 않아, 나중에 작업 공간을 정리해도 이 로컬 브랜치는 안전하게 남겨둬요.')}</div>`);
+          }
+          if (check.owned?.deleteSafe) {
+            adoptExtra.push(`<label class="ck wsrm-ck"><input type="checkbox" data-wsres-del-owned ${delOwnedChecked ? 'checked' : ''}><span>${t('이전 로컬 브랜치({branch})도 함께 삭제', { branch: esc(check.owned.branch) })}</span></label>`);
+          } else if (check.owned?.exists) {
+            adoptExtra.push(`<div class="wshint">${t('이전 로컬 브랜치({branch})는 삭제하지 않고 그대로 남겨둬요.', { branch: esc(check.owned.branch) })}</div>`);
+          }
+        } else if (check.adoptBlocker) {
+          adoptExtra.push(`<div class="wshint warn">${esc(check.adoptBlocker)}</div>`);
+        }
+
+        const revertExtra = [];
+        if (check.canRevert) {
+          if (check.canSplitCurrent) {
+            revertExtra.push(`<label class="ck wsrm-ck"><input type="checkbox" data-wsres-split ${splitChecked ? 'checked' : ''}><span>${t('{branch} 브랜치는 새 작업 공간으로 따로 열기', { branch: esc(check.current.branch) })}</span></label>`);
+            if (check.uniqueEnvFiles?.length) {
+              revertExtra.push(`<div class="wshint">${t('현재 작업 공간에서 바뀐 설정 파일({files})도 새 작업 공간에 함께 복사해요.', { files: esc(check.uniqueEnvFiles.slice(0, 4).join(', ')) })}</div>`);
+            } else if (check.envScanIncomplete) {
+              revertExtra.push(`<div class="wshint">${t('일부 설정 파일을 확인하지 못했어요. 분리 후 새 작업 공간의 설정 파일을 확인해주세요.')}</div>`);
+            }
+          }
+        } else if (check.revertBlocker) {
+          revertExtra.push(`<div class="wshint warn">${esc(check.revertBlocker)}</div>`);
+        }
+
+        box.innerHTML = `<div class="wsres-pair">
+            <div class="wsres-row"><span class="muted small">${t('원래 브랜치')}</span><code>${esc(check.owned.branch)}</code></div>
+            <div class="wsres-row"><span class="muted small">${t('현재 브랜치')}</span><code class="is-cur">${esc(curLabel)}</code></div>
+            <div class="small muted">${esc(check.path)}</div>
+          </div>
+          ${notes.join('')}
+          <div class="wsres-card">
+            <div class="wsres-ct">${glyph('branch', 'inl')}<b>${t('현재 브랜치({branch}) 기준으로 전환', { branch: esc(curLabel) })}</b></div>
+            <div class="wshint">${t('이 작업 공간의 기준을 현재 브랜치로 바꿔 노란 경고를 해제해요.')}</div>
+            ${adoptExtra.join('')}
+            <div class="wsres-acts"><button type="button" class="btn sm ${preferAdopt ? 'primary' : 'ghost'}" data-wsres-adopt ${check.canAdopt ? '' : 'disabled'}>${t('현재 브랜치로 전환')}</button></div>
+          </div>
+          <div class="wsres-card">
+            <div class="wsres-ct">${glyph('refresh', 'inl')}<b>${t('원래 브랜치({branch})로 되돌리기', { branch: esc(check.owned.branch) })}</b></div>
+            <div class="wshint">${t('이 폴더를 원래 브랜치로 되돌려 정상 상태로 복구해요.')}</div>
+            ${revertExtra.join('')}
+            <div class="wsres-acts"><button type="button" class="btn sm ${preferRevert ? 'primary' : 'ghost'}" data-wsres-revert ${check.canRevert ? '' : 'disabled'}>${t('원래 브랜치로 되돌리기')}</button></div>
+          </div>`;
+
+        const adoptBtn = $('[data-wsres-adopt]', box);
+        const revertBtn = $('[data-wsres-revert]', box);
+        const setBusy = (on) => {
+          busy = on;
+          if (adoptBtn) adoptBtn.disabled = on || !check.canAdopt;
+          if (revertBtn) revertBtn.disabled = on || !check.canRevert;
+          rmBtn.disabled = on;
+        };
+
+        if (adoptBtn) {
+          adoptBtn.onclick = async () => {
+            if (busy || !check?.canAdopt) return;
+            const deleteOwnedBranch = Boolean($('[data-wsres-del-owned]', box)?.checked);
+            const idle = adoptBtn.textContent;
+            setBusy(true);
+            adoptBtn.textContent = t('전환하는 중…');
+            try {
+              const r = await api('/api/workspaces/adopt-branch', { body: { path: check.path, deleteOwnedBranch, confirmToken: check.confirmToken } });
+              toast(r.previousBranchDeleted
+                ? t('기준 브랜치를 {branch}로 전환했어요 (이전 브랜치 삭제)', { branch: r.branch })
+                : t('기준 브랜치를 {branch}로 전환했어요', { branch: r.branch }));
+              for (const w of r.warnings || []) toast(w, true);
+              close(true);
+              onDone?.(r);
+            } catch (e) {
+              if (e.data?.code === 'STATE_CHANGED' && e.data?.check) {
+                setBusy(false);
+                renderState(e.data.check, true);
+                toast(e.message, true);
+                return;
+              }
+              toast(e.message, true);
+              adoptBtn.textContent = idle;
+              setBusy(false);
+            }
+          };
+        }
+
+        if (revertBtn) {
+          revertBtn.onclick = async () => {
+            if (busy || !check?.canRevert) return;
+            const splitCurrent = Boolean($('[data-wsres-split]', box)?.checked);
+            const idle = revertBtn.textContent;
+            setBusy(true);
+            revertBtn.textContent = splitCurrent ? t('되돌리고 분리하는 중…') : t('되돌리는 중…');
+            try {
+              const r = await api('/api/workspaces/revert-branch', { body: { path: check.path, splitCurrent, confirmToken: check.confirmToken } });
+              toast(r.splitWorkspace
+                ? t('{branch}로 되돌리고 {cur} 작업 공간을 따로 열었어요', { branch: r.branch, cur: r.previousCurrent })
+                : t('원래 브랜치({branch})로 되돌렸어요', { branch: r.branch }));
+              for (const w of r.warnings || []) toast(w, true);
+              close(true);
+              onDone?.(r);
+            } catch (e) {
+              if (e.data?.code === 'STATE_CHANGED' && e.data?.check) {
+                setBusy(false);
+                renderState(e.data.check, true);
+                toast(e.message, true);
+                return;
+              }
+              toast(e.message, true);
+              revertBtn.textContent = idle;
+              setBusy(false);
+            }
+          };
+        }
+      };
+
+      try {
+        const res = await api(`/api/workspaces/moved-check?path=${encodeURIComponent(area.path)}`);
+        if (!box.isConnected) return;
+        renderState(res);
+      } catch (e) {
+        if (!box.isConnected) return;
+        box.innerHTML = `<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${esc(e.message)}</span></div>`;
+      }
     },
   });
 }
@@ -2397,7 +2633,10 @@ function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea 
     }
   }
   const selectedBar = activeObj
-    ? `<div class="garea-bar"><div class="garea-meta">${glyph(activeObj.merged ? 'checkCircle' : 'branch', 'inl')}<b>${esc(activeObj.current || activeObj.branch)}</b>${activeObj.prNumber && activeObj.prUrl ? `<a class="small muted" href="${esc(activeObj.prUrl)}" target="_blank" rel="noopener">PR #${activeObj.prNumber} ↗</a>` : ''}<span class="small muted">${esc(activeObj.path)}</span></div><div class="garea-acts"><a class="btn sm primary" href="${esc(workspaceSessionHref(activeObj.repo, activeObj.current || activeObj.branch, activeObj))}" data-ws-new>${ICON.plus}${t('새 세션')}</a>${ON_THIS_PC ? `<button type="button" class="btn sm ghost" data-ws-vscode="${esc(activeObj.path)}" title="${esc(t('이 작업 공간 폴더를 VS Code로 열기'))}">${glyph('code', 'inl')}VS Code</button>` : ''}<button type="button" class="btn sm ghost garea-rm" data-ws-remove="${esc(activeObj.path)}">${glyph('trash', 'inl')}${t('정리')}</button></div></div>`
+    ? `<div class="garea-bar"><div class="garea-meta">${glyph(activeObj.merged ? 'checkCircle' : (activeObj.moved ? 'alert' : 'branch'), 'inl')}<b>${esc(activeObj.current || activeObj.branch)}</b>${activeObj.prNumber && activeObj.prUrl ? `<a class="small muted" href="${esc(activeObj.prUrl)}" target="_blank" rel="noopener">PR #${activeObj.prNumber} ↗</a>` : ''}<span class="small muted">${esc(activeObj.path)}</span></div><div class="garea-acts"><a class="btn sm ${activeObj.merged ? 'ghost' : 'primary'}" href="${esc(workspaceSessionHref(activeObj.repo, activeObj.current || activeObj.branch, activeObj))}" data-ws-new>${ICON.plus}${t('새 세션')}</a>${ON_THIS_PC ? `<button type="button" class="btn sm ghost" data-ws-vscode="${esc(activeObj.path)}" title="${esc(t('이 작업 공간 폴더를 VS Code로 열기'))}">${glyph('code', 'inl')}VS Code</button>` : ''}<button type="button" class="btn sm ${activeObj.merged ? 'primary' : 'ghost garea-rm'}" data-ws-remove="${esc(activeObj.path)}">${glyph('trash', 'inl')}${t('정리')}</button></div></div>`
+    : '';
+  const movedBanner = activeObj?.moved
+    ? `<div class="banner warn gsync-bar">${glyph('alert', 'inl')}<span class="bt">${t('원래 브랜치({branch})에서 {current}로 전환된 작업 공간이에요.', { branch: esc(activeObj.branch), current: esc(activeObj.current) })}</span><button type="button" class="btn sm primary" data-ws-resolve="${esc(activeObj.path)}">${t('브랜치 정리')}</button></div>`
     : '';
   return `<div class="section" id="pgit"${attr ? ` ${attr}` : ''}>
     <div class="section-h"><h2>Git</h2><span class="count">${glyph('branch', 'inl')}${esc(git.preview ? t('{branch} 미리보기', git.preview) : git.branch || 'HEAD')}${esc(syncText)}</span>${repo ? `<a class="more" href="${esc(repo.url)}" target="_blank" rel="noopener">${t('저장소')} ↗</a>` : ''}<button type="button" class="more" data-git-refresh>${t('새로고침')}</button></div>
@@ -2405,6 +2644,7 @@ function gitPanelHtml(git, { attr = '', repo = null, workAreas = [], activeArea 
     ${mergedBanner}
     ${syncBanner}
     ${selectedBar}
+    ${movedBanner}
     ${filesBlock}
     ${commitsBlock}
   </div>`;
@@ -2431,7 +2671,7 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
       c.classList.toggle('on', on);
       c.setAttribute('aria-selected', String(on));
     });
-    $$('[data-ws-remove], [data-ws-bulk-rm], [data-git-sync], [data-git-ask], [data-git-diff-all], [data-git-file], [data-git-commit], [data-git-refresh]', currentNode)
+    $$('[data-ws-remove], [data-ws-resolve], [data-ws-bulk-rm], [data-git-sync], [data-git-ask], [data-git-diff-all], [data-git-file], [data-git-commit], [data-git-refresh]', currentNode)
       .forEach((btn) => { btn.disabled = loading; });
   };
   const swap = (nextCtx, html) => {
@@ -2522,6 +2762,17 @@ function bindGitPanel(el, ctx, onRefresh, onAreaChange) {
       };
     });
     $$('[data-ws-vscode]', node).forEach((b) => { b.onclick = () => openInVscode(b.dataset.wsVscode); });
+    $$('[data-ws-resolve]', node).forEach((resBtn) => {
+      resBtn.onclick = () => {
+        const a = (curCtx.workAreas || []).find((x) => x.path === resBtn.dataset.wsResolve);
+        if (a) {
+          resolveMovedWorkspaceSheet(a, (r) => {
+            if (r && ('branchDeleted' in r || 'alreadyGone' in r) && curCtx.areaPath === a.path) onAreaChange?.('');
+            onRefresh?.();
+          });
+        }
+      };
+    });
     $$('[data-ws-remove]', node).forEach((rmBtn) => {
       rmBtn.onclick = () => {
         const a = (curCtx.workAreas || []).find((x) => x.path === rmBtn.dataset.wsRemove);
@@ -3411,6 +3662,7 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
     { value: 'mcp', icon: glyph('plug'), label: t('MCP 서버 보기'), desc: t('이 세션이 불러오는 MCP와 실제로 호출한 도구') },
     { value: 'move', icon: glyph('folder'), label: t('작업 폴더 옮기기'), desc: s.moved ? t('지금: {p}', { p: s.cwd }) : t('실제 작업하는 프로젝트 폴더로 이 세션을 옮겨요') },
     ...(!readOnly && !s.workspace && s.cwd && s.inGit !== false ? [{ value: 'wsSplit', icon: glyph('branch'), label: t('새 작업 공간으로 분리'), desc: t('이 대화를 별도 폴더·브랜치로 옮겨서 다른 AI와 섞이지 않게 이어가요') }] : []),
+    ...(!readOnly && s.workspace?.moved && !s.workspace.inferred ? [{ value: 'wsResolve', icon: glyph('alert'), label: t('브랜치 변경 정리'), desc: t('{branch} → {current} 전환을 정리해요', { branch: s.workspace.branch, current: s.workspace.current }) }] : []),
     ...(!readOnly && s.workspace && !s.workspace.inferred ? [{ value: 'wsRemove', icon: glyph('trash'), label: t('작업 공간 정리'), desc: t('{branch} 폴더와 브랜치를 정리해요', { branch: s.workspace.current || s.workspace.branch }), danger: true }] : []),
     ...(!readOnly ? [{ value: 'handoff', icon: glyph('shuffle'), label: t('다른 CLI로 이어가기'), desc: t('토큰이 부족할 때 다른 도구가 이 세션을 이어받아요') }] : []),
     { value: 'pin', icon: glyph('pin'), label: s.pinned ? t('고정 해제') : t('고정') },
@@ -3442,6 +3694,7 @@ async function sessionMenu(s, after, { onTrashed } = {}) {
   else if (act === 'terminal') { await TERM.open(s.cwd || s.project); return; }
   else if (act === 'move') { if (await moveSessionSheet(s)) after?.(); return; }
   else if (act === 'wsSplit') { splitWorkspaceSheet(s, () => after?.()); return; }
+  else if (act === 'wsResolve') { resolveMovedWorkspaceSheet(s.workspace, () => after?.()); return; }
   else if (act === 'wsRemove') { removeWorkspaceSheet(s.workspace, () => after?.()); return; }
   else if (act === 'handoff') { const d = await api(`/api/sessions/${s.tool}/${encodeURIComponent(s.id)}?limit=1&seen=0`).catch(() => ({})); await handoffSheet(s, d.links); return; }
   else if (act === 'trash') { if (await trashOne(s)) { if (onTrashed) onTrashed(); else after?.(); } return; }
@@ -4689,6 +4942,7 @@ function mountChatPane(root, opts = {}) {
   let loadVersion = 0, sending = false;
   let loadedOlder = false;
   let outcome = null, lim = null, deniedExpandedKey = null;
+  let wsStatus = null, wsStatusSeq = 0;
   const msgsEl = $('[data-ref="msgs"]', root), scroll = $('[data-ref="scroll"]', root), alertsEl = $('[data-ref="calerts"]', root);
   const wsCtl = $('[data-ref="ws-ctl"]', root);
 
@@ -4734,7 +4988,22 @@ function mountChatPane(root, opts = {}) {
     // Its work area (#137) was removed: readable, but Baton won't continue it in the original folder.
     if (gone) parts.push(`<div class="banner warn">${glyph('branch', 'inl')}<span class="bt">${t('이 대화의 작업 공간({branch})은 정리됐어요. 기록은 볼 수 있지만 이어서 보낼 수는 없어요.', { branch: esc(session.workspace.branch) })}</span><button type="button" class="btn sm" data-ws-gone-new>${t('새 세션')}</button></div>`);
     if (folderMissing) parts.push(`<div class="banner warn">${glyph('folder', 'inl')}<span class="bt">${t('이 대화의 폴더는 현재 디스크에 없어요. 이전 기록만 볼 수 있어요.')}</span></div>`);
-    if (!readOnly && session.workspace?.moved) parts.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${t('이 작업 공간은 지금 {current} 브랜치예요 (처음 만든 브랜치: {branch}). 이어서 보내면 {current}에서 작업해요.', { current: esc(session.workspace.current), branch: esc(session.workspace.branch) })}</span></div>`);
+    if (!readOnly && session.workspace?.moved) {
+      const mergedHere = Boolean(wsStatus?.merged && wsStatus?.path === session.workspace.path);
+      const movedMsg = mergedHere && wsStatus?.prNumber
+        ? t('이 작업 공간은 지금 {current} 브랜치예요 (원래: {branch}) · PR #{n} 머지됨.', { current: esc(session.workspace.current), branch: esc(session.workspace.branch), n: wsStatus.prNumber })
+        : t('이 작업 공간은 지금 {current} 브랜치예요 (원래: {branch}). 이어서 보내면 {current}에서 작업해요.', { current: esc(session.workspace.current), branch: esc(session.workspace.branch) });
+      const movedActs = !session.workspace.inferred
+        ? `<span class="bb"><button type="button" class="btn sm ${mergedHere ? 'ghost' : 'primary'}" data-ws-resolve>${t('브랜치 정리')}</button><button type="button" class="btn sm ${mergedHere ? 'primary' : 'ghost'}" data-ws-rm-banner>${t('작업 공간 정리')}</button></span>`
+        : '';
+      parts.push(`<div class="banner warn">${glyph('alert', 'inl')}<span class="bt">${movedMsg}</span>${movedActs}</div>`);
+    } else if (!readOnly && session.workspace && !session.workspace.inferred && wsStatus?.merged && wsStatus?.path === session.workspace.path) {
+      const mergedMsg = wsStatus.prNumber
+        ? t('PR #{n}이 머지됐어요. 새 작업은 새 작업 공간에서 시작하세요.', { n: wsStatus.prNumber })
+        : t('이 작업 공간의 브랜치가 머지됐어요. 새 작업은 새 작업 공간에서 시작하세요.');
+      const origBtn = session.project ? `<button type="button" class="btn sm ghost" data-ws-orig-new>${t('새 작업 공간')}</button>` : '';
+      parts.push(`<div class="banner ok">${glyph('checkCircle', 'inl')}<span class="bt">${mergedMsg}</span><span class="bb"><button type="button" class="btn sm primary" data-ws-rm-banner>${t('작업 공간 정리')}</button>${origBtn}</span></div>`);
+    }
     if (!readOnly && session.terminal) parts.push(session.background
       ? `<div class="banner warn">${t('⏳ 다른 도구가 백그라운드에서 이 세션을 실행 중이에요. 진행 상황은 여기서 볼 수 있고, 끝난 뒤에 보내면 이어서 작업할 수 있어요.')}</div>`
       : `<div class="banner warn">${t('⚠️ 이 세션은 PC 터미널에서도 열려 있어요. 여기서 보내면 기록이 갈라질 수 있으니 PC 쪽이 쉬고 있을 때 보내세요.')}</div>`);
@@ -4750,6 +5019,21 @@ function mountChatPane(root, opts = {}) {
     }
     $$('[data-handoff]', alertsEl).forEach((b) => (b.onclick = () => handoffSheet(session, links, outcome?.kind === 'limited' ? { reason: t('한도에 걸렸어요. 어디서 이어갈까요?') } : {})));
     $$('[data-newhere], [data-ws-gone-new]', alertsEl).forEach((b) => (b.onclick = () => newSessionHere(session)));
+    $$('[data-ws-resolve]', alertsEl).forEach((b) => (b.onclick = () => {
+      if (session?.workspace && !session.workspace.inferred) {
+        resolveMovedWorkspaceSheet(session.workspace, () => { wsStatus = null; load({ keepScroll: true }); });
+      }
+    }));
+    $$('[data-ws-rm-banner]', alertsEl).forEach((b) => (b.onclick = () => {
+      if (session?.workspace && !session.workspace.inferred) {
+        removeWorkspaceSheet(session.workspace, () => { wsStatus = null; load({ keepScroll: true }); });
+      }
+    }));
+    $$('[data-ws-orig-new]', alertsEl).forEach((b) => (b.onclick = () => {
+      if (!session?.project) return;
+      if (WS?.isMounted?.()) WS.openPane({ kind: 'new', cwd: session.project, ws: 'new' });
+      else location.hash = `#/new?cwd=${encodeURIComponent(session.project)}&ws=new`;
+    }));
     $$('[data-sched-now]', alertsEl).forEach((b) => (b.onclick = async () => { if (await scheduleSheet(session)) load({ keepScroll: true }); }));
     const retryBtns = $$('[data-retryfull], [data-retryfull-session]', alertsEl);
     const runRetry = async (persistSession) => {
@@ -4811,6 +5095,18 @@ function mountChatPane(root, opts = {}) {
       isAlive: () => !destroyed,
     });
     renderAlerts();
+    if (session.workspace && !session.workspace.gone && !session.workspace.inferred) {
+      const stSeq = ++wsStatusSeq;
+      const wsPath = session.workspace.path;
+      api(`/api/workspaces/status?path=${encodeURIComponent(wsPath)}${manual ? '&fresh=1' : ''}`).then((st) => {
+        if (destroyed || stSeq !== wsStatusSeq || session?.workspace?.path !== wsPath) return;
+        wsStatus = st;
+        renderAlerts();
+      }).catch(() => {});
+    } else {
+      wsStatusSeq++;
+      wsStatus = null;
+    }
     api(`/api/scheduled?key=${encodeURIComponent(`${tool}:${id}`)}`).then((sd) => {
       if (destroyed) return;
       const box = $('[data-ref="schedbanners"]', msgsEl); if (!box) return;
@@ -5496,12 +5792,16 @@ function mountNewChatPane(root, opts = {}) {
     const isRetry = area.for === cwd;
     area.for = cwd;
     area.inspectFailed = false;
+    let wantNewWs = false;
     if (!isRetry) {
       area.info = null; area.mode = 'here'; area.base = 'default'; area.name = ''; area.prefix = 'auto'; area.baseTouched = false;
       area.targetsSeq++; // Discard any pending target list from the previous folder.
       area.targets = null; area.targetsFor = null; area.targetsLoading = false; area.targetsFetching = false; area.targetQuery = ''; area.moreBranches = 0; area.target = null;
       const saved = savedArea();
-      if (saved && saved.cwd === cwd) {
+      if (firstFolder && opts.ws === 'new' && (!opts.cwd || cwd === opts.cwd)) {
+        area.mode = 'new';
+        wantNewWs = true;
+      } else if (saved && saved.cwd === cwd) {
         const m = saved.mode === 'new' || saved.mode === 'existing' ? saved.mode : 'here';
         Object.assign(area, {
           mode: m,
@@ -5526,6 +5826,7 @@ function mountNewChatPane(root, opts = {}) {
       catch { failed = true; }
       if (destroyed || my !== area.seq) return;
       area.info = info;
+      if (wantNewWs && !failed && (!info?.git || !info?.eligible)) area.mode = 'here';
       // Git inspection can also return a successful HTTP response without eligible workspace data.
       area.inspectFailed = failed || (area.mode !== 'here' && !info?.gone && !info?.eligible);
       // the picked sub-folder only exists on the current branch: start there unless the user chose otherwise
@@ -5958,6 +6259,7 @@ function newChatSpec(params) {
     kind: 'new',
     tool: params.get('tool') || undefined,
     cwd: params.get('cwd') || undefined,
+    ws: params.get('ws') || undefined,
     from: params.get('from') || undefined,
     attach: params.get('attach') || undefined,
     label: params.get('label') || undefined,
