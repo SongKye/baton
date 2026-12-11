@@ -1,0 +1,1182 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Baton 멀티 CLI 런타임 · 세션 수집 · Handoff 아키텍처</title>
+  <script>
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search).get('theme');
+        var saved = localStorage.getItem('baton-docs-theme') || localStorage.getItem('baton-ext-doc-theme');
+        var theme = (q === 'light' || q === 'dark') ? q
+          : (saved === 'light' || saved === 'dark') ? saved
+          : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --bg: #0c0f16;
+      --bg-elev: #131824;
+      --bg-card: #161c2a;
+      --bg-subtle: #1c2436;
+      --bg-code: #0f1420;
+      --border: #273147;
+      --border-strong: #3a4866;
+
+      --text: #e6ecf8;
+      --text-muted: #9aa7c0;
+      --text-dim: #73829e;
+
+      --accent-green: #34d399;
+      --accent-green-bg: rgba(52, 211, 153, 0.12);
+      --accent-green-bd: rgba(52, 211, 153, 0.38);
+
+      --accent-blue: #60a5fa;
+      --accent-blue-bg: rgba(96, 165, 250, 0.12);
+      --accent-blue-bd: rgba(96, 165, 250, 0.38);
+
+      --accent-purple: #a78bfa;
+      --accent-purple-bg: rgba(167, 139, 250, 0.12);
+      --accent-purple-bd: rgba(167, 139, 250, 0.38);
+
+      --accent-amber: #fbbf24;
+      --accent-amber-bg: rgba(251, 191, 36, 0.12);
+      --accent-amber-bd: rgba(251, 191, 36, 0.38);
+
+      --accent-cyan: #22d3ee;
+      --accent-cyan-bg: rgba(34, 211, 238, 0.12);
+      --accent-cyan-bd: rgba(34, 211, 238, 0.38);
+
+      --accent-rose: #fb7185;
+      --accent-rose-bg: rgba(251, 113, 133, 0.12);
+      --accent-rose-bd: rgba(251, 113, 133, 0.38);
+
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+      --radius: 14px;
+      --radius-sm: 9px;
+    }
+
+    [data-theme="light"] {
+      --bg: #f6f8fc;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-subtle: #eef2f9;
+      --bg-code: #f1f5fb;
+      --border: #d8e0ef;
+      --border-strong: #b8c6de;
+
+      --text: #141c2e;
+      --text-muted: #4b5973;
+      --text-dim: #6e7d99;
+
+      --accent-green: #059669;
+      --accent-green-bg: rgba(5, 150, 105, 0.10);
+      --accent-green-bd: rgba(5, 150, 105, 0.35);
+
+      --accent-blue: #2563eb;
+      --accent-blue-bg: rgba(37, 99, 235, 0.09);
+      --accent-blue-bd: rgba(37, 99, 235, 0.35);
+
+      --accent-purple: #7c3aed;
+      --accent-purple-bg: rgba(124, 58, 237, 0.09);
+      --accent-purple-bd: rgba(124, 58, 237, 0.35);
+
+      --accent-amber: #b45309;
+      --accent-amber-bg: rgba(217, 119, 6, 0.10);
+      --accent-amber-bd: rgba(217, 119, 6, 0.35);
+
+      --accent-cyan: #0891b2;
+      --accent-cyan-bg: rgba(8, 145, 178, 0.10);
+      --accent-cyan-bd: rgba(8, 145, 178, 0.35);
+
+      --accent-rose: #e11d48;
+      --accent-rose-bg: rgba(225, 29, 72, 0.09);
+      --accent-rose-bd: rgba(225, 29, 72, 0.35);
+
+      --shadow: 0 6px 22px rgba(20, 28, 46, 0.07);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent-blue);
+      box-shadow: 0 0 0 4px var(--accent-blue-bg);
+    }
+    .nav-links {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .nav-links a {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 13px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      transition: all 0.15s ease;
+    }
+    .nav-links a:hover {
+      color: var(--text);
+      background: var(--bg-subtle);
+      border-color: var(--border);
+    }
+    .theme-btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--border-strong); }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+
+    header.doc-head {
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 36px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      color: var(--accent-blue);
+      background: var(--accent-blue-bg);
+      border: 1px solid var(--accent-blue-bd);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(26px, 3.4vw, 36px);
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+    }
+    .subtitle {
+      margin: 0;
+      font-size: 15.5px;
+      color: var(--text-muted);
+      max-width: 860px;
+    }
+
+    .principles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+      margin-top: 24px;
+    }
+    .principle-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .principle-card .kicker {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 5px;
+    }
+    .principle-card h3 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+    }
+    .principle-card p {
+      margin: 0;
+      font-size: 13.2px;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+
+    section {
+      margin-top: 52px;
+      scroll-margin-top: 72px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    h3.subsec {
+      margin: 26px 0 10px;
+      font-size: 16.5px;
+      letter-spacing: -0.015em;
+    }
+    .sec-num {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--accent-blue);
+      background: var(--accent-blue-bg);
+      border: 1px solid var(--accent-blue-bd);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .sec-desc {
+      margin: 0 0 18px;
+      font-size: 14.5px;
+      color: var(--text-muted);
+    }
+
+    .diagram-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+      overflow-x: auto;
+      margin-top: 14px;
+    }
+    .diagram-caption {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .legend {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-muted);
+    }
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    svg.arch {
+      display: block;
+      width: 100%;
+      height: auto;
+      min-width: 820px;
+      font-family: var(--font-sans);
+    }
+    svg.arch text.mono { font-family: var(--font-mono); }
+
+    .table-wrap {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+      margin-top: 16px;
+      box-shadow: var(--shadow);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.4px;
+      min-width: 720px;
+    }
+    th, td {
+      text-align: left;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    thead th {
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-weight: 700;
+      font-size: 12.4px;
+      white-space: nowrap;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: color-mix(in srgb, var(--bg-subtle) 45%, transparent); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.87em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1.5px 5px;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    td code.wrap { white-space: normal; word-break: break-all; }
+
+    .badge {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .b-green { color: var(--accent-green); background: var(--accent-green-bg); border-color: var(--accent-green-bd); }
+    .b-blue { color: var(--accent-blue); background: var(--accent-blue-bg); border-color: var(--accent-blue-bd); }
+    .b-purple { color: var(--accent-purple); background: var(--accent-purple-bg); border-color: var(--accent-purple-bd); }
+    .b-amber { color: var(--accent-amber); background: var(--accent-amber-bg); border-color: var(--accent-amber-bd); }
+    .b-cyan { color: var(--accent-cyan); background: var(--accent-cyan-bg); border-color: var(--accent-cyan-bd); }
+    .b-rose { color: var(--accent-rose); background: var(--accent-rose-bg); border-color: var(--accent-rose-bd); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .callout {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent-blue);
+      border-radius: var(--radius-sm);
+      padding: 15px 18px;
+      font-size: 13.4px;
+    }
+    .callout.green { border-left-color: var(--accent-green); }
+    .callout.purple { border-left-color: var(--accent-purple); }
+    .callout.amber { border-left-color: var(--accent-amber); }
+    .callout.cyan { border-left-color: var(--accent-cyan); }
+    .callout.rose { border-left-color: var(--accent-rose); }
+    .callout h4 {
+      margin: 0 0 6px;
+      font-size: 14.2px;
+    }
+    .callout p, .callout ul {
+      margin: 0;
+      color: var(--text-muted);
+    }
+    .callout ul { padding-left: 18px; margin-top: 6px; }
+    .callout li { margin-bottom: 4px; }
+
+    .budget-bar {
+      display: flex;
+      height: 28px;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      margin-top: 14px;
+      font-size: 11.5px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+    }
+    .budget-seg {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+      padding: 0 8px;
+      overflow: hidden;
+    }
+
+    a { color: var(--accent-blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    footer {
+      margin-top: 64px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--text-dim);
+      font-size: 12.8px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    @media print {
+      .topbar, .theme-btn { display: none; }
+      body { background: #fff; color: #111; }
+      .diagram-card, .table-wrap { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="topbar" aria-label="문서 탐색">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Baton 멀티 CLI 런타임 · Handoff</span>
+      </div>
+      <div class="nav-links">
+        <a href="#overview">전체 파이프라인</a>
+        <a href="#cli-matrix">4대 CLI 비교</a>
+        <a href="#turn-trace">1턴 실행 흐름</a>
+        <a href="#live-watch">인덱싱 · 실시간 감지</a>
+        <a href="#handoff">Handoff</a>
+        <a href="#guardrails">안전장치 · API</a>
+        <button class="theme-btn" id="themeToggle" type="button">테마 전환</button>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <!-- ============================================================ HEADER -->
+    <header class="doc-head">
+      <div class="eyebrow">Core Runtime · Multi-CLI Adapter · Live Detection · Handoff</div>
+      <h1>Baton 멀티 CLI 런타임 · 세션 수집 · Handoff 아키텍처</h1>
+      <p class="subtitle">
+        서로 저장 포맷과 스트리밍 프로토콜이 완전히 다른 4개 AI CLI(<strong>Claude Code · Codex · Antigravity · OpenCode</strong>)를
+        하나의 통합 채팅 UI로 연결하고, 외부 터미널에서 실행 중인 세션을 실시간 감지하며,
+        작업 맥락을 다른 CLI로 넘기는(<strong>Handoff</strong>) 코어 엔진의 내부 구조입니다.
+      </p>
+
+      <div class="principles">
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-blue);">01 · Local CLI Wrapper</div>
+          <h3>모델 API 중계 없이 CLI 직접 실행</h3>
+          <p>Baton은 LLM API 키를 직접 호출하지 않고 PC에 설치된 공식 CLI 프로세스를 실행합니다. 구독 계정·커스텀 게이트웨이·로컬 설정이 그대로 유지됩니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-cyan);">02 · Original Files as Source</div>
+          <h3>원본 대화는 각 CLI 디스크에 유지</h3>
+          <p>JSONL·SQLite·Protobuf 원본을 복제하지 않고 증분 스캔합니다. <code>data/baton.db</code>에는 고정·숨김·메모·링크 등 오버레이 상태만 저장합니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-green);">03 · Normalized Event Bus</div>
+          <h3>NDJSON → 통합 이벤트 → SSE 리플레이</h3>
+          <p>각 CLI 출력 형식을 12종 공통 이벤트로 정규화해 20,000건 링 버퍼에 기록하고, 재접속 시 연속 텍스트 델타를 병합해 SSE로 재생합니다.</p>
+        </div>
+        <div class="principle-card">
+          <div class="kicker" style="color: var(--accent-purple);">04 · Budgeted Handoff</div>
+          <h3>0토큰 추출 또는 격리 포크 인계</h3>
+          <p>48KB 예산 노트(최신 턴 우선 역순 채움 + Claude 메모리 이식)를 <code>.baton/handoff/</code>에 기록하고, 읽기 전용(<code>plan</code>) 권한까지 자동 계승합니다.</p>
+        </div>
+      </div>
+    </header>
+
+    <!-- ============================================================ SEC 1: OVERVIEW -->
+    <section id="overview">
+      <div class="sec-head">
+        <h2><span class="sec-num">01</span> 전체 런타임 · 수집 파이프라인</h2>
+      </div>
+      <p class="sec-desc">
+        Baton 코어는 <strong>쓰기 경로(실행·스트리밍)</strong>와 <strong>읽기 경로(증분 인덱싱·외부 프로세스 감지)</strong>가 분리되어 있으며,
+        프로세스 종료 시 <code>bus.emit('run_end')</code>를 경계로 즉시 동기화됩니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <span><strong>Figure 1.</strong> 브라우저 ↔ Baton 코어 서버 ↔ 4대 CLI 프로세스 ↔ 디스크 원본 전체 데이터 흐름</span>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background:var(--accent-blue)"></span>실행 · SSE 스트림</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--accent-cyan)"></span>증분 수집 · 감지</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--accent-green)"></span>공통 저장소</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--accent-purple)"></span>Handoff · 메모리</span>
+          </div>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 460" role="img" aria-label="Baton 멀티 CLI 런타임 전체 구조">
+          <defs>
+            <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-blue)" />
+            </marker>
+            <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-cyan)" />
+            </marker>
+            <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-green)" />
+            </marker>
+            <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-purple)" />
+            </marker>
+          </defs>
+
+          <!-- Zone 1: Browser -->
+          <rect x="14" y="20" width="186" height="420" rx="12" fill="var(--bg-subtle)" stroke="var(--border)" />
+          <text x="107" y="44" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">Browser / PWA</text>
+          <text x="107" y="60" text-anchor="middle" fill="var(--text-dim)" font-size="11" class="mono">public/app.js</text>
+
+          <rect x="28" y="80" width="158" height="68" rx="8" fill="var(--bg-card)" stroke="var(--accent-blue-bd)" />
+          <text x="107" y="102" text-anchor="middle" fill="var(--accent-blue)" font-size="12" font-weight="700">채팅 실행 요청</text>
+          <text x="107" y="120" text-anchor="middle" fill="var(--text-muted)" font-size="10.5" class="mono">POST /api/run</text>
+          <text x="107" y="135" text-anchor="middle" fill="var(--text-muted)" font-size="10.5" class="mono">POST /api/handoff</text>
+
+          <rect x="28" y="168" width="158" height="72" rx="8" fill="var(--bg-card)" stroke="var(--accent-blue-bd)" />
+          <text x="107" y="190" text-anchor="middle" fill="var(--accent-blue)" font-size="12" font-weight="700">실시간 SSE 구독</text>
+          <text x="107" y="208" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">/api/runs/:id/stream</text>
+          <text x="107" y="224" text-anchor="middle" fill="var(--text-dim)" font-size="10">질문 · 권한 응답 전송</text>
+
+          <rect x="28" y="260" width="158" height="72" rx="8" fill="var(--bg-card)" stroke="var(--accent-cyan-bd)" />
+          <text x="107" y="282" text-anchor="middle" fill="var(--accent-cyan)" font-size="12" font-weight="700">세션 · 상태 조회</text>
+          <text x="107" y="300" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">GET /api/sessions</text>
+          <text x="107" y="316" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">GET /api/state (5s)</text>
+
+          <rect x="28" y="352" width="158" height="68" rx="8" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="107" y="375" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="700">알림 · 인박스</text>
+          <text x="107" y="393" text-anchor="middle" fill="var(--text-dim)" font-size="10.5">Web Push + 배지 카운트</text>
+          <text x="107" y="408" text-anchor="middle" fill="var(--text-dim)" font-size="10" class="mono">question &gt; perm &gt; err</text>
+
+          <!-- Zone 2: Baton Core Server -->
+          <rect x="234" y="20" width="330" height="420" rx="12" fill="var(--bg-subtle)" stroke="var(--border-strong)" />
+          <text x="399" y="44" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">Baton Server (Node.js)</text>
+          <text x="399" y="60" text-anchor="middle" fill="var(--text-dim)" font-size="11" class="mono">server/index.js · runner.js · indexer.js</text>
+
+          <!-- Write Path box -->
+          <rect x="250" y="76" width="298" height="148" rx="9" fill="var(--bg-card)" stroke="var(--accent-blue-bd)" />
+          <text x="264" y="96" fill="var(--accent-blue)" font-size="12" font-weight="700">WRITE PATH · 실행 &amp; 스트리밍</text>
+          <rect x="262" y="106" width="132" height="48" rx="6" fill="var(--bg-subtle)" stroke="var(--border)" />
+          <text x="328" y="125" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="600">runner.js</text>
+          <text x="328" y="141" text-anchor="middle" fill="var(--text-dim)" font-size="10">BUILDERS / PARSERS</text>
+
+          <rect x="404" y="106" width="132" height="48" rx="6" fill="var(--bg-subtle)" stroke="var(--border)" />
+          <text x="470" y="125" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="600">run-events.js</text>
+          <text x="470" y="141" text-anchor="middle" fill="var(--text-dim)" font-size="10">20k 링 + 5k 스필오버</text>
+
+          <rect x="262" y="164" width="274" height="48" rx="6" fill="var(--accent-purple-bg)" stroke="var(--accent-purple-bd)" />
+          <text x="399" y="183" text-anchor="middle" fill="var(--accent-purple)" font-size="11.5" font-weight="700">프롬프트 증강 · Handoff · 권한 브릿지</text>
+          <text x="399" y="200" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">memory.js · worktrees.js · handoff.js · mcp-ask.js</text>
+
+          <!-- Read Path box -->
+          <rect x="250" y="240" width="298" height="122" rx="9" fill="var(--bg-card)" stroke="var(--accent-cyan-bd)" />
+          <text x="264" y="260" fill="var(--accent-cyan)" font-size="12" font-weight="700">READ PATH · 수집 · 실시간 감지</text>
+
+          <rect x="262" y="270" width="90" height="78" rx="6" fill="var(--bg-subtle)" stroke="var(--border)" />
+          <text x="307" y="292" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="600">indexer.js</text>
+          <text x="307" y="309" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">Single-flight</text>
+          <text x="307" y="323" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">3s 캐시 / 20s</text>
+          <text x="307" y="337" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">sources/* 통합</text>
+
+          <rect x="358" y="270" width="88" height="78" rx="6" fill="var(--bg-subtle)" stroke="var(--border)" />
+          <text x="402" y="292" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="600">live.js</text>
+          <text x="402" y="309" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">4s 캐시</text>
+          <text x="402" y="323" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">PID JSON /</text>
+          <text x="402" y="337" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">/proc fd 스캔</text>
+
+          <rect x="452" y="270" width="84" height="78" rx="6" fill="var(--bg-subtle)" stroke="var(--border)" />
+          <text x="494" y="292" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="600">watch.js</text>
+          <text x="494" y="309" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">4s 폴링</text>
+          <text x="494" y="323" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">Quiet-Window</text>
+          <text x="494" y="337" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">외부 완료 알림</text>
+
+          <!-- Overlay DB -->
+          <rect x="250" y="374" width="298" height="52" rx="8" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" />
+          <text x="399" y="395" text-anchor="middle" fill="var(--accent-green)" font-size="12" font-weight="700" class="mono">data/baton.db (node:sqlite · WAL)</text>
+          <text x="399" y="413" text-anchor="middle" fill="var(--text-muted)" font-size="10">session_meta · run_outcome · pending_ask · session_links · events</text>
+
+          <!-- Zone 3: 4 CLI Processes -->
+          <rect x="600" y="20" width="212" height="420" rx="12" fill="var(--bg-subtle)" stroke="var(--border)" />
+          <text x="706" y="44" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">로컬 AI CLI 프로세스</text>
+          <text x="706" y="60" text-anchor="middle" fill="var(--text-dim)" font-size="11">detached 그룹 · NDJSON</text>
+
+          <rect x="614" y="80" width="184" height="76" rx="8" fill="var(--bg-card)" stroke="var(--accent-amber-bd)" />
+          <text x="706" y="102" text-anchor="middle" fill="var(--accent-amber)" font-size="12.5" font-weight="700">Claude Code</text>
+          <text x="706" y="120" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">stream-json 양방향 stdin</text>
+          <text x="706" y="136" text-anchor="middle" fill="var(--text-dim)" font-size="10">SDK control_request 승인/질문</text>
+
+          <rect x="614" y="168" width="184" height="76" rx="8" fill="var(--bg-card)" stroke="var(--accent-green-bd)" />
+          <text x="706" y="190" text-anchor="middle" fill="var(--accent-green)" font-size="12.5" font-weight="700">OpenAI Codex</text>
+          <text x="706" y="208" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">codex exec --json (stdin)</text>
+          <text x="706" y="224" text-anchor="middle" fill="var(--text-dim)" font-size="10">baton_ask MCP (-c 플래그 주입)</text>
+
+          <rect x="614" y="256" width="184" height="76" rx="8" fill="var(--bg-card)" stroke="var(--accent-blue-bd)" />
+          <text x="706" y="278" text-anchor="middle" fill="var(--accent-blue)" font-size="12.5" font-weight="700">Antigravity (agy)</text>
+          <text x="706" y="296" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">agy -p=... stream-json</text>
+          <text x="706" y="312" text-anchor="middle" fill="var(--text-dim)" font-size="10">stdin 미사용 · argv 길이 캡</text>
+
+          <rect x="614" y="344" width="184" height="76" rx="8" fill="var(--bg-card)" stroke="var(--accent-purple-bd)" />
+          <text x="706" y="366" text-anchor="middle" fill="var(--accent-purple)" font-size="12.5" font-weight="700">OpenCode 2</text>
+          <text x="706" y="384" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">opencode run --format json</text>
+          <text x="706" y="400" text-anchor="middle" fill="var(--text-dim)" font-size="10">OPENCODE_CONFIG_CONTENT 주입</text>
+
+          <!-- Zone 4: On-disk original files -->
+          <rect x="846" y="20" width="220" height="420" rx="12" fill="var(--bg-subtle)" stroke="var(--border)" />
+          <text x="956" y="44" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">CLI 원본 세션 저장소</text>
+          <text x="956" y="60" text-anchor="middle" fill="var(--text-dim)" font-size="11">Read-Only 증분 파싱 대상</text>
+
+          <rect x="860" y="80" width="192" height="76" rx="8" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="956" y="102" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="700">~/.claude/projects/</text>
+          <text x="956" y="120" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">&lt;slug&gt;/&lt;id&gt;.jsonl</text>
+          <text x="956" y="136" text-anchor="middle" fill="var(--text-dim)" font-size="10">+ sessions/&lt;pid&gt;.json</text>
+
+          <rect x="860" y="168" width="192" height="76" rx="8" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="956" y="190" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="700">~/.codex/sessions/</text>
+          <text x="956" y="208" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">YYYY/MM/DD/rollout-*.jsonl</text>
+          <text x="956" y="224" text-anchor="middle" fill="var(--text-dim)" font-size="10">+ session_index.jsonl</text>
+
+          <rect x="860" y="256" width="192" height="76" rx="8" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="956" y="278" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="700">~/.gemini/antigravity-cli/</text>
+          <text x="956" y="296" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">conversations/&lt;id&gt;.db</text>
+          <text x="956" y="312" text-anchor="middle" fill="var(--text-dim)" font-size="10">SQLite + Protobuf + brain/*.md</text>
+
+          <rect x="860" y="344" width="192" height="76" rx="8" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="956" y="366" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="700">~/.local/share/opencode/</text>
+          <text x="956" y="384" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">opencode.db (SQLite)</text>
+          <text x="956" y="400" text-anchor="middle" fill="var(--text-dim)" font-size="10">session_v2 · session_message</text>
+
+          <!-- Arrows Browser <-> Server -->
+          <line x1="186" y1="114" x2="248" y2="114" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#arr-blue)" />
+          <line x1="248" y1="204" x2="188" y2="204" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#arr-blue)" />
+          <line x1="248" y1="296" x2="188" y2="296" stroke="var(--accent-cyan)" stroke-width="2" marker-end="url(#arr-cyan)" />
+
+          <!-- Arrows Server <-> CLI -->
+          <line x1="548" y1="126" x2="612" y2="126" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#arr-blue)" marker-start="url(#arr-blue)" />
+          <line x1="548" y1="200" x2="612" y2="200" stroke="var(--accent-purple)" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arr-purple)" />
+
+          <!-- Arrows CLI -> Disk -->
+          <line x1="798" y1="118" x2="858" y2="118" stroke="var(--text-dim)" stroke-width="1.6" marker-end="url(#arr-cyan)" />
+          <line x1="798" y1="206" x2="858" y2="206" stroke="var(--text-dim)" stroke-width="1.6" marker-end="url(#arr-cyan)" />
+          <line x1="798" y1="294" x2="858" y2="294" stroke="var(--text-dim)" stroke-width="1.6" marker-end="url(#arr-cyan)" />
+          <line x1="798" y1="382" x2="858" y2="382" stroke="var(--text-dim)" stroke-width="1.6" marker-end="url(#arr-cyan)" />
+
+          <!-- Return loop Disk -> Read Path -->
+          <path d="M 956 420 L 956 446 L 400 446 L 400 364" fill="none" stroke="var(--accent-cyan)" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-cyan)" />
+          <text x="690" y="441" text-anchor="middle" fill="var(--accent-cyan)" font-size="10.5" font-weight="600">server/sources/*.js 증분 스캔 (mtime · WAL · Protobuf 디코딩)</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 2: CLI MATRIX -->
+    <section id="cli-matrix">
+      <div class="sec-head">
+        <h2><span class="sec-num">02</span> 4대 AI CLI 어댑터 비교 매트릭스</h2>
+      </div>
+      <p class="sec-desc">
+        <code>server/sources/*.js</code>와 <code>server/runner.js</code>가 각 CLI의 이질적인 저장 구조·실행 플래그·권한 모델을 어떻게 단일 인터페이스로 추상화하는지 한눈에 비교합니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:14%">구분</th>
+              <th style="width:21.5%"><span class="badge b-amber">Claude Code</span></th>
+              <th style="width:21.5%"><span class="badge b-green">OpenAI Codex</span></th>
+              <th style="width:21.5%"><span class="badge b-blue">Antigravity (agy)</span></th>
+              <th style="width:21.5%"><span class="badge b-purple">OpenCode 2</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>디스크 저장소<br>&amp; 포맷</strong></td>
+              <td><code class="wrap">&lt;CLAUDE_HOME&gt;/projects/&lt;slug&gt;/&lt;id&gt;.jsonl</code><br>PID 레지스트리: <code>sessions/&lt;pid&gt;.json</code></td>
+              <td><code class="wrap">&lt;CODEX_HOME&gt;/sessions/YYYY/MM/DD/rollout-*.jsonl</code><br>제목 인덱스: <code>session_index.jsonl</code></td>
+              <td>SQLite <code>conversation_summaries.db</code>(+FTS) + 개별 <code>conversations/&lt;id&gt;.db</code>(<strong>Protobuf</strong> blob) + <code>brain/*.md</code></td>
+              <td><code class="wrap">&lt;XDG_DATA_HOME&gt;/opencode/opencode.db</code><br>테이블: <code>session_v2</code>, <code>session_message</code></td>
+            </tr>
+            <tr>
+              <td><strong>증분 스캔<br>&amp; 캐시 전략</strong></td>
+              <td><code>mtimeMs:size</code> 캐시. &lt;96KB 전체 읽기, 이상은 <code>head(96KB)+tail(256KB)</code> 후 누락 시 스트림 폴백(&lt;8MB)</td>
+              <td><code>mtimeMs:size</code> 캐시. &lt;64KB 전체, 이상은 <code>head(64KB)+tail(192KB)</code> + <code>session_index.jsonl</code> 제목 병합</td>
+              <td><code>mtime:size:walMtime:walSize</code> 캐시. <strong><code>busy_timeout</code> 없는 RO</strong>로 열기(이벤트 루프 차단 방지). FTS 타임스탬프 보정</td>
+              <td><code>time_updated:time_busy:time_idle:title</code> 스탬프 캐시. <code>time_archived IS NULL</code>만 조회</td>
+            </tr>
+            <tr>
+              <td><strong>실행 · 재개<br>CLI 명령</strong></td>
+              <td><code class="wrap">claude -p --output-format stream-json --verbose --include-partial-messages --input-format stream-json --permission-prompt-tool stdio [--resume &lt;id&gt;]</code></td>
+              <td><code class="wrap">codex exec [resume] --json --skip-git-repo-check [--image=...] [-c ...] [&lt;id&gt;] -</code></td>
+              <td><code class="wrap">agy -p=&lt;prompt&gt; --output-format stream-json [--conversation &lt;id&gt;]</code></td>
+              <td><code class="wrap">opencode run --format json --standalone [--session &lt;id&gt;] [--file ...]</code></td>
+            </tr>
+            <tr>
+              <td><strong>입출력<br>스트리밍</strong></td>
+              <td><strong>양방향 NDJSON</strong>(<code>keepOpen: true</code>). <code>initialize</code> + <code>user</code> 전송 후 결과까지 stdin 유지</td>
+              <td>프롬프트를 stdin 전송 후 종료(<code>stdin.end</code>). <code>thread.started</code>, <code>item.*</code>, <code>turn.completed</code> NDJSON</td>
+              <td><strong>stdin 미사용</strong>(<code>stdio: ignore</code>). argv <code>-p=</code> 전달, <code>init</code>·<code>step_update</code>·<code>result</code> NDJSON</td>
+              <td>stdin 전송 후 종료. <code>text</code>·<code>reasoning</code>·<code>tool_use</code>·<code>step_finish</code>(토큰/비용) NDJSON. v1 stderr 감지 차단</td>
+            </tr>
+            <tr>
+              <td><strong>이미지 첨부<br>&amp; 조회</strong></td>
+              <td><code>data/uploads/</code> 저장 후 base64 인라인 전송. 대화 내 이미지는 바이트 오프셋+SHA-256 검증 온디맨드 서빙(≤12MB)</td>
+              <td><code>data/uploads/YYYY-MM-DD/</code> 저장 후 <code>--image=&lt;path&gt;</code> 전달</td>
+              <td><code>&lt;cwd&gt;/.baton-uploads/</code>(자동 <code>.gitignore</code>)에 저장 후 프롬프트 하단 경로 안내 추가(UI 표시 시 제거)</td>
+              <td><code>data/uploads/YYYY-MM-DD/</code> 저장 후 <code>--file &lt;path&gt;</code> 전달</td>
+            </tr>
+            <tr>
+              <td><strong>권한 · 질문<br>프로토콜</strong></td>
+              <td><strong>네이티브 SDK 제어 프로토콜</strong>: <code>control_request</code>(<code>AskUserQuestion</code> / <code>can_use_tool</code>) → UI 응답 → <code>control_response</code></td>
+              <td>실행별 stdio MCP <code>baton_ask</code>(<code>-c</code> 플래그 주입). 실시간 승인 대신 샌드박스 차단 휴리스틱 감지</td>
+              <td>SDK 제어·<code>baton_ask</code> 미주입. <code>--mode accept-edits</code> + 설정 병합, <code>result.denied_actions</code> 수집</td>
+              <td><code>OPENCODE_CONFIG_CONTENT</code>에 <code>baton_ask</code> 주입(<code>0o600</code> 원샷 토큰 파일). 권한 거부 에러 패턴 감지</td>
+            </tr>
+            <tr>
+              <td><strong>One-Shot<br>(요약·추출)</strong></td>
+              <td><code>--no-session-persistence --permission-mode plan --tools ''</code> (<code>ONESHOT_DIR</code>)</td>
+              <td><code>--ephemeral -c sandbox_mode="read-only"</code></td>
+              <td><code>--mode plan</code> (DB 기록 남음 → <code>hidden: true</code> + <code>ONESHOT_DIR</code> 필터)</td>
+              <td><code>--standalone --archived --agent plan</code> (+ <code>hidden: true</code> 필터)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 3: 1-TURN TRACE -->
+    <section id="turn-trace">
+      <div class="sec-head">
+        <h2><span class="sec-num">03</span> 1턴 실행 생애주기 (POST /api/run → 완료 후처리)</h2>
+      </div>
+      <p class="sec-desc">
+        사용자가 전송 버튼을 누른 순간부터 CLI 프로세스가 실행되고 브라우저에 글자가 찍히며 메모리·인덱스가 갱신되기까지 <strong>6단계 파이프라인</strong>입니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <span><strong>Figure 2.</strong> 1턴 실행 · 스트리밍 · 인터럽트 · 종료 후처리 플로우차트</span>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background:var(--accent-blue)"></span>정상 실행 경로</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--accent-amber)"></span>중간 인터럽트 (질문/승인)</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--accent-green)"></span>종료 후처리 훅</span>
+          </div>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 430" role="img" aria-label="1턴 실행 생애주기 플로우차트">
+          <defs>
+            <marker id="f-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-blue)" />
+            </marker>
+            <marker id="f-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-amber)" />
+            </marker>
+            <marker id="f-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-green)" />
+            </marker>
+          </defs>
+
+          <!-- Row 1: Stages 1 -> 2 -> 3 -->
+          <rect x="16" y="20" width="320" height="122" rx="10" fill="var(--bg-subtle)" stroke="var(--accent-blue-bd)" />
+          <text x="32" y="42" fill="var(--accent-blue)" font-size="11.5" font-weight="700" class="mono">STEP 1 · INTAKE &amp; HOLD</text>
+          <text x="32" y="62" fill="var(--text)" font-size="13" font-weight="700">사전 검증 · 작업 공간 락</text>
+          <text x="32" y="82" fill="var(--text-muted)" font-size="11">• tool·perm 정규화, 이미지 최대 8장(12MB) 디코드</text>
+          <text x="32" y="99" fill="var(--text-muted)" font-size="11">• 워크트리 생성/검증 (WORKSPACE_GONE 409 차단)</text>
+          <text x="32" y="116" fill="var(--text-muted)" font-size="11">• holdWorkspace(cwd) 락 획득 → finally 해제</text>
+          <text x="32" y="133" fill="var(--text-muted)" font-size="11">• activeRunFor() 중복 실행 검사 (409 BUSY)</text>
+
+          <line x1="336" y1="81" x2="378" y2="81" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#f-blue)" />
+
+          <rect x="380" y="20" width="320" height="122" rx="10" fill="var(--bg-subtle)" stroke="var(--accent-purple-bd)" />
+          <text x="396" y="42" fill="var(--accent-purple)" font-size="11.5" font-weight="700" class="mono">STEP 2 · AUGMENTATION</text>
+          <text x="396" y="62" fill="var(--text)" font-size="13" font-weight="700">프롬프트 증강 · 이미지 저장</text>
+          <text x="396" y="82" fill="var(--text-muted)" font-size="11">• saveImages() (uploads/ 또는 .baton-uploads/)</text>
+          <text x="396" y="99" fill="var(--text-muted)" font-size="11">• consumeMoveNote() 이동 안내 주입</text>
+          <text x="396" y="116" fill="var(--text-muted)" font-size="11">• withMemory() → &lt;baton-memory&gt; 후미 부착(≤4KB)</text>
+          <text x="396" y="133" fill="var(--text-muted)" font-size="11">• workspaceNote() → &lt;baton-workspace&gt; 부착</text>
+
+          <line x1="700" y1="81" x2="742" y2="81" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#f-blue)" />
+
+          <rect x="744" y="20" width="320" height="122" rx="10" fill="var(--bg-subtle)" stroke="var(--accent-blue-bd)" />
+          <text x="760" y="42" fill="var(--accent-blue)" font-size="11.5" font-weight="700" class="mono">STEP 3 · SPAWN PROCESS</text>
+          <text x="760" y="62" fill="var(--text)" font-size="13" font-weight="700">격리 환경 · CLI 프로세스 시작</text>
+          <text x="760" y="82" fill="var(--text-muted)" font-size="11">• childEnv(): CLAUDECODE/CODEX_*/OPENCODE 제거</text>
+          <text x="760" y="99" fill="var(--text-muted)" font-size="11">• Codex/OpenCode: 192-bit askToken 발급·주입</text>
+          <text x="760" y="116" fill="var(--text-muted)" font-size="11">• runBeforeRunHooks() 확장 훅 실행</text>
+          <text x="760" y="133" fill="var(--text-muted)" font-size="11">• spawnCli(detached) + childPids + activeByKey 등록</text>
+
+          <!-- Turn down from Step 3 to Step 4 -->
+          <path d="M 904 142 L 904 176" fill="none" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#f-blue)" />
+
+          <!-- Row 2: Step 4 (Streaming + Interrupt) -->
+          <rect x="380" y="178" width="684" height="106" rx="10" fill="var(--bg-subtle)" stroke="var(--accent-blue-bd)" />
+          <text x="396" y="199" fill="var(--accent-blue)" font-size="11.5" font-weight="700" class="mono">STEP 4 · NDJSON STREAMING &amp; SSE FAN-OUT</text>
+          <text x="396" y="218" fill="var(--text)" font-size="13" font-weight="700">PARSERS[tool] 정규화 → run-events.js(20k 링 / 5k JSONL 스필오버) → GET /api/runs/:id/stream</text>
+          <text x="396" y="238" fill="var(--text-muted)" font-size="11">• 정규화 이벤트: session · text · text_end · thinking · tool · tool_done · mcp · ask · approval · done</text>
+          <text x="396" y="255" fill="var(--text-muted)" font-size="11">• 재접속(from=N): 스필 파일+메모리 리플레이 시 연속 text 델타 자동 병합 + 15초 : ping keepalive</text>
+          <text x="396" y="272" fill="var(--text-muted)" font-size="11">• 첫 세션 ID 수신 시 setSession(id) → activeByKey 갱신 + kv['baton_&lt;tool&gt;_ids'] 기록</text>
+
+          <!-- Interrupt Branch on Left of Row 2 -->
+          <rect x="16" y="178" width="320" height="106" rx="10" fill="var(--accent-amber-bg)" stroke="var(--accent-amber-bd)" />
+          <text x="32" y="199" fill="var(--accent-amber)" font-size="11.5" font-weight="700" class="mono">MID-TURN INTERRUPTS</text>
+          <text x="32" y="218" fill="var(--text)" font-size="12.5" font-weight="700">실시간 질문 · 도구 승인 루프</text>
+          <text x="32" y="238" fill="var(--text-muted)" font-size="11">• Claude: control_request → /answer · /approval</text>
+          <text x="32" y="255" fill="var(--text-muted)" font-size="11">• Codex/OC: mcp-ask → POST /api/internal/ask</text>
+          <text x="32" y="272" fill="var(--text-muted)" font-size="11">  (deferredAsk 저장 후 턴 종료, 다음 채팅에 답변)</text>
+          <line x1="380" y1="224" x2="338" y2="224" stroke="var(--accent-amber)" stroke-width="2" marker-end="url(#f-amber)" />
+          <line x1="336" y1="248" x2="378" y2="248" stroke="var(--accent-amber)" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#f-amber)" />
+
+          <!-- Turn down from Step 4 to Step 5 & 6 -->
+          <path d="M 722 284 L 722 316" fill="none" stroke="var(--accent-green)" stroke-width="2" marker-end="url(#f-green)" />
+
+          <!-- Row 3: Step 5 -> Step 6 -->
+          <rect x="556" y="318" width="508" height="96" rx="10" fill="var(--bg-subtle)" stroke="var(--accent-green-bd)" />
+          <text x="572" y="339" fill="var(--accent-green)" font-size="11.5" font-weight="700" class="mono">STEP 5 · PROCESS EXIT (finish)</text>
+          <text x="572" y="358" fill="var(--text)" font-size="13" font-weight="700">결과 판정 · 리소스 정리 · run_end 발행</text>
+          <text x="572" y="378" fill="var(--text-muted)" font-size="11">• ok / limited(LIMIT_ERROR) / denied 판정, last_perm 기록, askToken 삭제</text>
+          <text x="572" y="395" fill="var(--text-muted)" font-size="11">• activeByKey 해제 + runSpans(LRU 500) 기록 + 45분 뒤 메모리/스필 GC 예약</text>
+
+          <line x1="556" y1="366" x2="520" y2="366" stroke="var(--accent-green)" stroke-width="2" marker-end="url(#f-green)" />
+
+          <rect x="16" y="318" width="502" height="96" rx="10" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" />
+          <text x="32" y="339" fill="var(--accent-green)" font-size="11.5" font-weight="700" class="mono">STEP 6 · bus.on('run_end') 후처리 5연타</text>
+          <text x="32" y="358" fill="var(--text)" font-size="12.5" font-weight="700">1) run_outcome · pending_ask 영속화  2) Web Push / 인박스 기록</text>
+          <text x="32" y="378" fill="var(--text-muted)" font-size="11">3) indexer.forceRefresh() + live.js 캐시 무효화  4) observeRun() 기본 모델 학습</text>
+          <text x="32" y="395" fill="var(--text-muted)" font-size="11">5) memory.recordTurn() (L0 즉시 기록 + 디바운스 L1 AI 요약 추출)</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 4: INDEXING & LIVE WATCH -->
+    <section id="live-watch">
+      <div class="sec-head">
+        <h2><span class="sec-num">04</span> 세션 인덱싱 · 외부 터미널 감지 · 완료 워처</h2>
+      </div>
+      <p class="sec-desc">
+        Baton 밖의 터미널이나 백그라운드에서 실행 중인 AI 세션까지 실시간으로 추적하고, 작업이 끝나는 시점을 정확히 잡아 알림을 보내는 3개 루프 구조입니다.
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <span><strong>Figure 3.</strong> <code>indexer.js</code> · <code>live.js</code> · <code>watch.js</code> 3중 감지 파이프라인</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 310" role="img" aria-label="세션 인덱싱 및 외부 터미널 감지 구조">
+          <defs>
+            <marker id="w-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-cyan)" />
+            </marker>
+          </defs>
+
+          <!-- Column 1: indexer.js -->
+          <rect x="16" y="18" width="330" height="274" rx="11" fill="var(--bg-subtle)" stroke="var(--accent-cyan-bd)" />
+          <text x="34" y="42" fill="var(--accent-cyan)" font-size="12" font-weight="700" class="mono">LOOP 1 · indexer.js</text>
+          <text x="34" y="62" fill="var(--text)" font-size="14" font-weight="700">통합 스냅샷 · 오버레이 결합</text>
+
+          <rect x="30" y="78" width="302" height="52" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="42" y="98" fill="var(--text)" font-size="11.5" font-weight="600">Single-Flight 캐시 (3s fresh / 20s 워머)</text>
+          <text x="42" y="116" fill="var(--text-dim)" font-size="10.5">60초 초과 또는 첫 로딩만 대기, 나머지는 백그라운드 갱신</text>
+
+          <rect x="30" y="142" width="302" height="58" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="42" y="162" fill="var(--text)" font-size="11.5" font-weight="600">정규화 · 프로젝트 귀속</text>
+          <text x="42" y="180" fill="var(--text-dim)" font-size="10.5">ONESHOT_DIR/DATA_DIR 제외 · cwd_override 적용</text>
+          <text x="42" y="194" fill="var(--text-dim)" font-size="10.5">워크트리는 projectOf()로 원본 저장소 아래 통합</text>
+
+          <rect x="30" y="212" width="302" height="66" rx="7" fill="var(--bg-card)" stroke="var(--accent-cyan-bd)" />
+          <text x="42" y="232" fill="var(--accent-cyan)" font-size="11.5" font-weight="700">Attention 우선순위 &amp; 자동 만료</text>
+          <text x="42" y="250" fill="var(--text-muted)" font-size="10.5" class="mono">question(0) &gt; permission(1) &gt; limit(2) &gt; err(3)</text>
+          <text x="42" y="266" fill="var(--text-dim)" font-size="10">외부 터미널 활동(+5s 초과) 감지 시 배너 자동 해제</text>
+
+          <!-- Column 2: live.js -->
+          <rect x="375" y="18" width="330" height="274" rx="11" fill="var(--bg-subtle)" stroke="var(--accent-green-bd)" />
+          <text x="393" y="42" fill="var(--accent-green)" font-size="12" font-weight="700" class="mono">LOOP 2 · live.js (4s 캐시)</text>
+          <text x="393" y="62" fill="var(--text)" font-size="14" font-weight="700">외부 실행 프로세스 감지</text>
+
+          <rect x="389" y="78" width="302" height="44" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="401" y="96" fill="var(--accent-amber)" font-size="11.5" font-weight="700">Claude</text>
+          <text x="454" y="96" fill="var(--text-muted)" font-size="10.5">~/.claude/sessions/&lt;pid&gt;.json + pidAlive</text>
+          <text x="401" y="113" fill="var(--text-dim)" font-size="10">busy / idle 상태를 레지스트리에서 직접 판별</text>
+
+          <rect x="389" y="130" width="302" height="48" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="401" y="148" fill="var(--accent-blue)" font-size="11.5" font-weight="700">Codex · Agy</text>
+          <text x="486" y="148" fill="var(--text-muted)" font-size="10.5">/proc/&lt;pid&gt;/fd/* 심볼릭 링크 스캔</text>
+          <text x="401" y="166" fill="var(--text-dim)" font-size="10">열린 .jsonl / .db 경로를 byFile 맵으로 세션 역추적</text>
+
+          <rect x="389" y="186" width="302" height="92" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="401" y="204" fill="var(--accent-purple)" font-size="11.5" font-weight="700">OpenCode (DB + /proc + ppid 필터)</text>
+          <text x="401" y="222" fill="var(--text-muted)" font-size="10">1) session_v2에서 time_busy &gt; time_idle 조회</text>
+          <text x="401" y="238" fill="var(--text-muted)" font-size="10">2) /proc ppid(깊이 16)로 Baton 자식 프로세스 제외</text>
+          <text x="401" y="254" fill="var(--text-muted)" font-size="10">3) batonRunSpan으로 SIGKILL 잔여 기록 오탐 차단</text>
+          <text x="401" y="270" fill="var(--text-dim)" font-size="10">※ run_end 시 generation++로 구 캐시 즉시 무효화</text>
+
+          <!-- Column 3: watch.js -->
+          <rect x="734" y="18" width="330" height="274" rx="11" fill="var(--bg-subtle)" stroke="var(--accent-purple-bd)" />
+          <text x="752" y="42" fill="var(--accent-purple)" font-size="12" font-weight="700" class="mono">LOOP 3 · watch.js (4s 폴링)</text>
+          <text x="752" y="62" fill="var(--text)" font-size="14" font-weight="700">Quiet-Window 외부 완료 알림</text>
+
+          <rect x="748" y="78" width="302" height="50" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="760" y="97" fill="var(--text)" font-size="11.5" font-weight="600">1) 변경 감지 (mtimeOf)</text>
+          <text x="760" y="115" fill="var(--text-dim)" font-size="10.5">파일 mtime 증가 시 working=true (Agy는 non-empty WAL 포함)</text>
+
+          <line x1="899" y1="128" x2="899" y2="144" stroke="var(--accent-cyan)" stroke-width="1.8" marker-end="url(#w-cyan)" />
+
+          <rect x="748" y="146" width="302" height="56" rx="7" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="760" y="165" fill="var(--text)" font-size="11.5" font-weight="600">2) 정적 구간 대기 (quietMs)</text>
+          <text x="760" y="183" fill="var(--text-muted)" font-size="10.5">Claude idle 확정: <tspan font-weight="700" fill="var(--text)">2.5s</tspan> · Claude 일반: <tspan font-weight="700" fill="var(--text)">6s</tspan></text>
+          <text x="760" y="197" fill="var(--text-muted)" font-size="10.5">Codex · Agy · OpenCode: <tspan font-weight="700" fill="var(--text)">15s</tspan></text>
+
+          <line x1="899" y1="202" x2="899" y2="218" stroke="var(--accent-cyan)" stroke-width="1.8" marker-end="url(#w-cyan)" />
+
+          <rect x="748" y="220" width="302" height="58" rx="7" fill="var(--accent-purple-bg)" stroke="var(--accent-purple-bd)" />
+          <text x="760" y="239" fill="var(--accent-purple)" font-size="11.5" font-weight="700">3) 오탐 방지 검증 → watch_done 알림</text>
+          <text x="760" y="256" fill="var(--text-muted)" font-size="10">• Baton 자체 run_end 후 60초 이내 중복 억제</text>
+          <text x="760" y="270" fill="var(--text-muted)" font-size="10">• transcriptAdvanced()로 실제 대화 진전 확인</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 5: HANDOFF -->
+    <section id="handoff">
+      <div class="sec-head">
+        <h2><span class="sec-num">05</span> Handoff (바톤 터치) 아키텍처</h2>
+      </div>
+      <p class="sec-desc">
+        한 CLI에서 사용 한도에 걸리거나 다른 모델의 강점이 필요할 때, 현재까지의 맥락을 <strong>48,000자 예산 마크다운 노트</strong>로 패키징해 다른 CLI로 매끄럽게 인계합니다(<code>server/handoff.js</code>).
+      </p>
+
+      <div class="diagram-card">
+        <div class="diagram-caption">
+          <span><strong>Figure 4.</strong> <code>POST /api/handoff</code> — 2가지 추출 모드 · 48KB 노트 패키징 · 양방향 세션 링크</span>
+        </div>
+
+        <svg class="arch" viewBox="0 0 1080 280" role="img" aria-label="Handoff 바톤 터치 파이프라인">
+          <defs>
+            <marker id="h-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-blue)" />
+            </marker>
+            <marker id="h-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,1 L9,5 L0,9 z" fill="var(--accent-purple)" />
+            </marker>
+          </defs>
+
+          <!-- Step 1: Source & Mode branch -->
+          <rect x="16" y="24" width="210" height="232" rx="10" fill="var(--bg-subtle)" stroke="var(--border-strong)" />
+          <text x="32" y="48" fill="var(--accent-blue)" font-size="11.5" font-weight="700" class="mono">1. SOURCE &amp; MODE</text>
+          <text x="32" y="68" fill="var(--text)" font-size="13" font-weight="700">원본 세션 분석</text>
+          <text x="32" y="88" fill="var(--text-muted)" font-size="10.5">• holdWorkspace(cwd)</text>
+          <text x="32" y="104" fill="var(--text-muted)" font-size="10.5">• 원본 plan 티어면 타겟도</text>
+          <text x="42" y="119" fill="var(--accent-rose)" font-size="10.5" font-weight="600">plan 권한 강제 계승</text>
+
+          <rect x="28" y="134" width="186" height="48" rx="7" fill="var(--bg-card)" stroke="var(--accent-green-bd)" />
+          <text x="38" y="153" fill="var(--accent-green)" font-size="11" font-weight="700">extract 모드 (기본 · 0토큰)</text>
+          <text x="38" y="170" fill="var(--text-dim)" font-size="10">대화 로그 결정론적 구조 추출</text>
+
+          <rect x="28" y="192" width="186" height="52" rx="7" fill="var(--bg-card)" stroke="var(--accent-purple-bd)" />
+          <text x="38" y="210" fill="var(--accent-purple)" font-size="11" font-weight="700">summary 모드 (선택 · 180s)</text>
+          <text x="38" y="226" fill="var(--text-dim)" font-size="9.5">Claude --fork-session / Codex RO</text>
+          <text x="38" y="239" fill="var(--text-dim)" font-size="9.5">&lt;200자 시 extract로 무중단 폴백</text>
+
+          <line x1="226" y1="140" x2="264" y2="140" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#h-blue)" />
+
+          <!-- Step 2: buildHandoffNote -->
+          <rect x="266" y="24" width="306" height="232" rx="10" fill="var(--bg-subtle)" stroke="var(--accent-purple-bd)" />
+          <text x="282" y="48" fill="var(--accent-purple)" font-size="11.5" font-weight="700" class="mono">2. PACKAGE (NOTE_BUDGET 48KB)</text>
+          <text x="282" y="68" fill="var(--text)" font-size="13" font-weight="700">buildHandoffNote() 6블록 조립</text>
+          <text x="282" y="90" fill="var(--text-muted)" font-size="11">① 메타 · 브랜치 · 저장소 규칙 파일(CLAUDE.md 등)</text>
+          <text x="282" y="110" fill="var(--text-muted)" font-size="11">② 에이전트 요약 (summary 모드 성공 시)</text>
+          <text x="282" y="130" fill="var(--text-muted)" font-size="11">③ Claude Auto-Memory 이식 (파일당 2.5K / 총 8K)</text>
+          <text x="282" y="150" fill="var(--text-muted)" font-size="11">④ 최초 목표 · 최신 Todo(40) · 편집 파일(60) · Git</text>
+          <text x="282" y="170" fill="var(--text-muted)" font-size="11">⑤ 대화 이력: <tspan font-weight="700" fill="var(--text)">최신→과거 역순</tspan> 예산 채움 후 정순화</text>
+          <text x="282" y="190" fill="var(--text-muted)" font-size="11">⑥ 중단 지점: 마지막 요청 + 직후 도구 출력 8개 + 응답</text>
+          <rect x="282" y="206" width="274" height="36" rx="6" fill="var(--bg-card)" stroke="var(--border)" />
+          <text x="419" y="228" text-anchor="middle" fill="var(--accent-cyan)" font-size="10.5" class="mono">&lt;cwd&gt;/.baton/handoff/&lt;ts&gt;-&lt;tool&gt;-&lt;id8&gt;.md</text>
+
+          <line x1="572" y1="140" x2="610" y2="140" stroke="var(--accent-purple)" stroke-width="2" marker-end="url(#h-purple)" />
+
+          <!-- Step 3: Target Launch -->
+          <rect x="612" y="24" width="224" height="232" rx="10" fill="var(--bg-subtle)" stroke="var(--accent-blue-bd)" />
+          <text x="628" y="48" fill="var(--accent-blue)" font-size="11.5" font-weight="700" class="mono">3. TARGET LAUNCH</text>
+          <text x="628" y="68" fill="var(--text)" font-size="13" font-weight="700">대상 CLI 실행 · 재개</text>
+          <text x="628" y="92" fill="var(--text-muted)" font-size="11">• 노트 상대 경로 + 인계 지시문</text>
+          <text x="628" y="110" fill="var(--text-muted)" font-size="11">  (파일 수정 전 2~4줄 확인 출력)</text>
+          <text x="628" y="134" fill="var(--text-muted)" font-size="11">• withMemory() 호출 시:</text>
+          <text x="638" y="152" fill="var(--text-dim)" font-size="10" class="mono">excludeSessionKey: fromKey</text>
+          <text x="638" y="168" fill="var(--text-dim)" font-size="10" class="mono">includeClaudeMemory: false</text>
+          <text x="628" y="190" fill="var(--text-muted)" font-size="10.5">  (노트와 중복 주입 차단)</text>
+          <text x="628" y="216" fill="var(--text-muted)" font-size="11">• 신규 세션 또는 기존 <tspan font-family="var(--font-mono)" fill="var(--text)">toSessionId</tspan></text>
+          <text x="638" y="232" fill="var(--text-muted)" font-size="11">재개(원래 CLI로 복귀 지원)</text>
+
+          <line x1="836" y1="140" x2="874" y2="140" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#h-blue)" />
+
+          <!-- Step 4: Link & Title -->
+          <rect x="876" y="24" width="188" height="232" rx="10" fill="var(--accent-green-bg)" stroke="var(--accent-green-bd)" />
+          <text x="892" y="48" fill="var(--accent-green)" font-size="11.5" font-weight="700" class="mono">4. LINKING</text>
+          <text x="892" y="68" fill="var(--text)" font-size="13" font-weight="700">양방향 연결 기록</text>
+          <text x="892" y="94" fill="var(--text-muted)" font-size="11">• <tspan font-family="var(--font-mono)" fill="var(--text)">session_links</tspan> 저장</text>
+          <text x="902" y="112" fill="var(--text-dim)" font-size="10">(from_key ↔ to_key, note)</text>
+          <text x="892" y="138" fill="var(--text-muted)" font-size="11">• 신규 세션 제목 고정:</text>
+          <text x="902" y="156" fill="var(--accent-green)" font-size="11" font-weight="700">↪ &lt;원본 세션 제목&gt;</text>
+          <text x="892" y="182" fill="var(--text-muted)" font-size="11">• <tspan font-family="var(--font-mono)" fill="var(--text)">mem.markSeen(id)</tspan></text>
+          <text x="892" y="206" fill="var(--text-muted)" font-size="11">• 양쪽 세션 상세에서</text>
+          <text x="902" y="222" fill="var(--text-muted)" font-size="11">원클릭 오가기 가능</text>
+        </svg>
+
+        <div style="margin-top:16px; font-size:12.5px; color:var(--text-muted);">
+          <strong>48KB Handoff 노트 대화 예산 배분 전략</strong> (고정 헤더·목표·파일·중단 지점 채운 뒤 잔여 예산을 최신 턴부터 역순 채움):
+        </div>
+        <div class="budget-bar" aria-label="Handoff 48KB 예산 구성">
+          <div class="budget-seg" style="width:16%; background:var(--accent-purple-bg); color:var(--accent-purple); border-right:1px solid var(--border);">요약 · Claude 메모리</div>
+          <div class="budget-seg" style="width:18%; background:var(--accent-cyan-bg); color:var(--accent-cyan); border-right:1px solid var(--border);">목표 · Todo · Git</div>
+          <div class="budget-seg" style="width:34%; background:var(--accent-blue-bg); color:var(--accent-blue); border-right:1px solid var(--border);">최근 12턴 상세 (u2.5K / a1.8K)</div>
+          <div class="budget-seg" style="width:14%; background:var(--bg-subtle); color:var(--text-muted); border-right:1px solid var(--border);">이전 턴 압축</div>
+          <div class="budget-seg" style="width:18%; background:var(--accent-amber-bg); color:var(--accent-amber);">중단 지점 + 도구 8개</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ SEC 6: GUARDRAILS, API, FILES -->
+    <section id="guardrails">
+      <div class="sec-head">
+        <h2><span class="sec-num">06</span> 핵심 방어 장치 · API · 파일 지도</h2>
+      </div>
+
+      <div class="grid-3">
+        <div class="callout">
+          <h4>단일 실행 락 &amp; 단계적 종료</h4>
+          <p><code>activeByKey</code>가 동일 세션 동시 쓰기를 <code>409 BUSY</code>로 차단합니다. 중단(<code>stopRun</code>) 시 Unix는 프로세스 그룹(<code>-pid</code>)에 <code>SIGINT → 4s SIGTERM → 10s SIGKILL</code>을 순차 전송합니다.</p>
+        </div>
+        <div class="callout amber">
+          <h4>승인 입력 잘림 보호</h4>
+          <p>Claude 도구 승인 입력이 4,000자/깊이 4를 넘겨 축약된 경우 <code>GET /approval/:reqId</code>로 원문을 열람하기 전까지 <code>409 FULL_INPUT_REQUIRED</code>로 승인을 막습니다.</p>
+        </div>
+        <div class="callout green">
+          <h4>외부 DB 무차단(Non-Blocking) 읽기</h4>
+          <p>Antigravity SQLite는 <code>busy_timeout</code> 없는 읽기 전용으로 열어, CLI가 DB를 잠그고 있어도 Baton 이벤트 루프가 멈추지 않고 다음 주기에 재시도합니다.</p>
+        </div>
+        <div class="callout purple">
+          <h4>192-bit 원샷 MCP 토큰</h4>
+          <p>Codex/OpenCode 질문용 <code>baton_ask</code> 토큰은 실행마다 무작위 생성되며, OpenCode는 <code>0o600</code> 임시 파일을 MCP 기동 즉시 삭제해 하위 도구 유출을 막습니다.</p>
+        </div>
+        <div class="callout cyan">
+          <h4>중첩 실행 환경 격리</h4>
+          <p><code>childEnv()</code>가 <code>CLAUDECODE</code>·<code>CODEX_*</code>·<code>OPENCODE</code> 등 부모 세션 감지 변수를 제거해, Baton이 터미널 안에서 실행되어도 자식 CLI가 충돌하지 않습니다.</p>
+        </div>
+        <div class="callout rose">
+          <h4>UI 프롬프트 정화 &amp; 한도 감지</h4>
+          <p><code>cleanPrompt()</code>가 주입된 <code>&lt;baton-memory&gt;</code>·<code>&lt;baton-workspace&gt;</code> 태그를 UI에서 제거하며, <code>LIMIT_ERROR</code> 감지 시 <code>run_outcome</code> 배너로 Handoff를 안내합니다.</p>
+        </div>
+      </div>
+
+      <h3 class="subsec">주요 HTTP / SSE 엔드포인트</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>엔드포인트</th>
+              <th>역할</th>
+              <th>주요 상태 · 오류 코드</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>POST /api/run</code></td><td>1턴 CLI 실행/재개 (이미지·워크트리·메모리 증강 포함)</td><td><code>409 BUSY</code>, <code>STALE_ASK</code>, <code>WORKSPACE_GONE</code>, <code>BRANCH_CONFLICT</code></td></tr>
+            <tr><td><code>GET /api/runs/:id/stream?from=N</code></td><td>SSE 실시간 스트림 (연속 <code>text</code> 병합 리플레이 + 15s ping)</td><td><code>200 text/event-stream</code>, <code>404</code></td></tr>
+            <tr><td><code>POST /api/runs/:id/stop</code></td><td>실행 중 CLI 프로세스 그룹 종료</td><td><code>200 { ok }</code></td></tr>
+            <tr><td><code>POST /api/runs/:id/answer</code></td><td>Claude <code>AskUserQuestion</code> 응답/스킵 전송</td><td><code>409</code> (이미 처리/종료)</td></tr>
+            <tr><td><code>GET / POST /api/runs/:id/approval</code></td><td>Claude 도구 승인 원문 열람 및 <code>once</code>/<code>session</code>/<code>always</code>/<code>deny</code> 처리</td><td><code>409 FULL_INPUT_REQUIRED</code>, <code>400 ALWAYS_ALLOW_SUPPRESSED</code></td></tr>
+            <tr><td><code>POST /api/internal/ask</code></td><td>로컬 전용 <code>mcp-ask.js</code> 콜백 (192-bit Bearer 인증)</td><td><code>401</code> (토큰 만료), <code>409</code> (턴 내 중복)</td></tr>
+            <tr><td><code>POST /api/handoff</code> · <code>GET /preview</code></td><td>바톤 터치 실행(<code>extract</code>/<code>summary</code>) 및 0토큰 노트 미리보기</td><td><code>409 BUSY</code>, <code>WORKSPACE_GONE</code></td></tr>
+            <tr><td><code>GET /api/sessions</code> · <code>/:tool/:id</code></td><td>통합 세션 목록 및 페이지네이션 대화 조회 (도구 출력 4KB 트림)</td><td>미인덱싱 활성 런은 <code>runOnlySession</code> 폴백</td></tr>
+            <tr><td><code>GET /api/state</code></td><td>5초 폴링 경량 상태 (<code>attention</code> 배지·활성 런·설정; 디스크 스캔 없음)</td><td><code>200</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="subsec">모듈 · 파일 책임 지도</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>파일</th>
+              <th>핵심 책임</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>server/runner.js</code></td><td>4대 CLI 명령 빌더, NDJSON 스트림 파서, <code>startRun</code>/<code>stopRun</code>/<code>answerRun</code>/<code>oneShot</code>, <code>activeByKey</code>, <code>bus</code> 발행</td></tr>
+            <tr><td><code>server/run-events.js</code></td><td>단조 증가 이벤트 로그(<code>ev.i</code>), 20k 메모리 링 + 5k JSONL 임시 파일 스필오버(<code>0o600</code>), <code>replay(from)</code></td></tr>
+            <tr><td><code>server/sources/{claude,codex,agy,opencode}.js</code></td><td>각 CLI 원본 저장소(JSONL/SQLite/Protobuf) 증분 목록화 및 통합 메시지 파싱 (+ <code>claude-images.js</code>, <code>common.js</code>)</td></tr>
+            <tr><td><code>server/indexer.js</code></td><td>4대 CLI 통합 스냅샷 단일 비행 캐시, <code>decoratedSessions</code>, <code>attentionOf</code> 우선순위 및 외부 진행 자동 만료</td></tr>
+            <tr><td><code>server/live.js</code> · <code>server/watch.js</code></td><td>외부 터미널 프로세스 4초 감지(PID JSON·<code>/proc</code>·DB) 및 Quiet-Window 외부 완료 알림 워처</td></tr>
+            <tr><td><code>server/handoff.js</code></td><td><code>extract</code>/<code>summary</code> 모드, 48KB 노트 조립(<code>buildHandoffNote</code>), <code>.baton/handoff/*.md</code> 저장, <code>session_links</code> 연결</td></tr>
+            <tr><td><code>server/index.js</code> · <code>server/store.js</code></td><td>HTTP/SSE 라우팅, <code>run_end</code> 후처리 오케스트레이션, <code>data/baton.db</code> WAL 오버레이 저장소</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>
+      <span>Baton Multi-CLI Runtime &amp; Handoff Reference · Source: <code>server/runner.js</code>, <code>server/sources/*</code>, <code>server/indexer.js</code>, <code>server/handoff.js</code></span>
+      <span><a href="./" target="_top">← 문서 허브</a> · <a href="./#doc=routines-architecture.html" target="_top">Routines 아키텍처</a> · <a href="./#doc=security-remote-architecture.html" target="_top">보안·권한·원격</a></span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('themeToggle');
+      if (!btn) return;
+      function syncLabel() {
+        var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        btn.textContent = cur === 'dark' ? '라이트 모드' : '다크 모드';
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        var next = cur === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('baton-docs-theme', next); } catch (_) {}
+        syncLabel();
+      });
+    })();
+  </script>
+</body>
+</html>
