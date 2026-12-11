@@ -1,37 +1,125 @@
 <div align="center">
 
-<img src="public/baton-mark.svg" width="64" height="64" alt="">
+<img src="public/baton-mark.svg" width="64" height="64" alt="Baton logo">
 
 # Baton
 
-### Many coding agents. One place to pick up where you left off.
+### One workspace for all your AI coding CLIs — from vibe coding to parallel shipping.
 
-Claude Code · Codex · Antigravity · OpenCode<br>
-**Bring your AI work together. Keep it moving from your desktop or phone.**
+**Claude Code · Codex · Antigravity · OpenCode**
+
+Bring your AI coding sessions together with **shared project memory**, **parallel Git worktrees**,<br>
+**live tool approvals**, **multi-CLI routines**, and **mobile control** — all in one local browser workspace.
 
 [![CI](https://github.com/SongKye/baton/actions/workflows/ci.yml/badge.svg)](https://github.com/SongKye/baton/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/SongKye/baton?include_prereleases)](https://github.com/SongKye/baton/releases)
+[![Node](https://img.shields.io/badge/node-22.13%2B-339933)](package.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Quick start](#quick-start) · [Why Baton?](#why-baton) · [On your phone](#on-your-phone) · [User guide](docs/guide.md)
+[Quick start](#quick-start) · [Why Baton?](#why-baton) · [Compare](#how-baton-compares) · [Supported CLIs](#supported-clis) · [On your phone](#on-your-phone) · [Architecture](https://songkye.github.io/baton/)
 
 **English** · [한국어](README.ko.md)
 
 </div>
 
-Baton is an **AI coding dashboard that runs on your computer**. It brings together the sessions your tools already write and runs those same CLIs when you continue a conversation. From CLI installation to sessions, connected services and MCP configuration, keep what you need organized by project.
+---
 
-| Install with a click | Organize by project | Set up your tools easily |
-|:---|:---|:---|
-| CLI installation, sign-in and connection checks | Sessions, service links and MCP in one place | Add MCP servers across multiple CLIs |
+Baton is a **local-first, zero-build AI coding workspace** that runs on your computer. It reads the native sessions your CLIs already write, runs those same CLIs when you continue or branch a conversation, and gives **vibe coders** a friction-free cockpit while packing the **parallel workflows pro developers need**.
 
-[![Baton desktop dashboard showing active sessions, usage limits and recent projects](docs/images/desktop-en.png)](docs/images/desktop-en.png)
+[![Baton interactive demo: Home Needs-you inbox, split-pane Claude live tool approval and Codex question cards, project shared memory, Git worktrees and diff viewer](docs/images/demo-en.gif)](docs/images/demo-en.gif)
+
+<sub>Real Baton UI with fictional example data (Forest theme): Home "Needs you" inbox → Split-pane live Claude tool approval & Codex question card → Project shared memory, Git worktrees & diff viewer.</sub>
+
+---
+
+## Built for Vibe Coders. Ready for Pro Developers.
+
+Baton started with a simple goal: make it effortless to install and use multiple AI coding CLIs together without wrestling with terminals and config files. As workflows grew, it evolved into a full multi-agent workspace that scales to parallel engineering.
+
+| If you want to move fast (Vibe Coding) | When your project scales (Pro Engineering) |
+|---|---|
+| **1-click CLI setup** — install CLIs, sign in, or plug in API keys & local models without hunting commands | **Parallel Git worktrees** — run multiple AIs on the same repo in isolated work areas with automatic `.env` copying & mid-chat splitting |
+| **Unified chat UI** — continue terminal or background sessions with rich diffs, photos, and structured question cards | **Cross-CLI shared memory** — decisions, conventions, and active dev servers stay synced across Claude Code, Codex, Antigravity & OpenCode |
+| **Effortless MCP & Skills** — add MCP servers with connection tests, copy configs across CLIs, or generate Skills from plain English | **Live approvals & safety rails** — review exact commands and file diffs before allowing Claude Code tools, with full-access policy visibility |
+| **Keep going from your phone** — get push alerts when an agent finishes or needs input, reply, and preview dev servers remotely | **Multi-CLI routines & extensions** — visual flow builder with loops & commit-pinned approval gates, plus zero-core-edit `extensions/` hooks |
+
+---
+
+## Supported CLIs
+
+Use your existing subscriptions, **API keys, AWS Bedrock, Google Vertex AI, Azure OpenAI, corporate gateways, or local models** (Ollama, LM Studio, vLLM, LiteLLM). Company setups configured in your login shell are picked up automatically.
+
+| CLI | Existing sessions · chat · new sessions | Photos | Live limits | Token usage | Interactive cards | Backends |
+|---|:---:|:---:|:---:|:---:|---|---|
+| **Claude Code** | ✓ | ✓ | ✓ | ✓ | Live tool approvals & questions | Subscription · API key · Bedrock · Vertex · gateway / custom |
+| **Codex** | ✓ | ✓ | ✓ | ✓ | Structured questions | ChatGPT · API key · Azure OpenAI · gateway / custom |
+| **Antigravity** | ✓ | ✓ | ✓ | ✓ | Inline plans | Google account |
+| **OpenCode** | ✓ | ✓ | — | ✓ | Structured questions | Free models · OpenAI-compatible & local servers |
+
+<sub>Capabilities depend on the CLI and backend (OpenCode has no subscription limits to show). See [verified CLI versions](docs/compatibility.md#supported-versions) and [backend setup](docs/guide.md#bring-your-own-model).</sub>
+
+---
+
+## How Baton Compares
+
+Multi-agent coding tools approach the same problem from very different angles. Here is how **Baton** compares with [**Orca**](https://github.com/stablyai/orca) and [**Herdr**](https://herdr.dev):
+
+| Capability | **Baton** | **Orca** | **Herdr** |
+|---|---|---|---|
+| **Interface & runtime** | Local Node.js server + Browser UI (no Electron, zero-build) | Native desktop app (WebGL terminal splits) | Rust TUI multiplexer (`tmux`-style) + clients |
+| **Core strength** | All-in-one visual workspace & cross-CLI context layer | Worktree-native desktop ADE & terminal splits | Persistent agent-aware `tmux` & socket orchestration |
+| **1-click CLI install & onboarding** | **Built-in wizard** (CLI install, sign-in, API & local models) | Bring pre-installed CLIs | Bring pre-installed CLIs |
+| **Existing CLI session hub** | **Reads & resumes** native CLI sessions in a rich chat UI | Terminal-first + transcript view | Terminal-first (TUI panes) |
+| **Cross-CLI shared project memory** | **Automatic 3-speed memory** (BM25 recall, cache-safe deltas, Dream cleanup) | Per-agent / manual markdown files | Left to individual CLIs |
+| **Parallel Git worktrees & diff UI** | **Work areas**, `.env` copy, mid-chat split, **Ask AI** on diffs, safe cleanup | **Worktree-native** parallel branches & diff review | **Built-in** worktree commands |
+| **Live usage limits & auto-handoff** | **Live limits**, auto-schedule on reset, cross-CLI context handoff | — | — |
+| **Cross-CLI MCP & Skills manager** | **Add, test & copy MCP** across CLIs; AI Skill generator & deduped sync | Dispatch / CLI config | Managed per CLI |
+| **Multi-CLI workflows / routines** | **Visual flow editor**, repeat loops, commit-pinned approval gates (Beta) | CLI scripting | Agent-to-agent CLI / socket API |
+| **Interactive approval & question UI** | **Live Claude approval cards** (diff/command) & structured Q&A cards | Terminal prompts | Terminal prompts + blocked-state sidebar |
+| **Mobile access & notifications** | **PWA over Tailscale** (no app store install, web push, photo upload) | **Mobile companion app** (iOS / Android) | **Mobile apps** / SSH |
+| **Built-in terminal & dev servers** | **Built-in web terminal** (mobile keys) + auto-detected dev servers | **WebGL terminal splits** + browser preview | **Persistent terminal panes** |
+| **License & footprint** | **MIT** · Zero-build, 5 runtime deps | MIT · Desktop app | Apache 2.0 · Single Rust binary |
+
+<sub>Based on publicly documented features of Orca and Herdr. Pick **Orca** if you prefer a desktop terminal-heavy ADE, **Herdr** if you live in `tmux` and want Rust-speed TUI multiplexing, or **Baton** if you want a visual, browser-based hub that unites setup, shared memory, limits, MCP/Skills, worktrees, and mobile control across CLIs.</sub>
+
+---
+
+## Why Baton?
+
+### 1. Split-Pane Multi-Agent Workspace, Live Approvals & Shared Memory
+Run Claude Code, Codex, Antigravity, and OpenCode side by side on desktop. Baton extracts **decisions, preferences, gotchas, active work, and running dev servers** per project and shares them across CLIs via BM25 smart recall and cache-preserving deltas (with periodic **Dream** cleanup). When Claude Code needs permission mid-turn, Baton pauses with an interactive **approval card** (exact command, diff, and scope)—while Codex and OpenCode surface **structured question cards**.
+
+[![Baton split-pane workspace: Claude Code live permission approval card with cross-CLI shared memory alongside Codex structured question card](docs/images/workspace-en.png)](docs/images/workspace-en.png)
+
+<sub>Real Baton UI with fictional example data. Click the image for a closer look.</sub>
+
+### 2. Parallel Git Worktrees, Diff Viewer & Dev Servers by Project
+Start any session in an isolated **work area** (`<project>-worktrees/<name>`) with safe `.env` auto-copying, or **split an ongoing chat** out of the main folder mid-conversation. Switch worktrees in the **Git tab**, inspect diffs and click **Ask AI** on any changed file, open any work area in **VS Code**, manage running dev servers, and safely clean up merged worktrees.
+
+[![Baton project workspace: parallel Git worktrees, changed files with Ask AI, VS Code launch, dev server controls and project note](docs/images/project-en.png)](docs/images/project-en.png)
+
+<sub>Real Baton UI with fictional example data. Click the image for a closer look.</sub>
+
+### 3. Home "Needs You" Inbox, Live Limits & Auto-Handoff
+When several agents run at once, Home's **Needs you** inbox gathers every waiting question, live permission request, rate limit, or failed run in one spot alongside live subscription limits across CLIs. Hit a limit? **Schedule** the message for the exact reset time, or **hand off** the conversation to another CLI with a tailored context summary.
+
+[![Baton desktop dashboard showing Needs you inbox, active sessions, usage limits across four CLIs and recent projects](docs/images/desktop-en.png)](docs/images/desktop-en.png)
 
 <sub>Real Baton UI with fictional example data. Forest theme · desktop view. Click the image for a closer look.</sub>
 
+### 4. Multi-CLI Routines (Beta)
+Draft multi-step workflows in plain language or edit them in a **visual flow builder**—complete with automatic step handoff, conditional repeat loops, and commit-pinned human approval gates (e.g., PR cross-review across different CLIs). Trigger routines directly from chat with `@` mentions.
+
+### 5. Unified MCP, Skills, Permissions & Web Terminal
+- **MCP**: Add servers from presets, pasted config, URL, or terminal, test connections before saving, and copy setups across CLIs.
+- **Skills**: Describe a skill in plain language—Baton generates `SKILL.md` and places it across your chosen CLIs without duplicates.
+- **Built-in Terminal & Config Editor**: Pop open a real persistent terminal at the bottom of Baton (with mobile Esc/Tab/Ctrl+C/arrow keys) or edit each CLI's permission config with syntax checks and backups.
+
+---
+
 ## Quick start
 
-**One install command → connect your AI in the browser → start a conversation.** No build step or separate database to install.
+**One install command → connect your AI in the browser → start working.** No build step or separate database to install.
 
 ### 1. Install
 
@@ -49,17 +137,15 @@ irm https://raw.githubusercontent.com/SongKye/baton/main/scripts/install.ps1 | i
 
 Requires Git and **Node.js 22.13+**. The setup script can help install Node.js. On macOS, Linux and WSL, install Git first; on Windows, the installer offers to install Git if `winget` is available. [Installation help · WSL · ZIP](docs/guide.md#quick-start)
 
-### 2. Set up your coding tools with a click
+### 2. Connect your AI tools with a click
 
-In **Get started → Connect AI**, choose a tool and press **Install**. Baton uses its official installation method and guides you through sign-in and connection testing. Depending on the tool, you finish sign-in in a browser or terminal. Installation availability varies by OS.
+In **Get started → Connect AI**, pick a CLI and press **Install**. Baton uses each tool's official installer and walks you through sign-in and connection testing. You can also connect an API key or local model, and company setups in your terminal (Bedrock, Vertex, corporate gateways) are recognized automatically.
 
-You can also connect an API key or local model instead of a subscription, and company setups configured in your terminal (Bedrock, Vertex, corporate gateways, etc.) are picked up automatically.
-
-Already using a CLI? Its existing sessions appear automatically.
+Already using a CLI? Its existing sessions appear immediately.
 
 ### 3. Pick up your work
 
-Open an existing conversation in **Sessions**, or choose **New session**, pick a tool and working folder, and send a message. When the first reply arrives, you're ready.
+Open an existing conversation in **Sessions**, start a **New session** (in the main folder or a fresh isolated work area), or open multiple chats side by side in **Split view**.
 
 | Open it again | How |
 |---|---|
@@ -67,23 +153,9 @@ Open an existing conversation in **Sessions**, or choose **New session**, pick a
 | Windows | Click **Baton** in the Start menu or on the desktop |
 | Start automatically | Enable **Get started → Start on login** |
 
-<sub>Installs into the <code>baton</code> folder in your home directory. The default address is <a href="http://localhost:7420">localhost:7420</a> on macOS/Linux/WSL and <a href="http://localhost:7421">localhost:7421</a> on Windows. If the port is busy, Baton picks another; the terminal prints the actual address. Using Codex or Antigravity on Windows? See the <a href="docs/guide.md#windows-install-in-wsl-step-by-step">WSL setup guide</a>.</sub>
+<sub>Installs into <code>~/baton</code>. Default address: <a href="http://localhost:7420">localhost:7420</a> on macOS/Linux/WSL and <a href="http://localhost:7421">localhost:7421</a> on Windows (picks another free port if busy). Using Codex or Antigravity on Windows? See the <a href="docs/guide.md#windows-install-in-wsl-step-by-step">WSL setup guide</a>.</sub>
 
-## Why Baton?
-
-**Set up your coding tools, see each project's work and keep it moving—all in one place.**
-
-| What gets easier | What you can do |
-|---|---|
-| **Install coding tools with a click** | Install CLIs, sign in and test connections from Get started, without hunting down installation commands. |
-| **See everything by project** | Bring together sessions across CLIs, the GitHub repository, dashboard links for services such as Vercel, Firebase and Supabase, dev servers and the project's effective MCP configuration. |
-| **Follow background work** | See sessions running in your terminal, including sessions launched in the background by another tool, and follow their progress. |
-| **Clean up sessions easily** | Search titles, conversations and folders; pin important sessions. Review cleanup candidates or select multiple sessions to hide or move to the trash. |
-| **Set up MCP without the repetition** | Choose a server and the CLIs to add it to, or copy an existing configuration to another CLI. Inspect project settings, connection status and actual tool calls. |
-| **Pick up the next task** | Read a project brief of what's done and what's next. Check tool limits and hand work to another CLI with a summary of the context when needed. |
-| **Continue from your phone** | Get completion and question alerts, continue chatting, send photos and answer the agent's questions. |
-
-Skill usage and dev server start/stop controls are also included. [Explore the features →](docs/guide.md)
+---
 
 ## On your phone
 
@@ -93,45 +165,40 @@ Skill usage and dev server start/stop controls are also included. [Explore the f
 <img src="docs/images/mobile-en.png" width="280" alt="Baton on a phone: search sessions across CLIs and see their running status">
 </td>
 <td valign="top">
-<h3>Your desktop work, within reach.</h3>
-<p>Find a session, continue a conversation, send a photo or answer the agent's questions. Get a notification when the reply is ready.</p>
+<h3>Your desktop agents, within reach.</h3>
+<p>Approve tool permissions, answer agent questions, send photos, preview local dev servers, or open the built-in terminal from anywhere—with web push alerts when an agent needs you.</p>
 <ol>
-<li>Install <b>Tailscale</b> on your computer and phone; sign in with the same account.</li>
+<li>Install <b>Tailscale</b> on your computer and phone and sign in with the same account.</li>
 <li>Open <b>Get started → Phone → Share to my devices</b> and scan the QR code.</li>
-<li><b>Add to Home Screen</b> and enable notifications.</li>
+<li><b>Add to Home Screen</b> and enable push notifications.</li>
 </ol>
-<p>Connect through your own Tailscale network. <b>Your computer and Baton must stay running.</b> On iOS, notifications require adding the app to your home screen.</p>
+<p>Traffic stays inside your private Tailscale network. <b>Your computer and Baton must stay running.</b> On iOS, push notifications require adding Baton to your Home Screen.</p>
 <p><a href="docs/guide.md#use-it-from-your-phone">Phone setup details →</a></p>
 <sub>Real mobile UI · fictional example data</sub>
 </td>
 </tr>
 </table>
 
-## Supported tools
+---
 
-| Tool | Existing sessions · chat · new sessions | Photos | Live limits | Token usage |
-|---|:---:|:---:|:---:|:---:|
-| **Claude Code** | ✓ | ✓ | ✓ | ✓ |
-| **Codex** | ✓ | ✓ | ✓ | ✓ |
-| **Antigravity** | ✓ | ✓ | ✓ | ✓ |
-| **OpenCode** | ✓ | ✓ | — | ✓ |
+## Architecture, Security & Extensibility
 
-Capabilities depend on the CLI and backend. OpenCode has no subscription limits to show.
+- **Zero-build & lightweight**: A plain Node.js server + vanilla browser UI with just 5 runtime dependencies and a single local SQLite database (`data/baton.db`) for settings, pins, shared memory, worktree metadata, and routines. No cloud relay; AI requests go directly through your chosen CLI and provider.
+- **Local-first security**: Listens on `127.0.0.1` by default, enforces strict Host/Origin/CSRF request gates on every API endpoint, and uses private Tailscale networking for phone access. [Security model →](SECURITY.md)
+- **Optional extensions**: Add custom auth, API overrides (`api.interceptApi`), catalog presets, or UI slots inside `extensions/<id>/` without modifying Baton core files. [Extensions guide →](docs/extensions.md)
+- **Visual architecture docs**: Explore interactive diagrams covering the runtime, shared memory, worktrees, routines, security, MCP/Skills, and extensions at the [**Baton Docs Hub**](https://songkye.github.io/baton/).
 
-Bring a subscription, **API key, Bedrock, Vertex, Azure OpenAI, company gateway or local model**. Each backend connects through a compatible CLI. [Choose your connection →](docs/guide.md#bring-your-own-model)
-
-## How it runs
-
-Baton is a **Node.js server and browser UI**. It reads CLI session files and runs the corresponding CLI when you send a message. Its settings, pins and briefs live in the installation's `data/` folder. AI requests go through your chosen CLI and its configured provider.
-
-Baton listens on `127.0.0.1` by default; phone access uses Tailscale. [Access control and security →](SECURITY.md)
+---
 
 ## Find out more
 
 | Looking for… | Read |
 |---|---|
-| Installation · WSL · ZIP · reopening | [Installation guide](docs/guide.md#quick-start) |
-| Your own models · company setup · MCP | [User guide](docs/guide.md#bring-your-own-model) |
+| Installation · WSL · ZIP · reopening | [User guide — Quick start](docs/guide.md#quick-start) |
+| Shared memory · BYO models · MCP · terminal | [User guide](docs/guide.md) |
+| Verified CLI versions & compatibility | [CLI compatibility](docs/compatibility.md) |
+| Architecture diagrams & deep dives | [Baton Docs Hub](https://songkye.github.io/baton/) |
+| Custom extensions & self-hosted setups | [Extensions guide](docs/extensions.md) |
 | Updates · troubleshooting | [Updates](docs/guide.md#updates) · [Troubleshooting](docs/guide.md#troubleshooting) |
 | Contributing · release history | [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) |
 
