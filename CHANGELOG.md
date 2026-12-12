@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Changed
+- Verified with Claude Code 2.1.332, Codex 0.177.4, Antigravity 1.5.30 on Linux (weekly automatic check).
+
 ## [0.19.0] - 2026-12-10
 
 ### Added

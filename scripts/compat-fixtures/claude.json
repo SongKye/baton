@@ -1,5 +1,5 @@
 {
- "version": "2.1.326",
+ "version": "2.1.332",
  "stream": [
   "assistant message",
   "assistant message.container",
@@ -9,9 +9,10 @@
   "assistant message.content[].id",
   "assistant message.content[].input",
   "assistant message.content[].input.command",
-  "assistant message.content[].input.content",
   "assistant message.content[].input.description",
   "assistant message.content[].input.file_path",
+  "assistant message.content[].input.new_string",
+  "assistant message.content[].input.old_string",
   "assistant message.content[].input.questions",
   "assistant message.content[].input.questions[].header",
   "assistant message.content[].input.questions[].multiSelect",
@@ -19,6 +20,7 @@
   "assistant message.content[].input.questions[].options[].description",
   "assistant message.content[].input.questions[].options[].label",
   "assistant message.content[].input.questions[].question",
+  "assistant message.content[].input.replace_all",
   "assistant message.content[].name",
   "assistant message.content[].signature",
   "assistant message.content[].text",
@@ -26,6 +28,9 @@
   "assistant message.content[].type",
   "assistant message.context_management",
   "assistant message.diagnostics",
+  "assistant message.diagnostics.cache_miss_reason",
+  "assistant message.diagnostics.cache_miss_reason.cache_missed_input_tokens",
+  "assistant message.diagnostics.cache_miss_reason.type",
   "assistant message.id",
   "assistant message.input_transformations",
   "assistant message.model",
@@ -55,9 +60,10 @@
   "assistant wire_tool_inputs",
   "assistant wire_tool_inputs.*",
   "assistant wire_tool_inputs.*.command",
-  "assistant wire_tool_inputs.*.content",
   "assistant wire_tool_inputs.*.description",
   "assistant wire_tool_inputs.*.file_path",
+  "assistant wire_tool_inputs.*.new_string",
+  "assistant wire_tool_inputs.*.old_string",
   "assistant wire_tool_inputs.*.questions",
   "assistant wire_tool_inputs.*.questions[].header",
   "assistant wire_tool_inputs.*.questions[].multiSelect",
@@ -112,6 +118,7 @@
   "control_response response.response.feedback_mode.kind",
   "control_response response.response.hook_on_failure_supported",
   "control_response response.response.hooks_when_unanswered_kept",
+  "control_response response.response.host_worded_asks",
   "control_response response.response.ide_rc_auto_enable_gate",
   "control_response response.response.models",
   "control_response response.response.models[].description",
@@ -131,6 +138,7 @@
   "control_response response.response.remote_control_auto_enable",
   "control_response response.response.remote_control_auto_on_by_default",
   "control_response response.response.remote_control_available",
+  "control_response response.response.sandbox_enabled",
   "control_response response.response.session_state",
   "control_response response.response.user_output_styles_dir",
   "control_response response.subtype",
@@ -155,6 +163,7 @@
   "rate_limit_event type",
   "rate_limit_event uuid",
   "result/success api_error_status",
+  "result/success begun_message_ids",
   "result/success credential_expires_at",
   "result/success duration_api_ms",
   "result/success duration_ms",
@@ -307,7 +316,6 @@
   "stream_event/message_delta event.delta.safeguard_results[].status",
   "stream_event/message_delta event.delta.safeguard_results[].status.tool_uses",
   "stream_event/message_delta event.delta.safeguard_results[].status.tool_uses.*",
-  "stream_event/message_delta event.delta.safeguard_results[].status.tool_uses.*.cited_rule",
   "stream_event/message_delta event.delta.safeguard_results[].status.tool_uses.*.outcome",
   "stream_event/message_delta event.delta.safeguard_results[].status.tool_uses.*.type",
   "stream_event/message_delta event.delta.safeguard_results[].status.type",
@@ -342,6 +350,9 @@
   "stream_event/message_start event.message.content",
   "stream_event/message_start event.message.context_management",
   "stream_event/message_start event.message.diagnostics",
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason",
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason.cache_missed_input_tokens",
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason.type",
   "stream_event/message_start event.message.id",
   "stream_event/message_start event.message.input_transformations",
   "stream_event/message_start event.message.model",
@@ -374,6 +385,16 @@
   "stream_event/message_stop session_id",
   "stream_event/message_stop type",
   "stream_event/message_stop uuid",
+  "system/commands_changed commands",
+  "system/commands_changed commands[].aliases",
+  "system/commands_changed commands[].argumentHint",
+  "system/commands_changed commands[].builtin",
+  "system/commands_changed commands[].description",
+  "system/commands_changed commands[].name",
+  "system/commands_changed session_id",
+  "system/commands_changed subtype",
+  "system/commands_changed type",
+  "system/commands_changed uuid",
   "system/init additional_directories",
   "system/init agents",
   "system/init analytics_disabled",
@@ -400,6 +421,8 @@
   "system/init plugins[].path",
   "system/init plugins[].source",
   "system/init product_feedback_disabled",
+  "system/init sandbox_enabled",
+  "system/init served_by_anthropic",
   "system/init session_id",
   "system/init skills",
   "system/init slash_commands",
@@ -440,8 +463,7 @@
   "user tool_result_meta[].permission_decision.source",
   "user tool_use_result",
   "user tool_use_result.answers",
-  "user tool_use_result.answers.Which option do you want: BATONANSWER or OTHER?",
-  "user tool_use_result.content",
+  "user tool_use_result.answers.Which option do you want me to reply with?",
   "user tool_use_result.file",
   "user tool_use_result.file.content",
   "user tool_use_result.file.filePath",
@@ -451,7 +473,9 @@
   "user tool_use_result.filePath",
   "user tool_use_result.interrupted",
   "user tool_use_result.isImage",
+  "user tool_use_result.newString",
   "user tool_use_result.noOutputExpected",
+  "user tool_use_result.oldString",
   "user tool_use_result.originalFile",
   "user tool_use_result.questions",
   "user tool_use_result.questions[].header",
@@ -460,6 +484,7 @@
   "user tool_use_result.questions[].options[].description",
   "user tool_use_result.questions[].options[].label",
   "user tool_use_result.questions[].question",
+  "user tool_use_result.replaceAll",
   "user tool_use_result.stderr",
   "user tool_use_result.stdout",
   "user tool_use_result.structuredPatch",
@@ -480,6 +505,7 @@
   "file:api-request cacheControl[].value.scope",
   "file:api-request cacheControl[].value.ttl",
   "file:api-request cacheControl[].value.type",
+  "file:api-request echoWireToolInputs",
   "file:api-request id",
   "file:api-request keep",
   "file:api-request params",
@@ -500,6 +526,8 @@
   "file:api-request sessionId",
   "file:api-request shapeHash",
   "file:api-request tail",
+  "file:api-request thread",
+  "file:api-request thread.type",
   "file:api-request timestamp",
   "file:api-request type",
   "file:api-request version",
@@ -560,6 +588,10 @@
   "file:api-request-shape shape.tools[].input_schema.properties.content",
   "file:api-request-shape shape.tools[].input_schema.properties.content.description",
   "file:api-request-shape shape.tools[].input_schema.properties.content.type",
+  "file:api-request-shape shape.tools[].input_schema.properties.cursor",
+  "file:api-request-shape shape.tools[].input_schema.properties.cursor.description",
+  "file:api-request-shape shape.tools[].input_schema.properties.cursor.maxLength",
+  "file:api-request-shape shape.tools[].input_schema.properties.cursor.type",
   "file:api-request-shape shape.tools[].input_schema.properties.dangerouslyDisableSandbox",
   "file:api-request-shape shape.tools[].input_schema.properties.dangerouslyDisableSandbox.description",
   "file:api-request-shape shape.tools[].input_schema.properties.dangerouslyDisableSandbox.type",
@@ -586,6 +618,7 @@
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.file",
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.line",
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.outcome",
+  "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.severity",
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.short_summary",
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.summary",
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.verdict",
@@ -697,6 +730,7 @@
   "file:assistant advisorModel",
   "file:assistant apiBlockIndex",
   "file:assistant cwd",
+  "file:assistant dataFlowOn",
   "file:assistant effort",
   "file:assistant entrypoint",
   "file:assistant gitBranch",
@@ -705,12 +739,13 @@
   "file:assistant message",
   "file:assistant message.container",
   "file:assistant message.content",
-  "file:assistant message.content[].signature",
   "file:assistant message.content[].text",
-  "file:assistant message.content[].thinking",
   "file:assistant message.content[].type",
   "file:assistant message.context_management",
   "file:assistant message.diagnostics",
+  "file:assistant message.diagnostics.cache_miss_reason",
+  "file:assistant message.diagnostics.cache_miss_reason.cache_missed_input_tokens",
+  "file:assistant message.diagnostics.cache_miss_reason.type",
   "file:assistant message.id",
   "file:assistant message.input_transformations",
   "file:assistant message.model",
@@ -752,8 +787,6 @@
   "file:assistant serverClassifierRequest",
   "file:assistant sessionId",
   "file:assistant slug",
-  "file:assistant thinkingDisplay",
-  "file:assistant thinkingDurationMs",
   "file:assistant timestamp",
   "file:assistant type",
   "file:assistant userType",
@@ -857,6 +890,10 @@
   "file:attachment attachment.tools[].schema.input_schema.properties.content",
   "file:attachment attachment.tools[].schema.input_schema.properties.content.description",
   "file:attachment attachment.tools[].schema.input_schema.properties.content.type",
+  "file:attachment attachment.tools[].schema.input_schema.properties.cursor",
+  "file:attachment attachment.tools[].schema.input_schema.properties.cursor.description",
+  "file:attachment attachment.tools[].schema.input_schema.properties.cursor.maxLength",
+  "file:attachment attachment.tools[].schema.input_schema.properties.cursor.type",
   "file:attachment attachment.tools[].schema.input_schema.properties.dangerouslyDisableSandbox",
   "file:attachment attachment.tools[].schema.input_schema.properties.dangerouslyDisableSandbox.description",
   "file:attachment attachment.tools[].schema.input_schema.properties.dangerouslyDisableSandbox.type",
@@ -975,6 +1012,7 @@
   "file:attachment attachment.url",
   "file:attachment attachment.wireHiddenNames",
   "file:attachment cwd",
+  "file:attachment dataFlowOn",
   "file:attachment entrypoint",
   "file:attachment gitBranch",
   "file:attachment isSidechain",
@@ -1012,6 +1050,12 @@
   "file:cost-state totalLinesRemoved",
   "file:cost-state totalToolDuration",
   "file:cost-state type",
+  "file:data-flow-records records",
+  "file:data-flow-records records[].listed",
+  "file:data-flow-records records[].response_id",
+  "file:data-flow-records sessionId",
+  "file:data-flow-records type",
+  "file:data-flow-records v",
   "file:last-prompt lastPrompt",
   "file:last-prompt leafUuid",
   "file:last-prompt sessionId",
@@ -1028,6 +1072,7 @@
   "file:session-owner sessionId",
   "file:session-owner type",
   "file:user cwd",
+  "file:user dataFlowOn",
   "file:user entrypoint",
   "file:user gitBranch",
   "file:user isSidechain",
@@ -1040,6 +1085,8 @@
   "file:user permissionMode",
   "file:user promptId",
   "file:user promptSource",
+  "file:user rowSource",
+  "file:user sentAtMs",
   "file:user sessionId",
   "file:user slug",
   "file:user timestamp",
@@ -1183,6 +1230,9 @@
   "control_response response.response.analytics_disabled": [
    "boolean"
   ],
+  "control_response response.response.sandbox_enabled": [
+   "boolean"
+  ],
   "control_response response.response.remote_control_auto_enable": [
    "boolean"
   ],
@@ -1291,8 +1341,14 @@
   "system/init product_feedback_disabled": [
    "boolean"
   ],
+  "system/init served_by_anthropic": [
+   "boolean"
+  ],
   "system/init uuid": [
    "string"
+  ],
+  "system/init sandbox_enabled": [
+   "boolean"
   ],
   "system/init memory_paths": [
    "object"
@@ -1340,6 +1396,36 @@
    "string"
   ],
   "system/status uuid": [
+   "string"
+  ],
+  "system/commands_changed type": [
+   "string"
+  ],
+  "system/commands_changed subtype": [
+   "string"
+  ],
+  "system/commands_changed commands": [
+   "array"
+  ],
+  "system/commands_changed commands[].name": [
+   "string"
+  ],
+  "system/commands_changed commands[].description": [
+   "string"
+  ],
+  "system/commands_changed commands[].argumentHint": [
+   "string"
+  ],
+  "system/commands_changed commands[].builtin": [
+   "boolean"
+  ],
+  "system/commands_changed commands[].aliases": [
+   "array"
+  ],
+  "system/commands_changed uuid": [
+   "string"
+  ],
+  "system/commands_changed session_id": [
    "string"
   ],
   "stream_event/message_start type": [
@@ -1415,7 +1501,8 @@
    "array"
   ],
   "stream_event/message_start event.message.diagnostics": [
-   "null"
+   "null",
+   "object"
   ],
   "stream_event/message_start event.message.context_management": [
    "null"
@@ -1456,10 +1543,7 @@
   "stream_event/content_block_start event.content_block.type": [
    "string"
   ],
-  "stream_event/content_block_start event.content_block.thinking": [
-   "string"
-  ],
-  "stream_event/content_block_start event.content_block.signature": [
+  "stream_event/content_block_start event.content_block.text": [
    "string"
   ],
   "stream_event/content_block_start session_id": [
@@ -1471,28 +1555,7 @@
   "stream_event/content_block_start uuid": [
    "string"
   ],
-  "stream_event/content_block_start thinking_display": [
-   "string"
-  ],
   "stream_event/content_block_start api_message_id": [
-   "string"
-  ],
-  "system/thinking_tokens type": [
-   "string"
-  ],
-  "system/thinking_tokens subtype": [
-   "string"
-  ],
-  "system/thinking_tokens estimated_tokens": [
-   "number"
-  ],
-  "system/thinking_tokens estimated_tokens_delta": [
-   "number"
-  ],
-  "system/thinking_tokens session_id": [
-   "string"
-  ],
-  "system/thinking_tokens uuid": [
    "string"
   ],
   "stream_event/content_block_delta type": [
@@ -1513,12 +1576,8 @@
   "stream_event/content_block_delta event.delta.type": [
    "string"
   ],
-  "stream_event/content_block_delta event.delta.thinking": [
+  "stream_event/content_block_delta event.delta.text": [
    "string"
-  ],
-  "stream_event/content_block_delta event.delta.estimated_tokens": [
-   "null",
-   "number"
   ],
   "stream_event/content_block_delta session_id": [
    "string"
@@ -1529,13 +1588,7 @@
   "stream_event/content_block_delta uuid": [
    "string"
   ],
-  "stream_event/content_block_delta thinking_display": [
-   "string"
-  ],
   "stream_event/content_block_delta api_message_id": [
-   "string"
-  ],
-  "stream_event/content_block_delta event.delta.signature": [
    "string"
   ],
   "assistant type": [
@@ -1562,10 +1615,7 @@
   "assistant message.content[].type": [
    "string"
   ],
-  "assistant message.content[].thinking": [
-   "string"
-  ],
-  "assistant message.content[].signature": [
+  "assistant message.content[].text": [
    "string"
   ],
   "assistant message.container": [
@@ -1614,7 +1664,8 @@
    "array"
   ],
   "assistant message.diagnostics": [
-   "null"
+   "null",
+   "object"
   ],
   "assistant message.context_management": [
    "null"
@@ -1632,12 +1683,6 @@
    "string"
   ],
   "assistant request_id": [
-   "string"
-  ],
-  "assistant thinking_duration_ms": [
-   "number"
-  ],
-  "assistant thinking_display": [
    "string"
   ],
   "stream_event/content_block_stop type": [
@@ -1662,15 +1707,6 @@
    "string"
   ],
   "stream_event/content_block_stop api_message_id": [
-   "string"
-  ],
-  "stream_event/content_block_start event.content_block.text": [
-   "string"
-  ],
-  "stream_event/content_block_delta event.delta.text": [
-   "string"
-  ],
-  "assistant message.content[].text": [
    "string"
   ],
   "stream_event/message_delta type": [
@@ -2087,6 +2123,9 @@
   "result/success uuid": [
    "string"
   ],
+  "result/success begun_message_ids": [
+   "array"
+  ],
   "result/success ttft_stream_ms": [
    "number"
   ],
@@ -2153,6 +2192,27 @@
   "result/success credential_expires_at": [
    "string"
   ],
+  "control_response response.response.host_worded_asks": [
+   "boolean"
+  ],
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason": [
+   "object"
+  ],
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason.type": [
+   "string"
+  ],
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason.cache_missed_input_tokens": [
+   "number"
+  ],
+  "assistant message.diagnostics.cache_miss_reason": [
+   "object"
+  ],
+  "assistant message.diagnostics.cache_miss_reason.type": [
+   "string"
+  ],
+  "assistant message.diagnostics.cache_miss_reason.cache_missed_input_tokens": [
+   "number"
+  ],
   "file:session-owner type": [
    "string"
   ],
@@ -2217,6 +2277,12 @@
   "file:user promptSource": [
    "string"
   ],
+  "file:user sentAtMs": [
+   "number"
+  ],
+  "file:user rowSource": [
+   "string"
+  ],
   "file:user turnOrigin": [
    "string"
   ],
@@ -2252,6 +2318,9 @@
   ],
   "file:user slug": [
    "string"
+  ],
+  "file:user dataFlowOn": [
+   "boolean"
   ],
   "file:attachment parentUuid": [
    "string"
@@ -2327,6 +2396,9 @@
   ],
   "file:attachment slug": [
    "string"
+  ],
+  "file:attachment dataFlowOn": [
+   "boolean"
   ],
   "file:attachment attachment.identity": [
    "object"
@@ -2408,6 +2480,18 @@
   ],
   "file:attachment attachment.planExists": [
    "boolean"
+  ],
+  "file:data-flow-records type": [
+   "string"
+  ],
+  "file:data-flow-records v": [
+   "number"
+  ],
+  "file:data-flow-records sessionId": [
+   "string"
+  ],
+  "file:data-flow-records records": [
+   "array"
   ],
   "file:atis-latch type": [
    "string"
@@ -2802,6 +2886,18 @@
   "file:api-request-shape shape.tools[].input_schema.properties.q.maxLength": [
    "number"
   ],
+  "file:api-request-shape shape.tools[].input_schema.properties.cursor": [
+   "object"
+  ],
+  "file:api-request-shape shape.tools[].input_schema.properties.cursor.description": [
+   "string"
+  ],
+  "file:api-request-shape shape.tools[].input_schema.properties.cursor.type": [
+   "string"
+  ],
+  "file:api-request-shape shape.tools[].input_schema.properties.cursor.maxLength": [
+   "number"
+  ],
   "file:api-request-shape shape.tools[].input_schema.properties.offset": [
    "object"
   ],
@@ -2899,6 +2995,9 @@
    "object"
   ],
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.category": [
+   "object"
+  ],
+  "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.severity": [
    "object"
   ],
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.verdict": [
@@ -3096,6 +3195,15 @@
   "file:api-request params.output_config.effort": [
    "string"
   ],
+  "file:api-request thread": [
+   "object"
+  ],
+  "file:api-request thread.type": [
+   "string"
+  ],
+  "file:api-request echoWireToolInputs": [
+   "boolean"
+  ],
   "file:api-request keep": [
    "number"
   ],
@@ -3135,6 +3243,9 @@
   "file:last-prompt sessionId": [
    "string"
   ],
+  "file:data-flow-records records[].response_id": [
+   "string"
+  ],
   "file:assistant parentUuid": [
    "string"
   ],
@@ -3162,10 +3273,7 @@
   "file:assistant message.content[].type": [
    "string"
   ],
-  "file:assistant message.content[].thinking": [
-   "string"
-  ],
-  "file:assistant message.content[].signature": [
+  "file:assistant message.content[].text": [
    "string"
   ],
   "file:assistant message.container": [
@@ -3256,16 +3364,11 @@
    "array"
   ],
   "file:assistant message.diagnostics": [
-   "null"
+   "null",
+   "object"
   ],
   "file:assistant message.context_management": [
    "null"
-  ],
-  "file:assistant thinkingDurationMs": [
-   "number"
-  ],
-  "file:assistant thinkingDisplay": [
-   "string"
   ],
   "file:assistant serverClassifierRequest": [
    "string"
@@ -3327,8 +3430,8 @@
   "file:assistant slug": [
    "string"
   ],
-  "file:assistant message.content[].text": [
-   "string"
+  "file:assistant dataFlowOn": [
+   "boolean"
   ],
   "file:attachment attachment.tools": [
    "array"
@@ -3627,6 +3730,18 @@
   "file:attachment attachment.tools[].schema.input_schema.properties.q.maxLength": [
    "number"
   ],
+  "file:attachment attachment.tools[].schema.input_schema.properties.cursor": [
+   "object"
+  ],
+  "file:attachment attachment.tools[].schema.input_schema.properties.cursor.description": [
+   "string"
+  ],
+  "file:attachment attachment.tools[].schema.input_schema.properties.cursor.type": [
+   "string"
+  ],
+  "file:attachment attachment.tools[].schema.input_schema.properties.cursor.maxLength": [
+   "number"
+  ],
   "file:attachment attachment.tools[].schema.input_schema.properties.offset": [
    "object"
   ],
@@ -3879,6 +3994,18 @@
   "file:cost-state hasUnknownModelCost": [
    "boolean"
   ],
+  "file:data-flow-records records[].listed": [
+   "array"
+  ],
+  "file:assistant message.diagnostics.cache_miss_reason": [
+   "object"
+  ],
+  "file:assistant message.diagnostics.cache_miss_reason.type": [
+   "string"
+  ],
+  "file:assistant message.diagnostics.cache_miss_reason.cache_missed_input_tokens": [
+   "number"
+  ],
   "file:mode type": [
    "string"
   ],
@@ -3886,6 +4013,58 @@
    "string"
   ],
   "file:mode sessionId": [
+   "string"
+  ],
+  "stream_event/content_block_start event.content_block.thinking": [
+   "string"
+  ],
+  "stream_event/content_block_start event.content_block.signature": [
+   "string"
+  ],
+  "stream_event/content_block_start thinking_display": [
+   "string"
+  ],
+  "system/thinking_tokens type": [
+   "string"
+  ],
+  "system/thinking_tokens subtype": [
+   "string"
+  ],
+  "system/thinking_tokens estimated_tokens": [
+   "number"
+  ],
+  "system/thinking_tokens estimated_tokens_delta": [
+   "number"
+  ],
+  "system/thinking_tokens session_id": [
+   "string"
+  ],
+  "system/thinking_tokens uuid": [
+   "string"
+  ],
+  "stream_event/content_block_delta event.delta.thinking": [
+   "string"
+  ],
+  "stream_event/content_block_delta event.delta.estimated_tokens": [
+   "null",
+   "number"
+  ],
+  "stream_event/content_block_delta thinking_display": [
+   "string"
+  ],
+  "stream_event/content_block_delta event.delta.signature": [
+   "string"
+  ],
+  "assistant message.content[].thinking": [
+   "string"
+  ],
+  "assistant message.content[].signature": [
+   "string"
+  ],
+  "assistant thinking_duration_ms": [
+   "number"
+  ],
+  "assistant thinking_display": [
    "string"
   ],
   "stream_event/content_block_start event.content_block.id": [
@@ -3967,7 +4146,8 @@
    "string"
   ],
   "user tool_use_result": [
-   "object"
+   "object",
+   "string"
   ],
   "user tool_use_result.type": [
    "string"
@@ -4008,10 +4188,19 @@
   "user tool_result_meta[].permission_decision.reason_type": [
    "string"
   ],
-  "assistant message.content[].input.content": [
+  "assistant message.content[].input.replace_all": [
+   "boolean"
+  ],
+  "assistant message.content[].input.old_string": [
    "string"
   ],
-  "assistant wire_tool_inputs.*.content": [
+  "assistant message.content[].input.new_string": [
+   "string"
+  ],
+  "assistant wire_tool_inputs.*.old_string": [
+   "string"
+  ],
+  "assistant wire_tool_inputs.*.new_string": [
    "string"
   ],
   "stream_event/message_delta event.delta.safeguard_results[].status.tool_uses.*": [
@@ -4023,7 +4212,13 @@
   "user tool_use_result.filePath": [
    "string"
   ],
-  "user tool_use_result.content": [
+  "user tool_use_result.oldString": [
+   "string"
+  ],
+  "user tool_use_result.newString": [
+   "string"
+  ],
+  "user tool_use_result.originalFile": [
    "string"
   ],
   "user tool_use_result.structuredPatch": [
@@ -4044,10 +4239,13 @@
   "user tool_use_result.structuredPatch[].lines": [
    "array"
   ],
-  "user tool_use_result.originalFile": [
-   "string"
-  ],
   "user tool_use_result.userModified": [
+   "boolean"
+  ],
+  "user tool_use_result.replaceAll": [
+   "boolean"
+  ],
+  "user message.content[].is_error": [
    "boolean"
   ],
   "assistant message.content[].input.command": [
@@ -4061,9 +4259,6 @@
   ],
   "assistant wire_tool_inputs.*.description": [
    "string"
-  ],
-  "user message.content[].is_error": [
-   "boolean"
   ],
   "user tool_use_result.stdout": [
    "string"
@@ -4082,9 +4277,6 @@
   ],
   "stream_event/message_delta event.delta.safeguard_results[].status.tool_uses.*.outcome": [
    "string"
-  ],
-  "stream_event/message_delta event.delta.safeguard_results[].status.tool_uses.*.cited_rule": [
-   "null"
   ],
   "assistant message.content[].input.questions": [
    "array"
@@ -4200,7 +4392,7 @@
   "user tool_use_result.answers": [
    "object"
   ],
-  "user tool_use_result.answers.Which option do you want: BATONANSWER or OTHER?": [
+  "user tool_use_result.answers.Which option do you want me to reply with?": [
    "string"
   ]
  }
