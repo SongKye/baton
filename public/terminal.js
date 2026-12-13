@@ -236,8 +236,8 @@ export function createTerminalDock(ctx) {
   }
 
   // ---------------------------------------------------------------- public
-  /** Open a new terminal in `cwd` (asks once, the very first time). */
-  async function open(cwd) {
+  /** Open a new terminal in `cwd`, optionally with text waiting for the user's Enter. */
+  async function open(cwd, input = '') {
     let d;
     try { d = await api('/api/terminals'); } catch (e) { toast(e.message, true); return; }
     if (!d.supported) { toast(d.reason || t('이 컴퓨터에서는 터미널을 열 수 없어요'), true); return; }
@@ -257,10 +257,12 @@ export function createTerminalDock(ctx) {
     let r;
     try { r = await api('/api/terminals', { body: { cwd, ack, rows: 20, cols } }); }
     catch (e) { toast(e.message, true); if (!tabs.length) dock.hidden = true; return; }
-    active = addTab(r.terminal);
+    const tab = addTab(r.terminal);
+    active = tab;
     folded = false;
     drawTabs();
     setFolded(false);
+    if (input && !/[\x00-\x1f\x7f]/.test(input)) send(tab, input);
   }
 
   /** After a reload: bring back terminals that are still running, folded. */

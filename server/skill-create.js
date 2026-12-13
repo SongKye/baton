@@ -13,6 +13,7 @@ import { binFor, TOOL_IDS } from './tools.js';
 import { getSettings } from './store.js';
 import { projectDocs, gitInfo, projectName } from './projects.js';
 import { tr, lang } from './i18n.js';
+import { parseSkillSource, lookupSkillSource, findSkillSources } from './skill-source.js';
 
 export const SKILL_TOOLS = Object.keys(PICK_DIRS);
 const BACKUPS = path.join(DATA_DIR, 'skill-backups');
@@ -197,10 +198,16 @@ const bundleText = (d) => [
   ...(d.files || []).map((f) => `=== ${f.path} ===\n${f.content}`),
 ].join('\n');
 
-export function draftPrompt({ request, feedback, previous, fixedName, tools, scope, root, names, material, language }) {
+export function draftPrompt({ request, feedback, previous, fixedName, tools, scope, root, names, material, language, lookupOnly }) {
   const toolList = tools.map((x) => TOOL_NAMES[x] || x).join(', ');
+  const lookup = `If the user wants to find, install, add, or register something that already exists upstream, return only:
+=== baton.json ===
+{"intent": "install or find", "source": "public GitHub repository or skill URL, or skills.sh URL", "query": "short skill or repository name for search if the source is uncertain"}
+Set intent to "install" for an installation/registration request, or "find" for identification alone. Treat a remembered star count or name as a clue. Give the closest upstream source even if it might contain documents instead of SKILL.md. Use an empty source and a search query when you cannot identify the source. When a specific skill from a repository is named, prefer its skills.sh URL or exact GitHub folder. Baton will verify the actual files. Never write a new SKILL.md or a wrapper for these requests. If the user describes a custom workflow to register without asking for something upstream, use the authoring format.`;
+  if (lookupOnly) return `Resolve the upstream source for Baton's skill lookup. ${lookup}\n\nUser request:\n${request}`;
   return `You write Agent Skills: folders holding a SKILL.md that coding agents (Claude Code, Codex, Antigravity, OpenCode) load on demand.
 ${previous ? 'Revise the skill below as the user asks.' : 'Turn the user\'s request into one complete skill that works on the first try.'}
+${previous ? '' : `\n${lookup}\n`}
 
 How agents use a skill:
 - Before every task the agent sees only each skill's name and description and decides from those alone whether to load it. The description is the trigger.
@@ -248,34 +255,75 @@ export function writerTool(asked) {
 }
 
 const drafts = new Map();
-const publicDraft = (j) => ({ id: j.id, status: j.status, tool: j.tool, startedAt: j.startedAt, endedAt: j.endedAt || null, draft: j.draft || null, error: j.error || null });
+const publicDraft = (j) => ({ id: j.id, status: j.status, tool: j.tool, startedAt: j.startedAt, endedAt: j.endedAt || null, draft: j.draft || null, lookup: j.lookup || null, error: j.error || null });
+
+export function parseSkillLookup(text) {
+  const raw = String(text || '').trim().replace(/^```[\w-]*\n([\s\S]*?)\n```$/, '$1');
+  const section = raw.match(/^=== baton\.json ===\s*([\s\S]*)$/);
+  if (!section) return null;
+  let meta;
+  try { meta = JSON.parse(section[1]); } catch { return null; }
+  if (!['install', 'find'].includes(meta?.intent)) return null;
+  return { intent: meta.intent, source: parseSkillSource(meta.source), query: typeof meta.query === 'string' ? meta.query : '' };
+}
+
+export function skillLookupIntent(request) {
+  // An explicit request to create a skill may describe an installation workflow.
+  if (/\b(?:create|write|author|build|draft)\b|(?:스킬을?\s*(?:하나\s*)?)?(?:만들어|작성해|만들고\s*싶)/i.test(request)) return '';
+  const findSkill = /\b(?:find|locate|identify|look up)\b.{0,30}\bskills?\b|스킬[을를]?\s*(?:좀\s*)?찾아/i.test(request);
+  const upstream = /\b(?:github\.com|skills\.sh|stars?)\b|스타\s*(?:수|많|높|[쯤정])|\d\s*만?\s*스타|\b(?:upstream|existing|popular|third-party)\s+(?:agent\s+)?skills?\b|(?:기존|외부|유명한|이미 공개된)\s*스킬/i.test(request);
+  const find = /\b(?:find|locate|identify|look up)\b|찾아|찾고\s*싶/i.test(request);
+  const repoSearch = find && /\b(?:github|repo(?:sitory)?)\b|깃[헙허]|저장소|레포/i.test(request);
+  if ((upstream || findSkill || repoSearch) && /\b(?:install|register|import)\b|설치|등록|가져와/i.test(request)) return 'install';
+  if (findSkill || repoSearch || (upstream && find)) return 'find';
+  return '';
+}
 
 /** Start writing a draft in the background. body: { request, tools, scope, project, writer, previous?, feedback?, fixedName? } */
 export async function startDraft(b = {}) {
   const request = String(b.request || '').trim().slice(0, 6000);
   const previous = b.previous && typeof b.previous === 'object' ? { ...b.previous, files: cleanFiles(b.previous.files) } : null;
   if (!request && !previous) throw fail(tr('어떤 스킬이 필요한지 적어주세요'));
+  const lookupOnly = previous ? '' : skillLookupIntent(request);
+  let direct = previous ? null : parseSkillSource(request);
+  if (!direct && lookupOnly) {
+    const refs = [...request.matchAll(/https:\/\/(?:github\.com|skills\.sh)\/[^\s<>"'`\])]+/gi)]
+      .map((m) => parseSkillSource(m[0].replace(/[.,!?]+$/, ''))).filter(Boolean);
+    if (refs.length === 1 && (refs[0].prefix || refs[0].name || lookupOnly === 'find')) direct = refs[0];
+  }
   const scope = b.scope === 'project' ? 'project' : 'global';
-  const root = scope === 'project' ? checkRoot(b.project) : null;
+  const root = scope === 'project' && !direct && !lookupOnly ? checkRoot(b.project) : null;
   const tools = [...new Set([].concat(b.tools || []))].filter((x) => PICK_DIRS[x]);
-  if (!tools.length) throw fail(tr('스킬을 쓸 CLI를 하나 이상 골라주세요'));
+  if (!tools.length && !direct && !lookupOnly) throw fail(tr('스킬을 쓸 CLI를 하나 이상 골라주세요'));
   const fixedName = b.fixedName && validName(b.fixedName) ? b.fixedName : '';
-  const tool = writerTool(b.writer);
+  const tool = direct ? null : writerTool(b.writer);
   const language = /[가-힣]/.test(request + (b.feedback || '')) || (!request && lang() === 'ko') ? 'Korean' : 'English';
-  const prompt = draftPrompt({
-    request, feedback: String(b.feedback || '').trim().slice(0, 4000), previous, fixedName, tools, scope, root, language,
-    names: (await existingNames(scope, root)).filter((n) => n !== fixedName), material: root ? await projectMaterial(root) : '',
+  const prompt = direct ? '' : draftPrompt({
+    request, feedback: String(b.feedback || '').trim().slice(0, 4000), previous, fixedName, tools, scope, root, language, lookupOnly,
+    names: lookupOnly ? [] : (await existingNames(scope, root)).filter((n) => n !== fixedName), material: root ? await projectMaterial(root) : '',
   });
   for (const [id, j] of drafts) if (j.endedAt && Date.now() - j.endedAt > 3600_000) drafts.delete(id);
   const job = { id: crypto.randomUUID(), status: 'running', tool, startedAt: Date.now(), ctl: new AbortController() };
   drafts.set(job.id, job);
-  oneShot({ tool, model: '', prompt, timeoutMs: 6 * 60_000, signal: job.ctl.signal, failLabel: tr('스킬 초안을 만들지 못했어요') })
-    .then((out) => {
+  const run = async () => {
+    const signal = job.ctl.signal;
+    const out = direct ? '' : await oneShot({ tool, model: '', prompt, timeoutMs: 6 * 60_000, signal, failLabel: tr('스킬 초안을 만들지 못했어요') });
+    const locator = direct ? { intent: 'install', source: direct } : !previous && parseSkillLookup(out);
+    if (locator || lookupOnly) {
+      if (!locator) throw fail(tr('스킬 출처를 찾지 못했어요. GitHub나 skills.sh 주소를 붙여넣어 주세요'));
+      const intent = lookupOnly || locator.intent;
+      const result = locator.source
+        ? { source: await lookupSkillSource(locator.source, signal) }
+        : { candidates: await findSkillSources(locator.query, signal) };
+      Object.assign(job, { status: 'done', lookup: { intent, ...result } });
+    } else {
       const d = parseBundle(out);
       if (fixedName) d.name = fixedName;
       if (previous && !d.extraFront) d.extraFront = previous.extraFront || '';
       Object.assign(job, { status: 'done', draft: d });
-    })
+    }
+  };
+  run()
     .catch((e) => Object.assign(job, { status: 'error', error: e.message }))
     .finally(() => { job.endedAt = Date.now(); });
   return publicDraft(job);

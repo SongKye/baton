@@ -6,6 +6,7 @@
 import { parseToml } from './mcp.js';
 import { toForm, cleanInputs } from './mcp-install.js';
 import { tr } from './i18n.js';
+import { shellWords } from './util.js';
 
 const SECRET_KEY = /(token|secret|password|passwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|credential|cookie|authorization|auth|bearer|[_-]pat|(^|[_-])key)$|^(token|secret|password|api[-_]?key|authorization)/i;
 const TOKENISH = /^(sk-|sk_|pk_live|rk_|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abposr]-|AKIA|ASIA|AIza|ya29\.|eyJ[\w-]{10,}\.|ntn_|secret_|lin_api_|sbp_)/;
@@ -122,23 +123,6 @@ function fromRaw(name, raw) {
 }
 
 // ---------------------------------------------------------------- install commands
-/** Shell-ish words: quotes, backslash escapes, line continuations. */
-export function words(line) {
-  const out = [];
-  let cur = '', q = null, has = false;
-  const s = String(line).replace(/\\\r?\n/g, ' ');
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (q) { if (c === q) q = null; else if (c === '\\' && q === '"' && /["\\$`]/.test(s[i + 1])) cur += s[++i]; else cur += c; continue; }
-    if (c === '"' || c === "'") { q = c; has = true; continue; }
-    if (c === '\\' && i + 1 < s.length) { cur += s[++i]; has = true; continue; }
-    if (/\s/.test(c)) { if (has || cur) out.push(cur); cur = ''; has = false; continue; }
-    cur += c;
-  }
-  if (has || cur) out.push(cur);
-  return out;
-}
-
 /** `claude mcp add …`, `claude mcp add-json …`, `codex mcp add …`, `agy mcp add …`, `gemini mcp add …` -> [[name, raw]] */
 function fromCommand(text) {
   const out = [];
@@ -146,7 +130,7 @@ function fromCommand(text) {
   for (const line of lines) {
     const m = line.match(/\b(claude|codex|agy|gemini)\s+mcp\s+(add-json|add)\s+(.+)$/);
     if (!m) continue;
-    const w = words(m[3]);
+    const w = shellWords(m[3]);
     if (m[2] === 'add-json') {
       const pos = w.filter((x, i) => !x.startsWith('-') && !/^-/.test(w[i - 1] || '') || /^\{/.test(x));
       const json = jsonObjects(pos.slice(1).join(' '))[0];
@@ -208,7 +192,7 @@ function fromDirect(text) {
       return [['', { url: s, type: /\/sse\/?$/i.test(u.pathname) ? 'sse' : 'http' }]];
     } catch { return []; }
   }
-  const w = words(s);
+  const w = shellWords(s);
   if (w.length < 2) return [];
   if (/^(npx|uvx|bunx|pnpx|node|python|python3|docker)$/.test(w[0])) {
     if (w[0] === 'docker' && w[1] !== 'run') return [];

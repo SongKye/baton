@@ -11,6 +11,7 @@ import { selfIsolate } from './lib-test-home.mjs';
 const home = selfIsolate(import.meta.url);
 
 const sc = await import('../server/skill-create.js');
+const external = await import('../server/skill-source.js');
 const { frontmatter, invalidateSkills, skillsReport } = await import('../server/skills.js');
 const J = (...p) => path.join(home, ...p);
 const u = (s) => s.replace(/\\/g, '/'); // shortHome keeps Windows separators
@@ -74,6 +75,54 @@ rm -rf /
   assert.deepEqual(d.tryPrompts, ['릴리스 노트 써줘', '변경 사항 정리']);
   assert.equal(sc.parseBundle('```\n' + answer.split('\n').slice(1).join('\n').trim() + '\n```').name, 'release-notes', 'one wrapping fence is fine');
   assert.throws(() => sc.parseBundle('no skill here'));
+  assert.equal(sc.skillLookupIntent('getdesign.md 깃허브 스타 많은 스킬 찾아서 등록해줘'), 'install');
+  assert.equal(sc.skillLookupIntent('Find the GitHub repository for getdesign.md'), 'find');
+  assert.equal(sc.skillLookupIntent('깃허브 스킬을 설치하는 스킬을 만들어줘'), '');
+  assert.equal(sc.skillLookupIntent('커밋하기 전에 변경 사항을 요약하는 스킬 등록해줘'), '');
+  assert.equal(sc.parseSkillLookup(answer), null, 'authored drafts have no lookup result');
+  assert.deepEqual(sc.parseSkillLookup('=== baton.json ===\n{"intent":"install","source":"VoltAgent/awesome-design-md"}').source,
+    { repo: 'VoltAgent/awesome-design-md', ref: 'HEAD', prefix: '' });
+
+  const paste = external.parseSkillSource('npx skills add vercel-labs/agent-skills --skill web-design-guidelines -a claude-code codex -g');
+  assert.deepEqual(paste, { repo: 'vercel-labs/agent-skills', ref: 'HEAD', prefix: '', name: 'web-design-guidelines', tools: ['claude', 'codex'], scope: 'global' });
+  assert.equal(external.parseSkillSource('https://skills.sh/vercel-labs/agent-skills/web-design-guidelines').name, paste.name);
+  assert.equal(external.parseSkillSource('https://github.com/vercel-labs/agent-skills/blob/main/skills/example/SKILL.md').prefix, 'skills/example/SKILL.md');
+  assert.equal(external.parseSkillSource('https://github.com.example.net/vercel-labs/agent-skills'), null);
+  assert.throws(() => external.parseSkillSource('npx skills add vercel-labs/agent-skills --list'));
+
+  // A repository containing only design references produces source information without a draft.
+  const originalFetch = globalThis.fetch;
+  const commit = 'a'.repeat(40);
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/commits/HEAD')) return new Response(commit);
+    if (url.includes('/git/trees/')) {
+      const file = url.includes('awesome-design-md') ? 'design-md/example/DESIGN.md' : 'skills/web-design-guidelines/SKILL.md';
+      return Response.json({ tree: [{ type: 'blob', mode: '100644', path: file }] });
+    }
+    if (url.startsWith('https://raw.githubusercontent.com/')) return new Response('---\nname: web-design-guidelines\ndescription: Review a web UI.\n---\n');
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+  try {
+    const job = await sc.startDraft({ request: 'https://github.com/VoltAgent/awesome-design-md' });
+    let result;
+    for (let i = 0; i < 100; i++) {
+      result = sc.draftStatus(job.id);
+      if (result.status !== 'running') break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(result.status, 'done', result.error);
+    assert.equal(result.draft, null);
+    assert.equal(result.lookup.source.design, true);
+    assert.deepEqual(result.lookup.source.paths, []);
+
+    const source = await external.lookupSkillSource(paste);
+    const file = source.paths[0];
+    assert.equal(source.commit, commit);
+    const skill = await external.previewSkillSource({ ...source, file });
+    assert.equal(skill.name, 'web-design-guidelines');
+    assert.equal(external.skillInstallCommand({ ...source, ...skill, file }),
+      `npx skills add 'https://github.com/vercel-labs/agent-skills/tree/${commit}/skills/web-design-guidelines' --skill web-design-guidelines --agent claude-code codex --global`);
+  } finally { globalThis.fetch = originalFetch; }
   const prompt = sc.draftPrompt({ request: '커밋 메시지 스킬', tools: ['claude', 'codex'], scope: 'global', names: ['ship'], material: '', language: 'Korean' });
   assert(prompt.includes('Claude Code, Codex') && prompt.includes('ship') && prompt.includes('커밋 메시지 스킬'));
 

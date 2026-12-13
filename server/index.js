@@ -23,7 +23,8 @@ import { listServers, startServer, stopServer, removeServer, addServer, pinServe
 import { projectServices, reposReport, addLink, removeLink } from './links.js';
 import { skillsReport, skillDetail, pickableSkills, projectSkills } from './skills.js';
 import { terminalBackend, listTerminals, getTerminal, openTerminal, writeTerminal, resizeTerminal, closeTerminal, publicTerminal, outputSince } from './terminal.js';
-import { targetsPreview, startDraft, draftStatus, cancelDraft, saveSkill, skillSource, copySkill, deleteSkill } from './skill-create.js';
+import { checkRoot, targetsPreview, startDraft, draftStatus, cancelDraft, saveSkill, skillSource, copySkill, deleteSkill } from './skill-create.js';
+import { previewSkillSource, skillInstallCommand } from './skill-source.js';
 import { mentionFiles } from './mention.js';
 import { mcpReport, mcpDetail, mcpEffective, checkMcp, invalidateMcp, mcpForPicker } from './mcp.js';
 import { setupStatus, startJob, getJob, jobInput, stopJob, publicJob, runningJobs } from './setup.js';
@@ -1450,6 +1451,17 @@ route('GET', '/api/skills/targets', async (req, url) => { try { return targetsPr
 route('POST', '/api/skills/drafts', async (req) => { try { return await startDraft(await body(req)); } catch (e) { return skillErr(e); } });
 route('GET', '/api/skills/drafts/:id', async (req, url, { id }) => draftStatus(id) || [404, { error: tr('초안을 찾을 수 없어요') }]);
 route('POST', '/api/skills/drafts/:id/cancel', async (req, url, { id }) => ({ ok: cancelDraft(id) }));
+route('POST', '/api/skills/install-preview', async (req) => {
+  try {
+    const b = await body(req);
+    const scope = b.scope === 'project' ? 'project' : 'global';
+    if (scope === 'project' && (typeof b.project !== 'string' || !b.project.trim())) throw new Error(tr('프로젝트 폴더를 골라주세요'));
+    const cwd = scope === 'project' ? checkRoot(b.project) : '~';
+    const skill = await previewSkillSource(b);
+    const command = skillInstallCommand({ ...b, name: skill.name, tools: [].concat(b.tools || []), scope });
+    return { ...skill, command, cwd };
+  } catch (e) { return skillErr(e); }
+});
 route('POST', '/api/skills/save', async (req) => { try { return await saveSkill(await body(req)); } catch (e) { return skillErr(e); } });
 route('POST', '/api/skills/copy', async (req) => { const b = await body(req); try { return await copySkill(b.id, b.tools); } catch (e) { return skillErr(e); } });
 route('POST', '/api/skills/delete', async (req) => { const b = await body(req); try { return await deleteSkill(b.id); } catch (e) { return skillErr(e); } });

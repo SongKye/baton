@@ -7801,6 +7801,7 @@ async function viewSkillNew(_, params) {
   const fromProject = params.get('project') || '';
   const backHref = editId ? `#/skill/${editId}` : fromProject ? `#/p/${encodeURIComponent(fromProject)}` : '#/skills';
   const v = shell({ title: editId ? t('스킬 고치기') : t('새 스킬 만들기'), fab: false, refresh: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
+  const title = $('.topbar h1', app);
   const installed = INSTALLED().filter((x) => TOOL[x]);
   let S = null;
   try { S = JSON.parse(sessionStorage.getItem(SK_KEY) || 'null'); } catch { S = null; }
@@ -7832,7 +7833,8 @@ async function viewSkillNew(_, params) {
   }
 
   let timer = null;
-  G.cleanup = () => clearInterval(timer);
+  let active = true;
+  G.cleanup = () => { active = false; clearInterval(timer); };
 
   // ---- where it goes (asks the server, which owns the folder rules)
   let whereSerial = 0;
@@ -7860,21 +7862,37 @@ async function viewSkillNew(_, params) {
   };
 
   // ---- the AI draft job
-  const startJob = async (body) => {
+  let startingJob = false;
+  const startJob = async (body, button = $('#skgo', v) || $('#skrefine', v)) => {
+    if (startingJob) return;
+    startingJob = true;
     S.error = '';
+    if (button) button.disabled = true;
     try {
       const j = await api('/api/skills/drafts', { body });
+      if (!active) return;
       S.job = { id: j.id, tool: j.tool, startedAt: j.startedAt, back: S.stage }; S.stage = 'writing'; keep(); draw();
-    } catch (e) { toast(e.message, true); }
+    } catch (e) { if (active) toast(e.message, true); }
+    finally { startingJob = false; if (button) button.disabled = false; }
   };
   const poll = async () => {
-    if (!S.job) return;
+    const job = S.job;
+    if (!job) return;
     let j;
-    try { j = await api(`/api/skills/drafts/${S.job.id}`); }
-    catch (e) { if (e.status === 404) { S.error = t('초안 작업이 사라졌어요 (Baton이 다시 시작됐어요). 다시 시도해주세요'); S.stage = S.job.back || 'ask'; S.job = null; keep(); draw(); } return; }
-    if (j.status === 'running') return;
+    try { j = await api(`/api/skills/drafts/${job.id}`); }
+    catch (e) {
+      if (active && S.job === job && e.status === 404) { S.error = t('초안 작업이 사라졌어요 (Baton이 다시 시작됐어요). 다시 시도해주세요'); S.stage = job.back || 'ask'; S.job = null; keep(); draw(); }
+      return;
+    }
+    if (!active || S.job !== job || j.status === 'running') return;
     clearInterval(timer);
-    if (j.status === 'done') {
+    if (j.lookup) {
+      S.lookup = j.lookup;
+      S.stage = 'source';
+      S.sourceFile = '';
+      if (j.lookup.source?.scope) S.scope = j.lookup.source.scope;
+      if (j.lookup.source?.tools) S.tools = j.lookup.source.tools;
+    } else if (j.status === 'done') {
       const prevName = S.draft?.name;
       S.draft = { ...j.draft, name: S.editId ? prevName : j.draft.name };
       S.feedback = ''; S.stage = 'review';
@@ -7894,7 +7912,7 @@ async function viewSkillNew(_, params) {
   function drawAsk() {
     v.innerHTML = `${errBanner()}
       <div class="section sknew">
-        <p class="sk-desc" style="margin-top:4px">${t('하고 싶은 일을 평소 말하듯 적어주세요. AI가 스킬 파일(SKILL.md)을 써주고, 저장하기 전에 확인하고 고칠 수 있어요.')}</p>
+        <p class="sk-desc" style="margin-top:4px">${t('새 스킬에 담을 작업을 설명하거나, 설치할 기존 스킬의 이름이나 GitHub·skills.sh 주소를 입력하세요.')}</p>
         <textarea id="skreq" class="sk-text" rows="5" placeholder="${esc(t('예: 커밋하기 전에 변경 내용을 보고 Conventional Commits 형식으로 커밋 메시지를 써줘. 커밋은 내가 확인한 다음에 해.'))}">${esc(S.request)}</textarea>
         <div class="chips wrap sk-ex">${SKILL_EXAMPLES().map(([l], i) => `<button class="chip" data-ex="${i}">${esc(l)}</button>`).join('')}</div>
         <p class="small muted">${t('잘 만드는 요령: 언제 쓰는지, 어떤 순서로 하는지, 하지 말아야 할 것을 적으면 더 정확해져요.')}</p>
@@ -7917,7 +7935,8 @@ async function viewSkillNew(_, params) {
         <label class="sk-row"><span>${t('초안을 쓸 AI')}</span><select id="skwriter"><option value="">${t('자동 (요약에 쓰는 CLI)')}</option>${installed.map((k) => `<option value="${k}" ${S.writer === k ? 'selected' : ''}>${TOOL[k].name}</option>`).join('')}</select></label>
       </div>
       <div class="section pact sk-actions">
-        <button class="btn primary" id="skgo">${glyph('spark')}${t('AI로 스킬 만들기')}</button>
+        <button class="btn primary" id="skgo">${glyph('spark')}${t('계속')}</button>
+        ${S.lookup ? `<button class="btn" id="sklookup">${t('검색 결과로 돌아가기')}</button>` : ''}
         ${S.draft ? `<button class="btn" id="skdraft">${t('초안으로 돌아가기')}</button>` : `<button class="btn ghost" id="skmanual">${t('직접 쓰기')}</button>`}
       </div>`;
     const req = $('#skreq', v);
@@ -7936,6 +7955,7 @@ async function viewSkillNew(_, params) {
       startJob(ctxBody());
     };
     $('#skdraft', v) && ($('#skdraft', v).onclick = () => { S.stage = 'review'; keep(); draw(); });
+    $('#sklookup', v) && ($('#sklookup', v).onclick = () => { S.stage = 'source'; keep(); draw(); });
     $('#skmanual', v) && ($('#skmanual', v).onclick = () => {
       S.draft = { name: '', description: '', body: `# ${t('스킬 이름')}\n\n## ${t('언제 쓰나요')}\n- \n\n## ${t('진행 순서')}\n1. \n2. \n\n## ${t('결과 확인')}\n- \n\n## ${t('하지 말 것')}\n- `, files: [], extraFront: '' };
       S.stage = 'review'; keep(); draw();
@@ -7948,7 +7968,7 @@ async function viewSkillNew(_, params) {
   function drawWriting() {
     const tool = TOOL[S.job.tool]?.name || S.job.tool;
     v.innerHTML = `<div class="section"><div class="card sk-writing jobbox">
-        <div class="jhead"><div class="spinner"></div><div class="jt"><b>${t('{tool}가 스킬을 쓰는 중…', { tool: esc(tool) })}</b><span class="jsub">${t('보통 30초~2분 걸려요. 다른 화면에 다녀와도 계속 써요.')}</span></div><span class="jtime" id="sktime">0:00</span></div>
+        <div class="jhead"><div class="spinner"></div><div class="jt"><b>${tool ? t('{tool}가 요청을 처리하는 중…', { tool: esc(tool) }) : t('GitHub에서 스킬을 확인하는 중…')}</b></div><span class="jtime" id="sktime">0:00</span></div>
         ${S.request ? `<p class="small muted sk-quote">${esc(clip1(S.request, 300))}</p>` : ''}
         <div class="pact"><button class="btn sm ghost" id="skcancel">${t('취소')}</button></div>
       </div></div>`;
@@ -7959,9 +7979,69 @@ async function viewSkillNew(_, params) {
     timer = setInterval(() => { tick(); if (++n % 2 === 0) poll(); }, 1000);
     $('#skcancel', v).onclick = async () => {
       clearInterval(timer);
-      await api(`/api/skills/drafts/${S.job.id}/cancel`, { body: {} }).catch(() => {});
-      S.stage = S.job.back || 'ask'; S.job = null; keep(); draw();
+      const job = S.job;
+      S.stage = job.back || 'ask'; S.job = null; keep(); draw();
+      await api(`/api/skills/drafts/${job.id}/cancel`, { body: {} }).catch(() => {});
     };
+  }
+
+  function drawSource() {
+    const { source, candidates, intent } = S.lookup;
+    const install = intent === 'install';
+    const repoUrl = source && `https://github.com/${source.repo}/tree/${source.commit}`;
+    const sourceLink = (url, label) => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`;
+    const optionLabel = (file) => file === 'SKILL.md' ? file : file.slice(0, -'/SKILL.md'.length);
+    v.innerHTML = `<div class="section sk-form">
+      ${source ? `<div class="card sk-notes">
+        <b>${sourceLink(repoUrl, source.repo)}</b>
+        ${source.partial ? `<p class="small muted">${t('저장소 파일의 일부를 확인했어요. 원하는 스킬이 없으면 폴더 주소를 입력해보세요.')}</p>` : ''}
+        ${source.paths.length ? '' : `<p>${source.design ? t('이 저장소는 디자인 참고용 DESIGN.md 모음이에요. 선택한 DESIGN.md를 프로젝트에 복사해 쓸 수 있어요.') : t('이 위치에서 설치할 수 있는 SKILL.md를 찾지 못했어요.')}</p>`}
+        ${source.missingSkill && source.paths.length ? `<p class="small muted">${t('이름이 일치하는 폴더를 찾지 못했어요. 확인할 스킬을 골라주세요.')}</p>` : ''}
+      </div>` : ''}
+      ${candidates?.length ? `<div class="card list">${candidates.map((c, i) => `<button class="opt-row" data-sksource="${i}"><div class="l"><b>${esc(c.name)}</b><span>${esc(c.repo)}</span></div><span>›</span></button>`).join('')}</div>` : ''}
+      ${!source && !candidates?.length ? `<p>${t('스킬 출처를 찾지 못했어요. GitHub나 skills.sh 주소를 붙여넣어 주세요')}</p>` : ''}
+      ${source?.paths.length && install ? `<label class="field"><span>${t('설치할 스킬')}</span><select id="skfile">
+        <option value="">${t('스킬 고르기')}</option>
+        ${source.paths.map((file) => `<option value="${esc(file)}" ${file === S.sourceFile ? 'selected' : ''}>${esc(optionLabel(file))}</option>`).join('')}
+      </select></label><div id="skpreview"></div>` : ''}
+      ${source?.paths.length && !install ? `<ul>${source.paths.map((file) => `<li>${sourceLink(`https://github.com/${source.repo}/blob/${source.commit}/${file.split('/').map(encodeURIComponent).join('/')}`, optionLabel(file))}</li>`).join('')}</ul>` : ''}
+      <div class="pact sk-actions"><button class="btn" id="sksourceback">${install && source?.paths.length ? t('설치 범위·CLI 변경') : t('요청 수정')}</button><a class="btn ghost" href="#/skills">${t('스킬 목록')}</a></div>
+    </div>`;
+    $('#sksourceback', v).onclick = () => { S.stage = 'ask'; keep(); draw(); };
+    $$('[data-sksource]', v).forEach((button) => (button.onclick = () => {
+      const candidate = candidates[+button.dataset.sksource];
+      if (install) startJob({ ...ctxBody(), request: candidate.url }, button);
+      else window.open(candidate.url, '_blank', 'noopener,noreferrer');
+    }));
+    const select = $('#skfile', v);
+    if (!select) return;
+    let previewId = 0;
+    const preview = async () => {
+      const id = ++previewId;
+      const box = $('#skpreview', v);
+      const file = select.value;
+      S.sourceFile = file; keep();
+      box.innerHTML = file ? '<span class="spinner sm"></span>' : '';
+      if (!file) return;
+      try {
+        const p = await api('/api/skills/install-preview', { body: { repo: source.repo, commit: source.commit, file, tools: S.tools, scope: S.scope, project: S.project } });
+        if (!box.isConnected || id !== previewId) return;
+        box.innerHTML = `<div class="card sk-notes">
+          <b>${sourceLink(p.url, p.name)}</b><p>${esc(p.description)}</p>
+          <p class="small muted">${esc(S.scope === 'project' ? S.project : t('전역'))} · ${esc(skToolsLabel(S.tools))}</p>
+          <code style="overflow-wrap:anywhere">${esc(p.command)}</code>
+          <p class="small muted">${t('터미널에서 명령을 확인하고 Enter를 누르면 설치가 시작돼요.')}</p>
+          <button class="btn primary" id="skinstall">${glyph('terminal')}${t('터미널에서 스킬 설치')}</button>
+        </div>`;
+        const button = $('#skinstall', box);
+        button.onclick = async () => { button.disabled = true; try { await TERM.open(p.cwd, p.command); } finally { button.disabled = false; } };
+      } catch (e) {
+        if (box.isConnected && id === previewId) box.innerHTML = `<p class="warn-text small">${esc(e.message)}</p>`;
+      }
+    };
+    select.onchange = preview;
+    if (!select.value && source.paths.length === 1 && !source.missingSkill) select.value = source.paths[0];
+    if (select.value) preview();
   }
 
   function drawReview() {
@@ -8086,9 +8166,11 @@ async function viewSkillNew(_, params) {
   let shownStage = null;
   function draw() {
     clearInterval(timer);
+    title.textContent = editId ? t('스킬 고치기') : S.stage === 'source' ? t('외부 스킬 확인') : t('새 스킬 만들기');
     if (shownStage && shownStage !== S.stage) setPageScrollY(0); // a new step starts at the top
     shownStage = S.stage;
     if (S.stage === 'writing' && S.job) drawWriting();
+    else if (S.stage === 'source' && S.lookup) drawSource();
     else if (S.stage === 'review' && S.draft) drawReview();
     else if (S.stage === 'done' && S.saved) drawDone();
     else { S.stage = 'ask'; drawAsk(); }

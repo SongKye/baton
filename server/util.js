@@ -24,6 +24,23 @@ export function isInternalCwd(cwd) {
 export const now = () => Date.now();
 export const DAY = 86400000;
 
+/** Shell-ish words: quotes, backslash escapes, line continuations. */
+export function shellWords(line) {
+  const out = [];
+  let cur = '', q = null, has = false;
+  const s = String(line).replace(/\\\r?\n/g, ' ');
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { if (c === q) q = null; else if (c === '\\' && q === '"' && /["\\$`]/.test(s[i + 1])) cur += s[++i]; else cur += c; continue; }
+    if (c === '"' || c === "'") { q = c; has = true; continue; }
+    if (c === '\\' && i + 1 < s.length) { cur += s[++i]; has = true; continue; }
+    if (/\s/.test(c)) { if (has || cur) out.push(cur); cur = ''; has = false; continue; }
+    cur += c;
+  }
+  if (has || cur) out.push(cur);
+  return out;
+}
+
 export async function statSafe(p) {
   try { return await fsp.stat(p); } catch { return null; }
 }
