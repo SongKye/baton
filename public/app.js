@@ -631,6 +631,7 @@ const markMove = () => { userMove.at = Date.now(); };
 ['touchstart', 'touchmove', 'wheel', 'keydown', 'pointerdown'].forEach((ev) => window.addEventListener(ev, markMove, { passive: true, capture: true }));
 const scrolling = () => Date.now() - userMove.at < 700;
 function repaint(tries = 0) {
+  if (!IS_MOBILE_UA) return;
   if (repaintQueued && !tries) return;
   repaintQueued = true;
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -719,7 +720,7 @@ function syncViewport() {
  * forces WebKit to recompute the full-screen rect with zero flash and without moving inner scroll positions.
  */
 function flushViewportLayout() {
-  if (!MOBILE_SHELL.matches || isKeyboardField(document.activeElement)) return;
+  if (!IS_MOBILE_UA || !MOBILE_SHELL.matches || isKeyboardField(document.activeElement)) return;
   const b = document.body;
   b.style.bottom = '-1px';
   void b.offsetHeight;
@@ -734,6 +735,7 @@ function flushViewportLayout() {
 let viewportResetAt = 0;
 let settleTimers = [];
 function settleViewport({ force = false, fromScroll = false } = {}) {
+  if (!IS_MOBILE_UA) { syncViewport(); return; }
   const fix = (allowFlush) => {
     syncViewport();
     if (isKeyboardField(document.activeElement)) return; // keyboard really is up
@@ -767,21 +769,27 @@ function settleViewport({ force = false, fromScroll = false } = {}) {
   let kbDownTimer = null;
   vv?.addEventListener('resize', () => {
     syncViewport();
+    if (!IS_MOBILE_UA) return;
     clearTimeout(kbDownTimer);
     kbDownTimer = setTimeout(() => {
       syncViewport();
       if (!isKeyboardField(document.activeElement) && window.innerHeight - vv.height <= 120) repaint();
     }, 200);
   });
+  window.addEventListener('resize', syncViewport);
+  MOBILE_SHELL.addEventListener?.('change', () => (IS_MOBILE_UA ? settleViewport({ force: true }) : syncViewport()));
+  document.addEventListener('focusout', () => {
+    // Focus can leave a field without a resize while a narrow desktop viewport is zoomed in.
+    if (MOBILE_SHELL.matches || IS_MOBILE_UA) setTimeout(syncViewport, 50);
+    if (IS_MOBILE_UA) setTimeout(() => settleViewport(), 320);
+  });
+  if (!IS_MOBILE_UA) return;
   vv?.addEventListener('scroll', () => {
     syncViewport();
     if (vv.offsetTop > 1 && !isKeyboardField(document.activeElement)) settleViewport({ fromScroll: true });
   });
-  window.addEventListener('resize', syncViewport);
   window.addEventListener('orientationchange', () => settleViewport({ force: true }));
   document.addEventListener('focusin', () => { syncViewport(); setTimeout(syncViewport, 250); });
-  document.addEventListener('focusout', () => { setTimeout(syncViewport, 50); setTimeout(() => settleViewport(), 320); });
-  MOBILE_SHELL.addEventListener?.('change', () => settleViewport({ force: true }));
   window.addEventListener('pageshow', () => settleViewport({ force: true }));
   window.addEventListener('focus', () => settleViewport({ force: true }));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') settleViewport({ force: true }); });
