@@ -2220,6 +2220,7 @@ body.term-folded .term-keys, body.term-folded .term-body { display: none; }
 /* phone: while typing, the terminal takes the part of the screen the keyboard leaves */
 @media (max-width: 759px) {
   body.chat-mode .term-dock { padding-bottom: var(--safe-b, 0px); } /* no tab bar below it in a chat */
+  body.term-on .runpill { bottom: calc(var(--tabbar-h) + var(--safe-b) + var(--term-h) + 16px); }
   body.kb-open.term-typing .term-dock { position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100%); z-index: 50; }
   body.kb-open.term-typing .term-grip { display: none; }
 }
@@ -2229,6 +2230,7 @@ body.term-folded .term-keys, body.term-folded .term-body { display: none; }
   body.term-on { padding-bottom: var(--term-h); }
   body.term-on .chat { height: calc(var(--vvh) - var(--term-h)); }
   body.term-on .ws-shell { height: calc(100dvh - var(--term-h)); }
+  body.term-on .fab { bottom: calc(var(--term-h) + 24px); }
   body.term-on .runpill { bottom: calc(var(--term-h) + 24px); }
   body.term-on .bulkbar { bottom: var(--term-h); }
 }
