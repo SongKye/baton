@@ -29,7 +29,7 @@ import { clip, ONESHOT_DIR, ROOT } from './util.js';
 import { noteMcpStatus, isServer } from './mcp.js';
 import { stripJsonc } from './opencode-config.js';
 import { createRunEvents } from './run-events.js';
-import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, codexSandboxBlockDetail, codexNetworkBlocked, codexSandboxDisabled, isOpenCodePermissionError, normalizePerm, tomlString } from './permissions.js';
+import { claudePermArgs, codexPermArgs, agyPermArgs, opencodePermArgs, piPermArgs, codexSandboxBlockDetail, codexNetworkBlocked, codexSandboxDisabled, isOpenCodePermissionError, normalizePerm, tomlString } from './permissions.js';
 import { normalizeAskQuestions } from './mcp-ask.js';
 import { assertWorkspaceUsable } from './worktrees.js';
 import { runBeforeRunHooks, emitExtensionEvent } from './extensions.js';
@@ -64,7 +64,10 @@ export const rawTap = { fn: null };
 export function childEnv(extra = {}) {
   const env = { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', ...extra };
   for (const k of Object.keys(env)) {
-    if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_') || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT' || k.startsWith('CODEX_THREAD') || k === 'CODEX_SANDBOX' || k === 'OPENCODE') delete env[k];
+    if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_') || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT'
+      || k.startsWith('CODEX_THREAD') || k === 'CODEX_SANDBOX' || k === 'OPENCODE'
+      || k === 'PI_CODING_AGENT' || k === 'PI_SESSION_ID' || k === 'PI_SESSION_FILE' || k === 'PI_PROVIDER' || k === 'PI_MODEL' || k === 'PI_REASONING_LEVEL'
+      || (k === 'AI_AGENT' && env[k] === 'pi')) delete env[k];
   }
   return env;
 }
@@ -241,6 +244,20 @@ function opencodeCmd({ sessionId, model, effort, perm, prompt, images, askMcp })
   for (const im of images || []) args.push('--file', im.path);
   const env = askMcp?.configContent ? { OPENCODE_CONFIG_CONTENT: askMcp.configContent } : null;
   return { bin: 'opencode', args, stdin: prompt, env };
+}
+
+function piCmd({ sessionId, model, effort, perm, prompt, images }) {
+  // `pi --mode json` reads piped stdin as the initial prompt and combines any `@file` args (images) into it
+  const args = ['--mode', 'json'];
+  if (sessionId) args.push('--session', sessionId);
+  if (model) args.push('--model', model);
+  if (effort) args.push('--thinking', effort);
+  args.push(...piPermArgs(perm));
+  if (images?.length) {
+    args.push('--');
+    for (const im of images) args.push(`@${im.path}`);
+  }
+  return { bin: 'pi', args, stdin: prompt };
 }
 
 const cleanOneLine = (s, max = 200) => clip(String(s || '').replace(/\s+/g, ' ').trim(), max);
@@ -667,8 +684,122 @@ function opencodeParser(run) {
   };
 }
 
-const BUILDERS = { claude: claudeCmd, codex: codexCmd, agy: agyCmd, opencode: opencodeCmd };
-const PARSERS = { claude: claudeParser, codex: codexParser, agy: agyParser, opencode: opencodeParser };
+function piParser(run) {
+  const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 };
+  let cost = 0;
+  let hasCost = false;
+  let curText = '';
+  let streamedInMsg = false;
+  let lastError = null;
+  const piModel = (m) => {
+    if (!m?.model) return null;
+    return m.provider && !String(m.model).includes('/') ? `${m.provider}/${m.model}` : m.model;
+  };
+  const blocksText = (content) => (Array.isArray(content)
+    ? content.filter((b) => b?.type === 'text' && b.text).map((b) => b.text).join('')
+    : typeof content === 'string' ? content : '');
+  return (e) => {
+    if (e.type === 'session' && e.id) {
+      run.setSession(e.id);
+      return;
+    }
+    if (e.type === 'message_start' && e.message?.role === 'assistant') {
+      curText = '';
+      streamedInMsg = false;
+      const m = piModel(e.message);
+      if (m && !run.model) run.model = m;
+      return;
+    }
+    if (e.type === 'message_update') {
+      const ae = e.assistantMessageEvent || {};
+      if (ae.type === 'text_delta' && ae.delta) {
+        streamedInMsg = true;
+        curText += ae.delta;
+        run.lastText = curText;
+        run.emit({ t: 'text', text: ae.delta });
+      } else if (ae.type === 'text_end') {
+        run.emit({ t: 'text_end' });
+      } else if (ae.type === 'thinking_start' || ae.type === 'thinking_delta') {
+        run.emit({ t: 'thinking' });
+      } else if (ae.type === 'error') {
+        lastError = ae.error?.errorMessage || ae.reason || 'error';
+      }
+      return;
+    }
+    if (e.type === 'tool_execution_start') {
+      const name = e.toolName || 'tool';
+      run.emit({ t: 'tool', name, summary: toolSummaryFromInput(name, e.args) });
+      return;
+    }
+    if (e.type === 'tool_execution_end') {
+      run.emit({ t: 'tool_done', error: Boolean(e.isError) });
+      return;
+    }
+    if (e.type === 'message_end' && e.message?.role === 'assistant') {
+      const m = e.message;
+      const model = piModel(m);
+      if (model && !run.model) run.model = model;
+      if (m.usage) {
+        usage.input_tokens += m.usage.input || 0;
+        usage.output_tokens += m.usage.output || 0;
+        usage.cache_read_tokens += m.usage.cacheRead || 0;
+        usage.cache_write_tokens += m.usage.cacheWrite || 0;
+        if (typeof m.usage.cost?.total === 'number') { cost += m.usage.cost.total; hasCost = true; }
+      }
+      const text = blocksText(m.content);
+      if (text) {
+        if (!streamedInMsg) { run.emit({ t: 'text', text }); run.emit({ t: 'text_end' }); }
+        run.lastText = text;
+      }
+      curText = '';
+      streamedInMsg = false;
+      if (m.stopReason === 'error' || m.stopReason === 'aborted') {
+        lastError = m.errorMessage || (m.stopReason === 'aborted' ? 'aborted' : 'error');
+        run.result = { ok: false, error: lastError, usage, cost: hasCost ? cost : null };
+      } else {
+        lastError = null;
+        if (run.result?.ok === false) run.result = null; // cleared after a successful retry
+      }
+      return;
+    }
+    if (e.type === 'auto_retry_end') {
+      if (e.success) { lastError = null; if (run.result?.ok === false) run.result = null; }
+      else {
+        lastError = e.finalError || lastError || 'retry failed';
+        run.result = { ok: false, error: lastError, usage, cost: hasCost ? cost : null };
+      }
+      return;
+    }
+    if (e.type === 'agent_end') {
+      if (e.willRetry) return;
+      const msgs = Array.isArray(e.messages) ? e.messages : [];
+      const lastAsst = [...msgs].reverse().find((m) => m?.role === 'assistant');
+      if (lastAsst && (lastAsst.stopReason === 'error' || lastAsst.stopReason === 'aborted')) {
+        lastError = lastAsst.errorMessage || lastError || lastAsst.stopReason;
+        run.result = { ok: false, error: lastError, usage, cost: hasCost ? cost : null };
+      } else if (lastError) {
+        run.result = { ok: false, error: lastError, usage, cost: hasCost ? cost : null };
+      } else {
+        const finalText = run.lastText || (lastAsst ? blocksText(lastAsst.content) : '');
+        run.result = { ok: true, result: finalText, usage, cost: hasCost ? cost : null };
+      }
+      return;
+    }
+    if (e.type === 'agent_settled') {
+      if (e.aborted) run.result = { ok: false, error: lastError || 'aborted', usage, cost: hasCost ? cost : null };
+      else if (lastError) run.result = { ok: false, error: lastError, usage, cost: hasCost ? cost : null };
+      else if (!run.result) run.result = { ok: true, result: run.lastText, usage, cost: hasCost ? cost : null };
+      return;
+    }
+    if (e.type === 'error') {
+      lastError = e.error?.message || e.message || 'error';
+      run.result = { ok: false, error: lastError, usage, cost: hasCost ? cost : null };
+    }
+  };
+}
+
+const BUILDERS = { claude: claudeCmd, codex: codexCmd, agy: agyCmd, opencode: opencodeCmd, pi: piCmd };
+const PARSERS = { claude: claudeParser, codex: codexParser, agy: agyParser, opencode: opencodeParser, pi: piParser };
 
 // ---------- run lifecycle ----------
 export function startRun({ tool, sessionId, cwd, prompt, wirePrompt = null, model, effort, perm, title, images, initialEvents = null, extraEnv = null, user = null }) {
@@ -1037,6 +1168,11 @@ export function oneShot({ tool, model, effort, prompt, timeoutMs = 180000, signa
       if (model) args.push('--model', model);
       if (effort) args.push('--effort', effort);
       stdin = false;
+    } else if (tool === 'pi') {
+      bin = 'pi';
+      args = ['--mode', 'json', '--no-session', '--no-tools', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-approve'];
+      if (model) args.push('--model', model);
+      if (effort) args.push('--thinking', effort);
     } else {
       bin = 'claude';
       args = ['-p', '--output-format', 'json', '--no-session-persistence', '--permission-mode', 'plan', '--tools', ''];
@@ -1074,6 +1210,26 @@ export function oneShot({ tool, model, effort, prompt, timeoutMs = 180000, signa
             try { const e = JSON.parse(line); if (e.type === 'turn.completed') completed = true; if (e.type === 'turn.failed' || e.type === 'error') failed = true; if (e.type === 'item.completed' && e.item?.type === 'agent_message') text = e.item.text; } catch { /* skip */ }
           }
           if (text && completed && !failed) return resolve(text);
+        } else if (tool === 'pi') {
+          let text = '';
+          let settled = false, failed = false;
+          for (const line of out.split('\n')) {
+            try {
+              const e = JSON.parse(line);
+              if (e.type === 'message_end' && e.message?.role === 'assistant') {
+                if (e.message.stopReason === 'error' || e.message.stopReason === 'aborted') failed = true;
+                else {
+                  failed = false;
+                  const t = Array.isArray(e.message.content) ? e.message.content.filter((b) => b?.type === 'text' && b.text).map((b) => b.text).join('') : '';
+                  if (t) text = t;
+                }
+              }
+              if (e.type === 'agent_end' && !e.willRetry) settled = true;
+              if (e.type === 'agent_settled') { settled = true; if (e.aborted) failed = true; }
+              if (e.type === 'error' || (e.type === 'auto_retry_end' && e.success === false)) failed = true;
+            } catch { /* skip */ }
+          }
+          if (text && settled && !failed) return resolve(text);
         } else {
           const j = JSON.parse(out.trim().split('\n').filter(Boolean).pop());
           const text = j.result?.response ?? j.result ?? j.response;

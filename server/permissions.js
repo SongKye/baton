@@ -55,6 +55,7 @@ const claudeHomeDir = (home = os.homedir(), env = process.env) => (env.CLAUDE_CO
 const codexHomeDir = (home = os.homedir(), env = process.env) => (env.CODEX_HOME ? path.resolve(expandHome(env.CODEX_HOME, home)) : path.join(home, '.codex'));
 const agyHomeDir = (home = os.homedir()) => path.join(home, '.gemini', 'antigravity-cli');
 const opencodeConfigDir = (home = os.homedir(), env = process.env) => path.join(env.XDG_CONFIG_HOME ? path.resolve(expandHome(env.XDG_CONFIG_HOME, home)) : path.join(home, '.config'), 'opencode');
+const piAgentDir = (home = os.homedir(), env = process.env) => (env.PI_CODING_AGENT_DIR ? path.resolve(expandHome(env.PI_CODING_AGENT_DIR, home)) : path.join(home, '.pi', 'agent'));
 
 /** The git folder(s) of the repository containing `cwd`: `.git` itself, or for a worktree its own and the shared one. */
 export function gitDirsFor(cwd) {
@@ -544,6 +545,28 @@ export function permissionCatalog(tool, { t = defaultT } = {}) {
       },
     ];
   }
+  if (tool === 'pi') {
+    return [
+      {
+        id: 'plan', tier: 'plan', simple: true,
+        simpleLabel: t('읽기 전용'), label: t('읽기 전용'),
+        native: '--tools read,grep,find,ls --no-mcp', boundary: t('도구 제한'),
+        desc: t('읽기·검색 도구만 켜고 파일 수정·셸 실행·MCP를 막아요'),
+      },
+      {
+        id: 'auto', tier: 'auto', simple: true,
+        simpleLabel: t('자동'), label: t('기본 (Pi 기본 도구)'),
+        native: 'read, bash, edit, write', boundary: t('샌드박스 없음'),
+        desc: t('Pi는 내장 샌드박스나 확인 창 없이 사용자 OS 권한으로 도구를 바로 실행해요. 신뢰하지 않은 프로젝트 .pi/ 확장·MCP는 자동으로 불러오지 않아요'),
+      },
+      {
+        id: 'full', tier: 'full', simple: true, danger: true,
+        simpleLabel: t('전체 허용'), label: t('전체 허용 + 프로젝트 신뢰'),
+        native: '--approve', boundary: t('제한 해제'),
+        desc: t('사용자 OS 권한으로 모든 도구를 실행하고, 이번 실행에 프로젝트 로컬 .pi/ 설정·확장·MCP도 신뢰해요. 주의!'),
+      },
+    ];
+  }
   return [];
 }
 
@@ -634,6 +657,17 @@ export function permissionStatus(tool, { home = os.homedir(), env = process.env,
         : t('사용자 설정 파일 없음 (CLI 기본값 사용)'),
     };
   }
+  if (tool === 'pi') {
+    const file = path.join(piAgentDir(home, env), 'settings.json');
+    const j = readJson(file);
+    const notes = [];
+    if (Array.isArray(j?.defaultTools) && j.defaultTools.length) notes.push(`defaultTools=${j.defaultTools.join(',')}`);
+    if (j?.defaultProjectTrust) notes.push(`defaultProjectTrust=${j.defaultProjectTrust}`);
+    return {
+      file: j ? shortPath(file, home) : null,
+      summary: notes.length ? notes.join(' · ') : (j ? t('사용자 settings.json에 별도 도구·신뢰 규칙 없음') : t('사용자 설정 파일 없음 (CLI 기본값 사용)')),
+    };
+  }
   return { file: null, summary: '' };
 }
 
@@ -718,6 +752,10 @@ export function cliPermConfigFiles(tool, { home = os.homedir(), env = process.en
     const target = useJsonc ? jsonc : json;
     const name = useJsonc ? 'opencode.jsonc' : 'opencode.json';
     return { files: [mk(name, name, target, dir, useJsonc ? 'jsonc' : 'json')], rulesDir: null };
+  }
+  if (tool === 'pi') {
+    const dir = piAgentDir(home, env);
+    return { files: [mk('settings.json', 'settings.json', path.join(dir, 'settings.json'), dir, 'json')], rulesDir: null };
   }
   return null;
 }
@@ -825,7 +863,7 @@ export function writeCliPermConfig(tool, fileId, content, { home = os.homedir(),
 /** Full per-CLI permission catalog + detected config status for `/api/state`. */
 export function permissionCatalogs(opts = {}) {
   const out = {};
-  for (const tool of ['claude', 'codex', 'agy', 'opencode']) {
+  for (const tool of ['claude', 'codex', 'agy', 'opencode', 'pi']) {
     out[tool] = {
       options: permissionCatalog(tool, opts),
       status: permissionStatus(tool, opts),
@@ -893,6 +931,14 @@ export function opencodePermArgs(perm) {
   if (mode === 'plan') return ['--agent', 'plan'];
   if (mode === 'full') return ['--agent', 'build', '--auto'];
   return ['--agent', 'build'];
+}
+
+/** Pi arguments for a permission level. */
+export function piPermArgs(perm) {
+  const mode = normalizePerm('pi', perm);
+  if (mode === 'plan') return ['--tools', 'read,grep,find,ls', '--no-mcp'];
+  if (mode === 'full') return ['--approve'];
+  return [];
 }
 
 /** Claude Code arguments for a permission level. */

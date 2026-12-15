@@ -18,6 +18,16 @@ async function modelEffortFromFile(tool, file) {
     if (tool === 'codex' && o.type === 'turn_context' && o.payload?.model) {
       return { model: o.payload.model, effort: o.payload.effort || o.payload.reasoning_effort || null };
     }
+    if (tool === 'pi') {
+      if (o.type === 'message' && o.message?.role === 'assistant' && o.message?.model) {
+        const model = o.message.provider && !String(o.message.model).includes('/') ? `${o.message.provider}/${o.message.model}` : o.message.model;
+        return { model, effort: o.message.thinkingLevel || o.message.providerThinkingLevel || null };
+      }
+      if (o.type === 'model_change' && o.modelId) {
+        const model = o.provider && !String(o.modelId).includes('/') ? `${o.provider}/${o.modelId}` : o.modelId;
+        return { model, effort: null };
+      }
+    }
   }
   return null;
 }

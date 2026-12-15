@@ -20,7 +20,7 @@ if (!process.argv.includes('--child')) {
     await fs.symlink(path.join(root, 'node_modules'), path.join(app, 'node_modules'), 'junction');
     const fixture = path.join(app, 'scripts', 'runner-fixture.mjs');
     const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
-    for (const tool of ['claude', 'codex', 'agy', 'opencode']) {
+    for (const tool of ['claude', 'codex', 'agy', 'opencode', 'pi']) {
       const win = process.platform === 'win32';
       await fs.writeFile(path.join(bin, tool + (win ? '.cmd' : '')), win
         ? `@echo off\r\n"${process.execPath}" "${fixture}" ${tool} %*\r\n`
@@ -51,7 +51,7 @@ if (!process.argv.includes('--child')) {
   const start = (tool, name, extra = {}, opts = {}) => runner.startRun({ tool, cwd: os.homedir(), prompt: JSON.stringify({ name, ...extra }), perm: 'plan', ...opts });
   const project = path.join(os.homedir(), '프로젝트 with spaces');
   await fs.mkdir(project);
-  for (const tool of ['claude', 'codex', 'agy', 'opencode']) {
+  for (const tool of ['claude', 'codex', 'agy', 'opencode', 'pi']) {
     const cwdFile = path.join(os.homedir(), `${tool}-cwd.json`);
     assert((await finished(start(tool, 'tools', { cwdFile }, { cwd: project }))).ok);
     const location = JSON.parse(await fs.readFile(cwdFile, 'utf8'));
@@ -95,6 +95,11 @@ if (!process.argv.includes('--child')) {
           plan: () => has('plan', '--standalone') && lacks('--auto', '--variant'),
           auto: () => has('build', '--standalone') && lacks('--auto', '--variant'),
           full: () => has('build', '--auto', '--standalone') && lacks('--variant'),
+        },
+        pi: {
+          plan: () => has('--mode', 'json', '--tools', 'read,grep,find,ls', '--no-mcp', '--thinking', 'low') && lacks('--approve'),
+          auto: () => has('--mode', 'json', '--thinking', 'low') && lacks('--tools', '--no-mcp', '--approve'),
+          full: () => has('--mode', 'json', '--approve', '--thinking', 'low') && lacks('--tools', '--no-mcp'),
         },
       };
       assert(ok[tool][perm](), `${tool}/${perm} args: ${JSON.stringify(args)}`);
@@ -419,7 +424,7 @@ if (!process.argv.includes('--child')) {
     assert(!alive(), 'a run\'s tool process must not outlive Baton');
   }
 
-  for (const tool of ['claude', 'codex', 'opencode']) {
+  for (const tool of ['claude', 'codex', 'opencode', 'pi']) {
     const oneShotArgs = path.join(os.homedir(), `oneshot-${tool}.json`);
     await assert.rejects(runner.oneShot({ tool, model: 'fixture-model', effort: 'low', prompt: JSON.stringify({ name: 'error', argsFile: oneShotArgs }) }));
     const args = JSON.parse(await fs.readFile(oneShotArgs, 'utf8'));
@@ -427,6 +432,8 @@ if (!process.argv.includes('--child')) {
       // own short-lived server, kept out of OpenCode's session lists, effort as the model's variant
       for (const a of ['fixture-model#low', '--standalone', '--archived', 'plan']) assert(args.includes(a), `opencode one-shot args: ${JSON.stringify(args)}`);
       assert(!args.includes('--variant'));
+    } else if (tool === 'pi') {
+      for (const a of ['--mode', 'json', '--no-session', '--no-tools', '--no-approve', 'fixture-model', '--thinking', 'low']) assert(args.includes(a), `pi one-shot args: ${JSON.stringify(args)}`);
     } else {
       assert(args.includes('fixture-model'));
       assert(args.includes(tool === 'codex' ? 'model_reasoning_effort="low"' : 'low'));
@@ -439,6 +446,19 @@ if (!process.argv.includes('--child')) {
     const loc = JSON.parse(await fs.readFile(where, 'utf8'));
     assert.equal(await fs.realpath(loc.cwd), await fs.realpath(util.ONESHOT_DIR), `${tool}: one-shot ran in ${loc.cwd}`);
     assert.equal(path.resolve(loc.pwd), path.resolve(util.ONESHOT_DIR), `${tool}: one-shot $PWD`);
+  }
+  {
+    // Pi: auto-retry recovery turns an initial error into ok=true; images are passed as `-- @path`; oneShot succeeds on normal output
+    const retried = await finished(start('pi', 'pi_retry_ok'));
+    assert.equal(retried.ok, true, `pi retry should succeed: ${retried.error}`);
+    const imgArgsFile = path.join(os.homedir(), 'pi-img-args.json');
+    const imgRun = await finished(start('pi', 'tools', { argsFile: imgArgsFile }, { images: [{ path: '/tmp/sample-1.png', mime: 'image/png' }] }));
+    assert.equal(imgRun.ok, true);
+    const imgArgs = JSON.parse(await fs.readFile(imgArgsFile, 'utf8'));
+    const sep = imgArgs.indexOf('--');
+    assert(sep >= 0 && imgArgs[sep + 1] === '@/tmp/sample-1.png', `pi image args: ${JSON.stringify(imgArgs)}`);
+    const oneShotOk = await runner.oneShot({ tool: 'pi', prompt: JSON.stringify({ name: 'tools' }) });
+    assert.equal(oneShotOk, '한글 😀 OK');
   }
   {
     // OpenCode 1 rejects OpenCode 2's flags with its usage text: say what to do instead of showing that text

@@ -11,7 +11,7 @@ import { tr } from './i18n.js';
 const run = promisify(execFile);
 const MARKERS = ['.git', 'package.json', 'pubspec.yaml', 'pyproject.toml', 'requirements.txt', 'Cargo.toml', 'go.mod', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'project.godot', 'index.html'];
 // Hidden tool/agent/runtime folders inside a project whose sub-folders are ephemeral work dirs, never standalone projects.
-const HIDDEN_TOOL_DIRS = new Set(['.kiln', '.claude', '.codex', '.cursor', '.opencode', '.gemini', '.agents', '.git', '.worktrees']);
+const HIDDEN_TOOL_DIRS = new Set(['.kiln', '.claude', '.codex', '.cursor', '.opencode', '.pi', '.gemini', '.agents', '.git', '.worktrees']);
 const rootCache = new Map();
 export function clearProjectRootCache() { rootCache.clear(); }
 

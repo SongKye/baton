@@ -34,9 +34,9 @@ const HOME = os.homedir();
 export function extraPathDirs() {
   const dirs = IS_WIN
     ? [path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'npm'), path.join(HOME, '.local', 'bin'),
-      path.join(HOME, '.opencode', 'bin'), path.join(HOME, '.bun', 'bin')]
+      path.join(HOME, '.opencode', 'bin'), path.join(HOME, '.pi', 'agent', 'bin'), path.join(HOME, '.bun', 'bin')]
     : [path.join(HOME, '.local', 'bin'), path.join(HOME, '.npm-global', 'bin'), path.join(HOME, '.opencode', 'bin'),
-      path.join(HOME, '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
+      path.join(HOME, '.pi', 'agent', 'bin'), path.join(HOME, '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
   // node's own bin dir (npm -g installs next to it on most setups)
   dirs.push(path.dirname(process.execPath));
   return dirs;

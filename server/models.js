@@ -11,8 +11,9 @@ import { binFor, TOOLS } from './tools.js';
 import { runCli } from './platform.js';
 import { tr } from './i18n.js';
 import { claudeProviderCached, codexProvider } from './providers.js';
-import { CLAUDE_HOME, CODEX_HOME } from './env.js';
+import { CLAUDE_HOME, CODEX_HOME, PI_AGENT_DIR } from './env.js';
 import { opencodeCredentialStamp } from './sources/opencode.js';
+import { piAuthStamp } from './sources/pi.js';
 
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 
@@ -258,7 +259,7 @@ function simpleCatalog(tool, note) {
 // A variant is a reasoning level, passed as "provider/model#variant" (server/runner.js). Only id, name, cost and
 // variants are kept: `settings` can hold a provider's API key. --standalone so listing never starts OpenCode's
 // background service. Falls back to the plain `opencode models` list if this can't be parsed.
-const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT_ORDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const effortRank = (e) => (e === '' ? -1 : EFFORT_ORDER.includes(e) ? EFFORT_ORDER.indexOf(e) : 99);
 const ocList = { at: 0, ok: false, models: null, sig: '' };
 let ocBusy = false;
@@ -274,9 +275,11 @@ function opencodeSig(bin) {
 /** Forget cached model lists (after an install / sign-in job) so the next /api/state refetches them. */
 export function invalidateModels() {
   ocList.at = 0; ocList.sig = '';
+  piList.at = 0; piList.sig = '';
   for (const c of Object.values(listCache)) { c.at = 0; c.bin = null; }
   codexList.at = 0;
   refreshOpencodeModels(); // start now so the list is usually ready by the UI's next poll
+  refreshPiModels();
 }
 export function parseOpencodeModels(text) {
   let j = null;
@@ -328,6 +331,93 @@ function opencodeCatalog() {
   };
 }
 
+// ---------------------------------------------------------------- pi
+// Pi lists available models via `pi --list-models` as a padded table:
+//   provider   model               context  max-out  thinking  images
+//   anthropic  claude-sonnet-4-5   200K     64K      yes       yes
+const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const piList = { at: 0, ok: false, models: null, sig: '' };
+let piBusy = false;
+const piSig = (bin) => [bin, piAuthStamp()].join('|');
+
+export function parsePiModels(text) {
+  const out = [];
+  const seen = new Set();
+  let sawHeader = false;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
+    if (!line) continue;
+    const cols = line.split(/\s{2,}/);
+    if (!sawHeader) {
+      if (cols.length >= 2 && cols[0].toLowerCase() === 'provider' && cols[1].toLowerCase() === 'model') { sawHeader = true; continue; }
+      continue;
+    }
+    if (cols.length < 2) continue;
+    const [provider, model, context = '', maxOut = '', thinking = '', images = ''] = cols;
+    if (!/^[\w.-]+$/.test(provider) || !/^[\w./:@-]+$/.test(model)) continue;
+    const id = `${provider}/${model}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const hasThinking = thinking.toLowerCase() === 'yes';
+    out.push({
+      id, provider, model, context, maxOut,
+      thinking: hasThinking,
+      images: images.toLowerCase() === 'yes',
+      efforts: hasThinking ? [...PI_THINKING_LEVELS] : [],
+    });
+  }
+  return out;
+}
+
+function refreshPiModels() {
+  const bin = binFor('pi');
+  if (!bin || piBusy) return;
+  const sig = piSig(bin);
+  if (sig === piList.sig && Date.now() - piList.at < (piList.ok ? 6 * 3600 * 1000 : 30 * 1000)) return;
+  piList.at = Date.now(); piList.sig = sig; piBusy = true;
+  runCli(bin, ['--list-models'], { timeout: 30000, cwd: HOME }).then(({ stdout, code }) => {
+    if (code !== 0) { piList.ok = false; return; }
+    const models = parsePiModels(stdout);
+    piList.ok = models.length > 0;
+    if (piList.ok) piList.models = models;
+  }).catch(() => { piList.ok = false; }).finally(() => { piBusy = false; });
+}
+
+function piCatalog() {
+  refreshPiModels();
+  const settings = readJson(path.join(PI_AGENT_DIR, 'settings.json')) || {};
+  const obs = getKV('observed_default_pi', null);
+  const cfgModel = settings.defaultModel
+    ? (settings.defaultProvider && !String(settings.defaultModel).includes('/') ? `${settings.defaultProvider}/${settings.defaultModel}` : String(settings.defaultModel))
+    : null;
+  const defModel = obs?.model || cfgModel || null;
+  const defEffort = obs?.effort || settings.defaultThinkingLevel || null;
+  const list = piList.models || [];
+  const defShort = defModel ? defModel.split('/').pop() : tr('기본');
+  const models = [{
+    id: '',
+    label: defModel ? tr('기본값 · {model}', { model: defModel }) : tr('기본값'),
+    short: defShort,
+    desc: cfgModel
+      ? tr('~/.pi/agent/settings.json의 "{v}"', { v: cfgModel })
+      : tr('Pi가 고르는 기본 모델 · 따로 설정하지 않아도 돼요'),
+    efforts: [...PI_THINKING_LEVELS],
+    defaultEffort: defEffort,
+  }, ...list.map((m) => ({
+    id: m.id,
+    label: m.model,
+    short: m.model,
+    desc: m.context ? `${m.id} · ${m.context}` : m.id,
+    efforts: m.efforts,
+  }))];
+  return {
+    models,
+    efforts: ['', ...PI_THINKING_LEVELS],
+    defaults: { model: defModel, effort: defEffort },
+    freeform: true,
+  };
+}
+
 /** "From Claude Code - Opus 5.5": who answered, for notifications. */
 export function fromLine(tool, model) {
   let cat = null;
@@ -342,13 +432,13 @@ export function fromLine(tool, model) {
 export function catalogs() {
   return {
     claude: claudeCatalog(), codex: codexCatalog(), agy: agyCatalog(),
-    opencode: opencodeCatalog(),
+    opencode: opencodeCatalog(), pi: piCatalog(),
   };
 }
 
 /** Evidence for compatibility checks: built-in defaults must not masquerade as a live model list. */
 export function modelCatalogStatus(tool) {
   if (tool === 'claude') return { source: 'built-in', ok: true };
-  const state = { codex: codexList, agy: agyCache, opencode: ocList }[tool];
+  const state = { codex: codexList, agy: agyCache, opencode: ocList, pi: piList }[tool];
   return { source: 'cli', ok: Boolean(state?.ok), at: state?.at || null };
 }
