@@ -37,7 +37,7 @@ const store = await import('../server/store.js');
 
 // 1. Per-CLI catalog structure & explicit validation
 const catalogs = perms.permissionCatalogs();
-for (const tool of ['claude', 'codex', 'agy', 'opencode']) {
+for (const tool of ['claude', 'codex', 'agy', 'opencode', 'pi']) {
   const opts = catalogs[tool].options;
   assert(opts.some((o) => o.id === 'plan' && o.simple), `${tool} must have simple plan`);
   assert(opts.some((o) => o.id === 'auto' && o.simple), `${tool} must have simple auto`);
@@ -50,10 +50,16 @@ assert(perms.isValidPerm('codex', 'sandbox-offline'));
 assert(perms.isValidPerm('codex', 'native'));
 assert(!perms.isValidPerm('opencode', 'sandbox-offline'));
 assert(!perms.isValidPerm('claude', 'sandbox-offline'));
+assert(!perms.isValidPerm('pi', 'sandbox-offline'));
+assert(!perms.isValidPerm('pi', 'native'));
 assert.throws(() => perms.codexPermArgs('bogus', fakeHome), /Unsupported permission mode/);
 assert.throws(() => perms.claudePermArgs('bogus'), /Unsupported permission mode/);
 assert.throws(() => perms.agyPermArgs('bogus'), /Unsupported permission mode/);
 assert.throws(() => perms.opencodePermArgs('bogus'), /Unsupported permission mode/);
+assert.throws(() => perms.piPermArgs('bogus'), /Unsupported permission mode/);
+assert.deepEqual(perms.piPermArgs('plan'), ['--tools', 'read,grep,find,ls', '--no-mcp', '--no-extensions', '--no-approve']);
+assert.deepEqual(perms.piPermArgs('auto'), []);
+assert.deepEqual(perms.piPermArgs('full'), ['--approve']);
 
 // 2. Native modes emit zero Baton permission overrides
 assert.deepEqual(perms.claudePermArgs('native'), []);
@@ -267,6 +273,7 @@ for (const tool of ['claude', 'codex', 'agy']) {
   assert.deepEqual(simpleIds, ['plan', 'auto', 'native', 'full'], `${tool} simple options`);
 }
 assert.deepEqual(perms.permissionCatalog('opencode').filter((o) => o.simple).map((o) => o.id), ['plan', 'auto', 'full']);
+assert.deepEqual(perms.permissionCatalog('pi').filter((o) => o.simple).map((o) => o.id), ['plan', 'auto', 'full']);
 assert.equal(store.updateSettings({ defaultPerm: 'native' }).defaultPerm, 'native');
 
 // 9. CLI permission config file read/write API (allowlist, validation, .bak backup, symlink rejection)
@@ -308,6 +315,15 @@ assert.equal(store.updateSettings({ defaultPerm: 'native' }).defaultPerm, 'nativ
   const ocSave = perms.writeCliPermConfig('opencode', 'opencode.jsonc', '// keep comment\n{\n  "permission": { "external_directory": "deny" },\n}\n', { home: fakeHome, env: process.env });
   assert.equal(ocSave.ok, true);
   assert.throws(() => perms.writeCliPermConfig('opencode', 'opencode.jsonc', '{ broken', { home: fakeHome, env: process.env }), /JSON/);
+
+  // Pi supports ~/.pi/agent/settings.json read/write + status detection
+  const piSave = perms.writeCliPermConfig('pi', 'settings.json', JSON.stringify({ defaultTools: ['read', 'grep'], defaultProjectTrust: 'never' }, null, 2), { home: fakeHome, env: process.env });
+  assert.equal(piSave.ok, true);
+  assert.equal(piSave.file.id, 'settings.json');
+  assert(piSave.status.summary.includes('defaultTools=read,grep') && piSave.status.summary.includes('defaultProjectTrust=never'), piSave.status.summary);
+  const piRead = perms.readCliPermConfig('pi', '', { home: fakeHome, env: process.env });
+  assert(piRead.file.content.includes('defaultProjectTrust'));
+  assert.throws(() => perms.writeCliPermConfig('pi', 'settings.json', '{ broken', { home: fakeHome, env: process.env }), /JSON/);
 
   // Symlink (existing or dangling) pointing outside home is rejected
   const outsideFile = path.join(path.dirname(fakeHome), 'outside-secret.json');

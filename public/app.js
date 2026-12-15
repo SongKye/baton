@@ -18,8 +18,10 @@ app.addEventListener('error', (event) => {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const TOOL = {
   claude: { name: 'Claude', short: 'C' }, codex: { name: 'Codex', short: 'X' }, agy: { name: 'Antigravity', short: 'A' },
-  opencode: { name: 'OpenCode', short: 'O' },
+  opencode: { name: 'OpenCode', short: 'O' }, pi: { name: 'Pi', short: 'P' },
 };
+const SKILL_TARGET_IDS = new Set(['claude', 'codex', 'agy', 'opencode']);
+const MCP_TARGET_IDS = new Set(['claude', 'codex', 'agy', 'opencode']);
 const toolOf = (id) => TOOL[id] || { name: String(id || '?'), short: String(id || '?').slice(0, 1).toUpperCase() || '?' };
 const TOOL_IDS = () => Object.keys(TOOL);
 /** Tools installed on this machine (falls back to all while state is loading). */
@@ -3843,7 +3845,7 @@ function pickPermSheet(tool, currentPerm, isPinned) {
     items.push({
       value: o.id,
       label: o.simple ? o.simpleLabel : o.label,
-      desc: PERM[o.id]?.desc || o.desc,
+      desc: tool === 'pi' ? o.desc : (PERM[o.id]?.desc || o.desc),
       danger: Boolean(o.danger),
     });
   }
@@ -3859,7 +3861,7 @@ function composerHtml(tool, isNew = false) {
     <div class="row"><button class="attach" data-ref="attach" aria-label="${t('사진 첨부')}" title="${t('사진 첨부 · 붙여넣기나 끌어다 놓기도 돼요')}">${ICON.image}</button><input type="file" data-ref="file" accept="image/*" multiple hidden><div class="opts" data-ref="opts"></div><button class="send" data-ref="send" disabled aria-label="${t('보내기')}" title="${t('보내기')} (${sendHint()})">${ICON.send}</button></div>
   </div></div></div>`;
 }
-const EFFORT_DESC = { minimal: t('최소 · 가장 빠름'), low: t('낮음 · 빠르고 저렴'), medium: t('보통'), high: t('높음 · 더 깊게 생각'), xhigh: t('매우 높음'), max: t('최대 · 가장 느리고 토큰 많이 씀') };
+const EFFORT_DESC = { off: t('끔 · 추론 없이 바로 답함'), minimal: t('최소 · 가장 빠름'), low: t('낮음 · 빠르고 저렴'), medium: t('보통'), high: t('높음 · 더 깊게 생각'), xhigh: t('매우 높음'), max: t('최대 · 가장 느리고 토큰 많이 씀') };
 // Normalize catalogs from servers started before model/effort grouping was added.
 function normalizeAgyCatalog(cat) {
   if (!cat?.models) return;
@@ -4019,9 +4021,25 @@ function liveRun(container, runId, { onSession, onDone } = {}) {
       thinking = false;
       let s = lastSeg();
       if (!s || s.type !== 'tools') { s = { type: 'tools', items: [], el: document.createElement('div') }; el.insertBefore(s.el, status); segs.push(s); }
-      s.items.push({ role: 'tool', tool: { name: ev.name, summary: ev.summary } }); mark(s);
+      s.items.push({ role: 'tool', tool: { ...(ev.id ? { id: ev.id } : {}), name: ev.name, summary: ev.summary } }); mark(s);
     } else if (ev.t === 'tool_done') {
-      const s = lastSeg(); if (s?.type === 'tools') { const it = [...s.items].reverse().find((x) => x.tool && x.tool.done == null); if (it) { it.tool.done = true; it.tool.error = ev.error; mark(s); } }
+      const matchIn = (seg) => {
+        if (seg?.type !== 'tools') return null;
+        if (ev.id) {
+          const byId = seg.items.find((x) => x.tool && x.tool.id === ev.id && x.tool.done == null);
+          if (byId) return byId;
+        }
+        return [...seg.items].reverse().find((x) => x.tool && x.tool.done == null) || null;
+      };
+      let targetSeg = lastSeg();
+      let it = matchIn(targetSeg);
+      if (!it && ev.id) {
+        for (let i = segs.length - 2; i >= 0; i--) {
+          const hit = matchIn(segs[i]);
+          if (hit) { targetSeg = segs[i]; it = hit; break; }
+        }
+      }
+      if (it) { it.tool.done = true; it.tool.error = ev.error; mark(targetSeg); }
     } else if (ev.t === 'memory') {
       const fromNames = (ev.from || []).map((x) => TOOL[x]?.name || x).join(' · ');
       const bits = [];
@@ -7164,6 +7182,7 @@ async function openPermConfigSheet(tool, { isAlive = null } = {}) {
     if (fmt === 'toml') return '# sandbox_mode = "workspace-write"\n# [sandbox_workspace_write]\n# network_access = false';
     if (fmt === 'rules') return '# prefix_rule(pattern=["git", "push"], decision="forbidden")';
     if (tool === 'opencode') return '{\n  "permission": {}\n}';
+    if (tool === 'pi') return '{\n  "defaultTools": ["read", "bash", "edit", "write"],\n  "defaultProjectTrust": "ask"\n}';
     return '{\n  "permissions": {\n    "allow": [],\n    "deny": []\n  }\n}';
   };
   await sheet({
@@ -7741,7 +7760,7 @@ async function viewSkill([id]) {
   const s = await api(`/api/skills/${encodeURIComponent(id)}`);
   // your own skill folders (not plugin / synced / built-in) can be edited and deleted here
   const mine = s.kind === 'skill' && ['global', 'project'].includes(s.scope) && s.readers?.length > 0;
-  const copyable = s.kind === 'skill' && s.path && s.scope !== 'unlisted' && INSTALLED().some((k) => !(s.readers || []).includes(k));
+  const copyable = s.kind === 'skill' && s.path && s.scope !== 'unlisted' && INSTALLED().some((k) => SKILL_TARGET_IDS.has(k) && !(s.readers || []).includes(k));
   const tryTool = [s.tool, ...(s.readers || [])].find((k) => G.state?.tools?.some((x) => x.id === k && x.installed));
   const sessions = s.sessions.length
     ? `<div class="card list">${s.sessions.map((x) => { const [tool, sid] = x.key.split(/:(.+)/); return `<a class="srow" href="#/s/${tool}/${encodeURIComponent(sid)}"><div class="tool-avatar ${tool}">${TOOL[tool]?.short || '?'}</div><div class="body"><div class="t"><span class="tt">${esc(x.cwd ? projectName(x.cwd) : sid.slice(0, 8))}</span></div><div class="m"><span>${ago(x.ts)}</span><span>· ${x.n}${t('회')}</span></div></div></a>`; }).join('')}</div>`
@@ -7763,7 +7782,7 @@ async function viewSkill([id]) {
     ${s.content ? `<div class="section"><div class="section-h"><h2>${s.kind === 'command' ? t('명령어 내용') : 'SKILL.md'}</h2></div><div class="card md-card msg-ai">${md(s.content.replace(/^---[\s\S]*?---\s*/, ''))}</div></div>` : ''}`;
   $('#sktry', v) && ($('#sktry', v).onclick = () => skTry(tryTool, `${skillText(tryTool, tryTool === 'claude' && s.alias ? s.alias : s.name)} `, s.project ? shortPath(s.project) : ''));
   $('#skcopy', v) && ($('#skcopy', v).onclick = async () => {
-    const targets = INSTALLED().filter((k) => !(s.readers || []).includes(k));
+    const targets = INSTALLED().filter((k) => SKILL_TARGET_IDS.has(k) && !(s.readers || []).includes(k));
     const tools = await sheet({
       title: t('{name}을(를) 다른 CLI에도 추가', { name: s.name }),
       body: `<div class="pwform"><p class="small muted">${s.scope === 'project' ? t('같은 프로젝트 안에서 고른 CLI가 읽는 폴더로 스킬 폴더를 그대로 복사해요.') : t('고른 CLI의 전역 스킬 폴더로 스킬 폴더를 그대로 복사해요.')}</p><div class="chips wrap">${targets.map((k) => `<label class="chip check"><input type="checkbox" data-tool="${k}" checked>${TOOL[k].name}</label>`).join('')}</div></div>`,
@@ -7809,7 +7828,8 @@ async function viewSkillNew(_, params) {
   const fromProject = params.get('project') || '';
   const backHref = editId ? `#/skill/${editId}` : fromProject ? `#/p/${encodeURIComponent(fromProject)}` : '#/skills';
   const v = shell({ title: editId ? t('스킬 고치기') : t('새 스킬 만들기'), fab: false, refresh: false, right: `<a class="icon-btn" href="${backHref}" aria-label="${t('뒤로')}">${ICON.back}</a>` });
-  const installed = INSTALLED().filter((x) => TOOL[x]);
+  const installed = INSTALLED().filter((x) => TOOL[x] && SKILL_TARGET_IDS.has(x));
+  const writers = INSTALLED().filter((x) => TOOL[x]);
   let S = null;
   try { S = JSON.parse(sessionStorage.getItem(SK_KEY) || 'null'); } catch { S = null; }
   // a different skill (or new vs. edit) starts over; so does coming back after a save (the result screen is shown once)
@@ -7922,7 +7942,7 @@ async function viewSkillNew(_, params) {
         <p class="small muted">${t('여러 CLI가 같이 읽는 폴더가 있으면 한 곳에만 저장해서 중복되지 않게 해요.')}</p>
       </div>
       <div class="section">
-        <label class="sk-row"><span>${t('초안을 쓸 AI')}</span><select id="skwriter"><option value="">${t('자동 (요약에 쓰는 CLI)')}</option>${installed.map((k) => `<option value="${k}" ${S.writer === k ? 'selected' : ''}>${TOOL[k].name}</option>`).join('')}</select></label>
+        <label class="sk-row"><span>${t('초안을 쓸 AI')}</span><select id="skwriter"><option value="">${t('자동 (요약에 쓰는 CLI)')}</option>${writers.map((k) => `<option value="${k}" ${S.writer === k ? 'selected' : ''}>${TOOL[k].name}</option>`).join('')}</select></label>
       </div>
       <div class="section pact sk-actions">
         <button class="btn primary" id="skgo">${glyph('spark')}${t('AI로 스킬 만들기')}</button>
@@ -8312,7 +8332,7 @@ async function viewMcp([id]) {
       onMount: (el, close) => {
         const drawTools = () => {
           const same = (scope === 'global') === (s.scope === 'user');
-          $('#mcopytools', el).innerHTML = INSTALLED().filter((k) => !(k === s.tool && same)).map((k) => `<label class="chip check"><input type="checkbox" data-tool="${k}" ${k !== s.tool ? 'checked' : ''}>${TOOL[k].name}</label>`).join('');
+          $('#mcopytools', el).innerHTML = INSTALLED().filter((k) => MCP_TARGET_IDS.has(k) && !(k === s.tool && same)).map((k) => `<label class="chip check"><input type="checkbox" data-tool="${k}" ${k !== s.tool ? 'checked' : ''}>${TOOL[k].name}</label>`).join('');
         };
         $$('[data-sc]', el).forEach((b) => (b.onclick = () => { scope = b.dataset.sc; $$('[data-sc]', el).forEach((x) => x.classList.toggle('on', x === b)); drawTools(); }));
         drawTools();
@@ -8446,7 +8466,7 @@ async function viewMcpNew(_, params) {
   const backHref = editId ? `#/mcp/${encodeURIComponent(editId)}` : fromProject ? `#/p/${encodeURIComponent(fromProject)}` : fromSetup ? '#/setup' : '#/mcp';
   const v = shell({ title: editId ? t('MCP 설정 편집') : t('MCP 추가'), fab: false, refresh: false, right: `<button type="button" class="icon-btn" id="mnback" aria-label="${t('뒤로')}">${ICON.back}</button>` });
   $('#mnback') && ($('#mnback').onclick = () => { location.hash = backHref; });
-  const installed = INSTALLED().filter((x) => TOOL[x]);
+  const installed = INSTALLED().filter((x) => TOOL[x] && MCP_TARGET_IDS.has(x));
   const sessionKey = editId ? MCP_EDIT_KEY : MCP_KEY;
   const secrets = editId ? MCP_EDIT_SECRETS : MCP_SECRETS;
   const clearSecrets = () => { for (const k of Object.keys(secrets)) delete secrets[k]; };

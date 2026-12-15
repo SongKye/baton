@@ -16,6 +16,7 @@ import { shortHome } from './util.js';
 import { isInside } from './platform.js';
 import { tr } from './i18n.js';
 import { CLAUDE_HOME } from './env.js';
+import { movePiSessionFile } from './sources/pi.js';
 
 const HOME = os.homedir();
 
@@ -51,11 +52,14 @@ const encodeClaude = (dir) => dir.replace(/[^a-zA-Z0-9]/g, '-');
 // ---------------------------------------------------------------- terminal-side moves
 // Only where it's safe: Claude Code keeps transcripts in ~/.claude/projects/<encoded folder>/, and
 // `claude --resume` lists that folder's files -> moving the file is all it takes (verified).
+// Pi keeps plain JSONL sessions with line 1 `SessionHeader.cwd` under ~/.pi/agent/sessions/--<encoded>--/
+// (or a custom `sessionDir`), and `pi --session <id>` refuses cross-cwd sessions with an interactive fork prompt;
+// updating line 1 `cwd` and relocating the JSONL atomically keeps the session local in both Baton and `pi --resume`.
 // Codex (state_5.sqlite threads.cwd) and Antigravity (conversation_summaries.db) index sessions in their
 // own databases; editing another app's live DB could corrupt it, and OpenCode's format isn't
 // verified here. For those, the Baton-level move is what we do — they still resume in the new folder
 // from Baton, and their own CLIs can still open the session by id from any folder.
-export const TERMINAL_MOVE = new Set(['claude']);
+export const TERMINAL_MOVE = new Set(['claude', 'pi']);
 
 async function moveClaudeFile(s, target) {
   const destDir = path.join(CLAUDE_HOME, 'projects', encodeClaude(target));
@@ -73,7 +77,22 @@ async function terminalMove(key, target) {
   const s = await findSession(tool, rest.join(':'));
   if (!s?.file) return null;
   if (tool === 'claude') return moveClaudeFile(s, target);
+  if (tool === 'pi') return movePiSessionFile(s, target);
   return null;
+}
+
+/** Ensure a moved or pending Pi session file is relocated to `target` before spawning `pi --session <id>`. */
+export async function ensurePiSessionCwd(s, target) {
+  if (!s?.file || s.tool !== 'pi') return null;
+  const moved = await movePiSessionFile(s, target);
+  if (moved) {
+    const key = `pi:${s.id}`;
+    const pend = pendingMoves();
+    if (Object.prototype.hasOwnProperty.call(pend, key)) { delete pend[key]; setKV('pending_moves', pend); }
+    patchSessionMeta(key, { cwd_override: null });
+    await forceRefresh();
+  }
+  return moved;
 }
 
 /** Terminal-side moves waiting for a running session to finish: key -> target folder. */
@@ -110,7 +129,7 @@ export async function moveSession({ tool, id, cwd, live = false }) {
     if (live) { pend[key] = target; setKV('pending_moves', pend); }
     else if (Object.prototype.hasOwnProperty.call(pend, key)) { delete pend[key]; setKV('pending_moves', pend); }
   }
-  patchSessionMeta(key, { cwd_override: target === original ? null : target });
+  patchSessionMeta(key, { cwd_override: (tool === 'pi' && terminal === 'moved') || target === original ? null : target });
   // tell the agent once, on the next message, that its folder changed
   if (target !== (s.cwd || original)) setKV(`moved_note:${key}`, { from: s.cwd || original, to: target });
   await forceRefresh();
@@ -127,6 +146,7 @@ export function startPendingMoves(isLive) {
       try {
         if (await isLive(key)) continue;
         await terminalMove(key, pend[key]);
+        if (key.startsWith('pi:')) patchSessionMeta(key, { cwd_override: null });
         const cur = pendingMoves(); delete cur[key]; setKV('pending_moves', cur);
         await forceRefresh();
       } catch (e) { console.warn('[move]', key, e.message); }

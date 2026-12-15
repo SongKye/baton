@@ -8,12 +8,32 @@ const sid = tool + '-test';
 let scenario, lines;
 const init = () => emit(tool === 'claude' ? { type: 'system', subtype: 'init', session_id: sid }
   : tool === 'codex' ? { type: 'thread.started', thread_id: sid }
-    : tool === 'agy' ? { event: 'init', conversation_id: sid } : { type: 'start', sessionID: sid });
+    : tool === 'agy' ? { event: 'init', conversation_id: sid }
+      : tool === 'pi' ? { type: 'session', version: 3, id: sid, timestamp: '2026-12-15T00:00:00.000Z', cwd: process.cwd() }
+        : { type: 'start', sessionID: sid });
 const text = (value) => emit(tool === 'claude' ? { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: value } } }
   : tool === 'codex' ? { type: 'item.completed', item: { type: 'agent_message', text: value } }
     : tool === 'agy' ? { event: 'step_update', step_update: { step_type: 'agent_response', text_delta: value, state: 'DONE' } }
-      : { type: 'text', sessionID: sid, part: { text: value } });
+      : tool === 'pi' ? { type: 'message_update', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: value } }
+        : { type: 'text', sessionID: sid, part: { text: value } });
 function done(ok = true, newline = true) {
+  if (tool === 'pi') {
+    const msg = {
+      role: 'assistant', provider: 'anthropic', model: 'claude-sonnet-4-5',
+      content: [{ type: 'text', text: ok ? '한글 😀 OK' : '' }],
+      usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 } },
+      stopReason: ok ? 'stop' : 'error',
+      ...(ok ? {} : { errorMessage: 'rate limit exceeded' }),
+      timestamp: Date.now(),
+    };
+    emit({ type: 'message_end', message: msg });
+    emit({ type: 'agent_end', messages: [msg], willRetry: false });
+    emit({ type: 'agent_settled', aborted: false }, newline);
+    lines?.close();
+    process.stdin.destroy();
+    if (scenario?.name === 'nonzero') process.exitCode = 3;
+    return;
+  }
   const e = tool === 'claude' ? { type: 'result', session_id: sid, is_error: !ok, result: ok ? 'OK' : 'rate limit exceeded', usage: { input_tokens: 1, output_tokens: 2 } }
     : tool === 'codex' ? { type: ok ? 'turn.completed' : 'turn.failed', usage: { input_tokens: 1, output_tokens: 2 }, error: { message: 'rate limit exceeded' } }
       : tool === 'agy' ? { event: 'result', result: { status: ok ? 'SUCCESS' : 'ERROR', response: 'OK', error: ok ? null : 'rate limit exceeded' } }
@@ -33,6 +53,9 @@ function tools() {
   } else if (tool === 'agy') {
     emit({ event: 'step_update', step_update: { step_type: 'tool', step_index: 1, tool_name: 'read_file', state: 'RUNNING' } });
     emit({ event: 'step_update', step_update: { step_type: 'tool', step_index: 1, tool_name: 'read_file', state: 'DONE' } });
+  } else if (tool === 'pi') {
+    emit({ type: 'tool_execution_start', toolCallId: 'tc-1', toolName: 'read', args: { path: 'fixture.txt' } });
+    emit({ type: 'tool_execution_end', toolCallId: 'tc-1', toolName: 'read', result: { content: [{ type: 'text', text: 'read' }] }, isError: false });
   } else emit({ type: 'tool_use', part: { tool: 'read', state: { status: 'completed' } } });
 }
 function run(input) {
@@ -186,6 +209,41 @@ function run(input) {
   }
   if (scenario.name === 'opencode_403' && tool === 'opencode') {
     emit({ type: 'error', sessionID: 'oc-403', error: { message: 'HTTP 403 Forbidden: invalid API key' } });
+    return;
+  }
+  if (scenario.name === 'pi_retry_ok' && tool === 'pi') {
+    // Attempt 1 fails -> Pi auto-retries -> Attempt 2 succeeds
+    emit({ type: 'message_end', message: { role: 'assistant', provider: 'anthropic', model: 'claude-sonnet-4-5', content: [], stopReason: 'error', errorMessage: '529 overloaded', usage: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1, cost: { total: 0 } }, timestamp: Date.now() } });
+    emit({ type: 'agent_end', messages: [], willRetry: true });
+    emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 100, errorMessage: '529 overloaded' });
+    emit({ type: 'auto_retry_end', success: true, attempt: 2 });
+    text('한글 😀 OK');
+    done(true);
+    return;
+  }
+  if (scenario.name === 'pi_parallel_tools' && tool === 'pi') {
+    // Two parallel calls: first starts & succeeds FIRST; second starts later & fails SECOND (FIFO completion)
+    emit({ type: 'tool_execution_start', toolCallId: 'tc-first', toolName: 'read', args: { path: 'a.txt' } });
+    emit({ type: 'tool_execution_start', toolCallId: 'tc-second', toolName: 'bash', args: { command: 'false' } });
+    emit({ type: 'tool_execution_end', toolCallId: 'tc-first', toolName: 'read', result: { content: [{ type: 'text', text: 'ok' }] }, isError: false });
+    emit({ type: 'tool_execution_end', toolCallId: 'tc-second', toolName: 'bash', result: { content: [{ type: 'text', text: 'boom' }] }, isError: true });
+    text('한글 😀 OK');
+    done(true);
+    return;
+  }
+  if (scenario.name === 'pi_truncated' && tool === 'pi') {
+    text('partial truncated output');
+    const msg = {
+      role: 'assistant', provider: 'anthropic', model: 'claude-sonnet-4-5',
+      content: [{ type: 'text', text: 'partial truncated output' }],
+      usage: { input: 5, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 105, cost: { total: 0.002 } },
+      stopReason: 'length', timestamp: Date.now(),
+    };
+    emit({ type: 'message_end', message: msg });
+    emit({ type: 'agent_end', messages: [msg], willRetry: false });
+    emit({ type: 'agent_settled', aborted: false });
+    lines?.close();
+    process.stdin.destroy();
     return;
   }
   if (scenario.name === 'slow') {

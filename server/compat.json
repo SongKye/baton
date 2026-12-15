@@ -42,5 +42,10 @@
         "verifiedAt": "2026-11-21"
       }
     }
+  },
+  "pi": {
+    "level": "beta",
+    "verified": null,
+    "verifiedAt": null
   }
 }

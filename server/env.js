@@ -69,5 +69,8 @@ for (const [k, v] of Object.entries(savedExtraEnv())) {
 // Baton's own outbound requests (usage limits, web push) should use the corporate proxy too
 if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_USE_ENV_PROXY) process.env.NODE_USE_ENV_PROXY = '1';
 
-export const CLAUDE_HOME = process.env.CLAUDE_CONFIG_DIR ? path.resolve(process.env.CLAUDE_CONFIG_DIR.replace(/^~(?=$|[\\/])/, os.homedir())) : path.join(os.homedir(), '.claude');
-export const CODEX_HOME = process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME.replace(/^~(?=$|[\\/])/, os.homedir())) : path.join(os.homedir(), '.codex');
+const expandEnvHome = (p) => path.resolve(String(p).replace(/^~(?=$|[\\/])/, os.homedir()));
+export const CLAUDE_HOME = process.env.CLAUDE_CONFIG_DIR ? expandEnvHome(process.env.CLAUDE_CONFIG_DIR) : path.join(os.homedir(), '.claude');
+export const CODEX_HOME = process.env.CODEX_HOME ? expandEnvHome(process.env.CODEX_HOME) : path.join(os.homedir(), '.codex');
+export const PI_AGENT_DIR = process.env.PI_CODING_AGENT_DIR ? expandEnvHome(process.env.PI_CODING_AGENT_DIR) : path.join(os.homedir(), '.pi', 'agent');
+export const PI_SESSIONS_DIR = process.env.PI_CODING_AGENT_SESSION_DIR ? expandEnvHome(process.env.PI_CODING_AGENT_SESSION_DIR) : path.join(PI_AGENT_DIR, 'sessions');

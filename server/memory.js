@@ -1070,7 +1070,7 @@ export function projectServersFrom(ports, project, ownRoot = project) {
   for (const p of ports || []) {
     if (!p.mine || p.baton || !p.port || !p.project || groupOf(p.project) !== project) continue;
     if (p.page?.kind === 'tcp') continue;
-    if (/^(claude|codex|agy|antigravity|gemini|opencode)$/.test(String(p.name || '').split(' ')[0])) continue;
+    if (/^(claude|codex|agy|antigravity|gemini|opencode|pi)$/.test(String(p.name || '').split(' ')[0])) continue;
     if (seen.has(p.port)) continue;
     seen.add(p.port);
     const who = p.agent ? `started by ${toolLabel(p.agent.tool)} session "${clip(p.agent.title || '', 40)}"` : (prettyCmd(p.cmd) || p.name || 'running');

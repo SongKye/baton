@@ -2781,7 +2781,7 @@ Schema:
   "steps": [
     {
       "name": "short step title",
-      "tool": "claude|codex|agy|opencode",
+      "tool": "claude|codex|agy|opencode|pi",
       "perm": "plan|auto",
       "sessionMode": "new|current|reuse",
       "expectArtifact": "|pr_comment|url",

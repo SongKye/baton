@@ -14,7 +14,7 @@ import { clip } from './util.js';
 import { tr } from './i18n.js';
 
 const TICK = 4000;
-const QUIET_MS = { claude: 6000, codex: 15000, agy: 15000, opencode: 15000 };
+const QUIET_MS = { claude: 6000, codex: 15000, agy: 15000, opencode: 15000, pi: 15000 };
 const RECENT_MS = 3 * 3600_000; // follow sessions touched in the last 3 hours (plus anything live)
 // Keyed by session key + file: the same session id can exist in several files (e.g. leftover fixtures
 // in different project folders), and sharing one entry made their mtimes look like fresh activity.

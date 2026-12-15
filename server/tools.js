@@ -45,7 +45,7 @@ async function claudeTokenState(cred) {
   } catch { return true; }
 }
 
-export const TOOL_IDS = ['claude', 'codex', 'agy', 'opencode'];
+export const TOOL_IDS = ['claude', 'codex', 'agy', 'opencode', 'pi'];
 
 export const TOOLS = {
   claude: {
@@ -99,6 +99,19 @@ export const TOOLS = {
     loggedIn: async () => (await import('./sources/opencode.js')).opencodeSignedIn(), // lazy: that module opens Baton's db
     optionalLogin: true,
     note: { ko: '무료 모델은 로그인 없이 바로 쓸 수 있어요. Ollama·vLLM 같은 OpenAI 호환 서버도 연결할 수 있어서 자체 서빙 모델에 가장 잘 맞아요.', en: 'Free models work without signing in. Also connects to any OpenAI-compatible server (Ollama, vLLM…) — the best fit for self-hosted models.' },
+  },
+  pi: {
+    id: 'pi', name: 'Pi', short: 'P', vendor: 'Earendil',
+    bins: ['pi'],
+    docs: 'https://pi.dev/docs',
+    install: {
+      unix: 'curl -fsSL https://pi.dev/install.sh | sh',
+      windows: 'irm https://pi.dev/install.ps1 | iex',
+      npm: '@earendil-works/pi-coding-agent',
+    },
+    login: { args: [], kind: 'terminal' }, // run `pi` and type `/login` to choose a provider interactively
+    loggedIn: async () => (await import('./sources/pi.js')).piSignedIn(),
+    note: { ko: 'Anthropic·OpenAI·Gemini·OpenRouter·로컬 모델 등 여러 프로바이더를 연결해 쓸 수 있어요. 터미널에서 pi를 실행한 뒤 /login으로 로그인하거나 API 키 환경 변수를 설정하세요.', en: 'Connects to Anthropic, OpenAI, Gemini, OpenRouter, or local models. Run pi in a terminal and use /login, or set a provider API key env var.' },
   },
 };
 

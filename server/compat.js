@@ -62,6 +62,11 @@ const CHECKS = {
       { args: ['upgrade', '--help'], expect: ['target', '--method'] },
     ],
   },
+  pi: {
+    checks: [
+      { args: ['--help'], expect: ['--mode', '--session', '--model', '--thinking', '--tools', '--no-mcp', '--no-extensions', '--no-approve', '--approve', '--no-session', '--no-tools', '--list-models'] },
+    ],
+  },
 };
 
 export const COMPAT = Object.fromEntries(Object.entries(CHECKS).map(([id, c]) => [id, { level: 'unverified', verified: null, verifiedAt: null, ...TABLE[id], ...c }]));
@@ -139,8 +144,8 @@ export function compatInfo(id, installed, { latestBaton = null } = {}) {
 }
 
 // ---------------------------------------------------------------- updating a CLI to the supported version
-const CLI_UPDATABLE = new Set(['claude', 'codex', 'agy', 'opencode']);
-const NPM_PKG = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex', opencode: '@opencode/cli' };
+const CLI_UPDATABLE = new Set(['claude', 'codex', 'agy', 'opencode', 'pi']);
+const NPM_PKG = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex', opencode: '@opencode/cli', pi: '@earendil-works/pi-coding-agent' };
 
 /** The command that moves this CLI from `installed` to `version`, the same way it was installed. -> { bin, args, exact } */
 export function cliUpdatePlan(id, bin, version, installed = null) {
@@ -154,5 +159,6 @@ export function cliUpdatePlan(id, bin, version, installed = null) {
   if (id === 'opencode') return { bin, args: ['upgrade', version], exact: true };
   if (id === 'codex') return { bin, args: ['update'], exact: false }; // e.g. Homebrew: latest only
   if (id === 'agy') return { bin, args: ['update'], exact: false }; // Antigravity updates to its latest release only
+  if (id === 'pi') return { bin, args: ['update'], exact: false }; // Pi managed installer updates via `pi update`
   return null;
 }

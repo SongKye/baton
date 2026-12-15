@@ -10,7 +10,7 @@ import { tr } from './i18n.js';
 
 const BASE = path.join(os.homedir(), '.baton-compat');
 const LAST_RUN = path.join(BASE, 'last-run.json');
-const NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode' };
+const NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode', pi: 'Pi' };
 
 /** One translated line per CLI, e.g. "Codex 0.167.2: passed". */
 function lines(run) {

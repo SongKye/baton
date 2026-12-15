@@ -90,7 +90,7 @@ try {
   }
   refused(run(path.join(app, 'scripts', 'server-card-check.mjs'), app, caller, '--baton-test-child'));
   // Internal modes may be entered only by their own launcher.
-  for (const name of ['codex-fallback', 'live-cache', 'opencode-live', 'opencode-models', 'opencode-storage', 'session-restore', 'runner', 'compat-remote']) {
+  for (const name of ['codex-fallback', 'live-cache', 'opencode-live', 'opencode-models', 'opencode-storage', 'pi-models', 'pi-storage', 'session-restore', 'runner', 'compat-remote']) {
     refused(run(path.join(app, 'scripts', name + '-check.mjs'), app, caller, '--child'));
   }
   // compat-smoke --child and unsafe BATON_COMPAT_HOME must also be refused before touching DB or real HOME.

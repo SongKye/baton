@@ -2539,5 +2539,21 @@
  "일부 설정 파일을 확인하지 못했어요. 분리 후 새 작업 공간의 설정 파일을 확인해주세요.": "Some settings files couldn't be scanned. Check settings in the new work area after splitting.",
  "작업 공간({branch})의 브랜치를 정리하는 중이에요. 잠시 후 다시 시도해주세요": "Updating the branch for work area ({branch}). Please try again in a moment",
  "지금 커밋({sha})은 어느 브랜치에도 없어서, 되돌리면 찾기 어려워져요. 먼저 새 브랜치를 만들어 주세요.": "This commit ({sha}) isn't on any branch and would be hard to find after reverting. Create a new branch first.",
- "원래 브랜치({branch})로 되돌리지 못했어요. 덮어써질 수 있는 로컬/무시 파일을 옮긴 뒤 다시 시도해주세요 ({msg})": "Could not revert to the original branch ({branch}). Move any local or ignored files that would be overwritten and try again ({msg})"
+ "원래 브랜치({branch})로 되돌리지 못했어요. 덮어써질 수 있는 로컬/무시 파일을 옮긴 뒤 다시 시도해주세요 ({msg})": "Could not revert to the original branch ({branch}). Move any local or ignored files that would be overwritten and try again ({msg})",
+ "끔 · 추론 없이 바로 답함": "Off · answer directly without reasoning",
+ "~/.pi/agent/settings.json의 \"{v}\"": "\"{v}\" from ~/.pi/agent/settings.json",
+ "Pi가 고르는 기본 모델 · 따로 설정하지 않아도 돼요": "Pi's default model — works without extra setup",
+ "도구·확장 제한": "Tools & extensions restricted",
+ "읽기·검색 도구만 켜고 파일 수정·셸 실행·MCP·확장·프로젝트 로컬 설정 로드를 막아요": "Enables only read and search tools; blocks file edits, shell commands, MCP, extensions, and project-local config loading",
+ "기본 (Pi 설정 따름)": "Default (follow Pi settings)",
+ "샌드박스 없음": "No sandbox",
+ "Pi는 내장 샌드박스나 확인 창 없이 사용자 OS 권한으로 기본 도구와 확장을 실행해요. 프로젝트 .pi/ 확장·MCP 로드 여부는 settings.json의 defaultProjectTrust와 /trust 신뢰 설정을 따라요": "Pi has no built-in sandbox or confirmation prompt and runs built-in tools and extensions with your OS permissions. Loading project .pi/ extensions and MCP follows settings.json defaultProjectTrust and /trust",
+ "프로젝트 신뢰 허용 (--approve)": "Trust project (--approve)",
+ "샌드박스 없음 · 프로젝트 신뢰": "No sandbox · project trusted",
+ "현재 도구 설정(defaultTools)을 유지한 채 사용자 OS 권한으로 실행하고, 이번 실행에 프로젝트 로컬 .pi/ 설정·확장·MCP도 신뢰(--approve)해요. 주의!": "Keeps your current tool selection (defaultTools) with OS permissions and trusts project-local .pi/ settings, extensions, and MCP for this run (--approve). Careful!",
+ "사용자 settings.json에 별도 도구·신뢰 규칙 없음": "No custom tool or project-trust rules in your settings.json",
+ "출력 토큰 한도에 도달해 응답이 중간에 잘렸어요. 이어서 작성해 달라고 요청해 보세요": "Response was truncated at the max output length. Ask Pi to continue where it left off",
+ "출력 토큰 한도에 도달해 응답이 중간에 잘렸어요": "Response was truncated at the max output length",
+ "Pi 세션 헤더를 읽을 수 없어요": "Could not read the Pi session header",
+ "올바른 Pi 세션 파일이 아니에요": "Not a valid Pi session file"
 }
