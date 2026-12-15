@@ -5,6 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-16
+
+### Added
+- **Wrap up work areas that switched branches (#244).** When a Baton work area ends up on a second or third branch, you no longer get just a yellow `⚠` warning. The chat banner (**Resolve branch**), the project's Git tab and the session **⋯ → Resolve branch switch** menu open one **Resolve Work Area Branch** sheet. From there you can **Switch to current branch** (the previous branch is deleted only when it is merged, or has no new commits and is already pushed; unpushed work is always kept), or **Revert to original branch** and optionally open the new branch in a separate work area. Adopting `main`/`master` or a detached HEAD is blocked.
+- **Merged-PR banner in work-area chats (#244).** Once a work area's PR is merged, the chat says "PR #N is merged. Start your next task in a new work area." with **Remove work area** and **New work area** buttons, and the project's Git tab makes cleanup the main button for that work area. The **Remove work area** sheet also shows the original branch's status and can delete it along with the work area when that is safe.
+
+### Changed
+- **"Continue in another CLI" takes your own message (#245).** The message box now opens empty instead of pre-filled with "Please continue". Type a new question or a different direction, or leave it empty to just continue. The receiving CLI is no longer told the switch happened because of usage limits.
+- **Shorter branch chip on mobile session cards (#244).** A work area that changed branches shows `⚠ <current branch>` instead of `⚠ A → B`, so the current branch is no longer cut off. The original branch is in the tooltip and the banner.
+- **Bilingual, low-friction issue templates (#248).** Bug reports and feature requests on GitHub accept Korean or English, and only one field is required. Environment details are optional.
+
+### Fixed
+- **The "New session" button stays visible above the terminal (#253).** On desktop, the `+ New session` button was partly or fully hidden behind the bottom terminal, whether open or folded. On mobile, the running-sessions pill now also moves above the terminal.
+- **No more 1px scroll jitter on desktop (#252).** Viewport workarounds meant for iPhone/iPad Safari also ran on desktop browsers, which caused a 1px scroll twitch when switching screens, focusing inputs, clicking buttons or returning to the tab. They now run on mobile browsers only.
+
+### Docs
+- **Revamped README (#247)** with a comparison table, refreshed screenshots and an interactive demo GIF (English and Korean).
+- **Five new architecture guides (#246)** on the docs site: system design map, CLI runtime, routines, security & remote access, and MCP & skills.
+
 ## [0.19.0] - 2026-12-10
 
 ### Added
