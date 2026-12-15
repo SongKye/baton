@@ -778,6 +778,11 @@ function settleViewport({ force = false, fromScroll = false } = {}) {
   });
   window.addEventListener('resize', syncViewport);
   MOBILE_SHELL.addEventListener?.('change', () => (IS_MOBILE_UA ? settleViewport({ force: true }) : syncViewport()));
+  document.addEventListener('focusout', () => {
+    // Focus can leave a field without a resize while a narrow desktop viewport is zoomed in.
+    if (MOBILE_SHELL.matches || IS_MOBILE_UA) setTimeout(syncViewport, 50);
+    if (IS_MOBILE_UA) setTimeout(() => settleViewport(), 320);
+  });
   if (!IS_MOBILE_UA) return;
   vv?.addEventListener('scroll', () => {
     syncViewport();
@@ -785,7 +790,6 @@ function settleViewport({ force = false, fromScroll = false } = {}) {
   });
   window.addEventListener('orientationchange', () => settleViewport({ force: true }));
   document.addEventListener('focusin', () => { syncViewport(); setTimeout(syncViewport, 250); });
-  document.addEventListener('focusout', () => { setTimeout(syncViewport, 50); setTimeout(() => settleViewport(), 320); });
   window.addEventListener('pageshow', () => settleViewport({ force: true }));
   window.addEventListener('focus', () => settleViewport({ force: true }));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') settleViewport({ force: true }); });
