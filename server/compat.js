@@ -64,7 +64,7 @@ const CHECKS = {
   },
   pi: {
     checks: [
-      { args: ['--help'], expect: ['--mode', '--session', '--model', '--thinking', '--tools', '--no-mcp', '--approve', '--no-session', '--no-tools', '--list-models'] },
+      { args: ['--help'], expect: ['--mode', '--session', '--model', '--thinking', '--tools', '--no-mcp', '--no-extensions', '--no-approve', '--approve', '--no-session', '--no-tools', '--list-models'] },
     ],
   },
 };

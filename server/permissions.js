@@ -550,20 +550,20 @@ export function permissionCatalog(tool, { t = defaultT } = {}) {
       {
         id: 'plan', tier: 'plan', simple: true,
         simpleLabel: t('읽기 전용'), label: t('읽기 전용'),
-        native: '--tools read,grep,find,ls --no-mcp', boundary: t('도구 제한'),
-        desc: t('읽기·검색 도구만 켜고 파일 수정·셸 실행·MCP를 막아요'),
+        native: '--tools read,grep,find,ls --no-mcp --no-extensions --no-approve', boundary: t('도구·확장 제한'),
+        desc: t('읽기·검색 도구만 켜고 파일 수정·셸 실행·MCP·확장·프로젝트 로컬 설정 로드를 막아요'),
       },
       {
         id: 'auto', tier: 'auto', simple: true,
-        simpleLabel: t('자동'), label: t('기본 (Pi 기본 도구)'),
-        native: 'read, bash, edit, write', boundary: t('샌드박스 없음'),
-        desc: t('Pi는 내장 샌드박스나 확인 창 없이 사용자 OS 권한으로 도구를 바로 실행해요. 신뢰하지 않은 프로젝트 .pi/ 확장·MCP는 자동으로 불러오지 않아요'),
+        simpleLabel: t('자동'), label: t('기본 (Pi 설정 따름)'),
+        native: 'settings.json (defaultTools / trust)', boundary: t('샌드박스 없음'),
+        desc: t('Pi는 내장 샌드박스나 확인 창 없이 사용자 OS 권한으로 기본 도구와 확장을 실행해요. 프로젝트 .pi/ 확장·MCP 로드 여부는 settings.json의 defaultProjectTrust와 /trust 신뢰 설정을 따라요'),
       },
       {
         id: 'full', tier: 'full', simple: true, danger: true,
-        simpleLabel: t('전체 허용'), label: t('전체 허용 + 프로젝트 신뢰'),
-        native: '--approve', boundary: t('제한 해제'),
-        desc: t('사용자 OS 권한으로 모든 도구를 실행하고, 이번 실행에 프로젝트 로컬 .pi/ 설정·확장·MCP도 신뢰해요. 주의!'),
+        simpleLabel: t('전체 허용'), label: t('프로젝트 신뢰 허용 (--approve)'),
+        native: '--approve', boundary: t('샌드박스 없음 · 프로젝트 신뢰'),
+        desc: t('현재 도구 설정(defaultTools)을 유지한 채 사용자 OS 권한으로 실행하고, 이번 실행에 프로젝트 로컬 .pi/ 설정·확장·MCP도 신뢰(--approve)해요. 주의!'),
       },
     ];
   }
@@ -936,7 +936,7 @@ export function opencodePermArgs(perm) {
 /** Pi arguments for a permission level. */
 export function piPermArgs(perm) {
   const mode = normalizePerm('pi', perm);
-  if (mode === 'plan') return ['--tools', 'read,grep,find,ls', '--no-mcp'];
+  if (mode === 'plan') return ['--tools', 'read,grep,find,ls', '--no-mcp', '--no-extensions', '--no-approve'];
   if (mode === 'full') return ['--approve'];
   return [];
 }

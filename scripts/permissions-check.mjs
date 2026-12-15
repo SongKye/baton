@@ -57,7 +57,7 @@ assert.throws(() => perms.claudePermArgs('bogus'), /Unsupported permission mode/
 assert.throws(() => perms.agyPermArgs('bogus'), /Unsupported permission mode/);
 assert.throws(() => perms.opencodePermArgs('bogus'), /Unsupported permission mode/);
 assert.throws(() => perms.piPermArgs('bogus'), /Unsupported permission mode/);
-assert.deepEqual(perms.piPermArgs('plan'), ['--tools', 'read,grep,find,ls', '--no-mcp']);
+assert.deepEqual(perms.piPermArgs('plan'), ['--tools', 'read,grep,find,ls', '--no-mcp', '--no-extensions', '--no-approve']);
 assert.deepEqual(perms.piPermArgs('auto'), []);
 assert.deepEqual(perms.piPermArgs('full'), ['--approve']);
 

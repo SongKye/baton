@@ -28,7 +28,7 @@ import { mentionFiles } from './mention.js';
 import { mcpReport, mcpDetail, mcpEffective, checkMcp, invalidateMcp, mcpForPicker } from './mcp.js';
 import { setupStatus, startJob, getJob, jobInput, stopJob, publicJob, runningJobs } from './setup.js';
 import { handoff, linksOf, buildHandoffNote } from './handoff.js';
-import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, TERMINAL_MOVE } from './move.js';
+import { moveSession, folderSuggestions, consumeMoveNote, startPendingMoves, ensurePiSessionCwd, TERMINAL_MOVE } from './move.js';
 import { isLocal, isLoopback, authorized, sameSiteHost, jsonOrReadOnly, hostnameOf } from './auth.js';
 import { toolsMeta, binFor, TOOL_IDS, overrideTool, registerTool } from './tools.js';
 import { loadExtensions, hasAuthHooks, checkExtensionAuth, matchExtensionRoute, hasApiInterceptors, runApiInterceptors, emitExtensionEvent, resolveExtensionAsset, clientExtensionManifest, isAllowedExtensionHost } from './extensions.js';
@@ -420,9 +420,11 @@ route('POST', '/api/run', async (req) => {
   if (!TOOL_IDS.includes(b.tool)) return [400, { error: 'unknown tool' }];
   try { runPerm = normalizePerm(b.tool, b.perm || defaultPermFor(b.tool)); } catch (e) { return [400, { error: e.message }]; }
   try { decodedImages = decodeImages(b.images); } catch (e) { return [400, { error: e.message }]; }
+  let existingSession = null;
   if (b.sessionId) {
     const s = await findSession(b.tool, b.sessionId);
     if (!s) return [404, { error: tr('세션을 찾을 수 없어요') }];
+    existingSession = s;
     // A session in a removed work area must not continue in the original project folder.
     try { cwd = sessionFolder(s, HOME); } catch (e) { return [409, { error: e.message, code: e.code }]; }
     if (!cwd || !fs.existsSync(cwd)) return [400, { error: tr('폴더가 없어요: {p}', { p: shortHome(cwd || s.cwd || s.project || '') }), code: 'NO_DIR' }];
@@ -494,6 +496,9 @@ route('POST', '/api/run', async (req) => {
     const splitMeta = sessionKey ? store.getKV(`split_ws_note:${sessionKey}`, null) : null;
     const mem = await memory.withMemory({ tool: b.tool, sessionId: b.sessionId || null, cwd, prompt: prompt1 });
     assertWorkspaceUsable(cwd);
+    if (b.tool === 'pi' && existingSession?.file) {
+      await ensurePiSessionCwd(existingSession, cwd);
+    }
     // First turn of a new or newly-split session in a work area: which folder/branch it owns and how to push (hidden from the chat).
     const readOnly = permTier(b.tool, runPerm) === 'plan';
     const joiningExisting = !b.sessionId && !splitMeta && (!created || Boolean(created.reused));

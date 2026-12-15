@@ -8,7 +8,7 @@ import { HOME } from './util.js';
 import { childEnv } from './runner.js';
 import { getKV, setKV } from './store.js';
 import { binFor, TOOLS } from './tools.js';
-import { runCli } from './platform.js';
+import { runCli, spawnCli } from './platform.js';
 import { tr } from './i18n.js';
 import { claudeProviderCached, codexProvider } from './providers.js';
 import { CLAUDE_HOME, CODEX_HOME, PI_AGENT_DIR } from './env.js';
@@ -332,26 +332,96 @@ function opencodeCatalog() {
 }
 
 // ---------------------------------------------------------------- pi
-// Pi lists available models via `pi --list-models` as a padded table:
-//   provider   model               context  max-out  thinking  images
-//   anthropic  claude-sonnet-4-5   200K     64K      yes       yes
-const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+// Pi exposes exact per-model metadata (including `thinkingLevelMap` for xhigh/max support) via RPC
+// `get_available_models`, and also provides a tabular fallback via `pi --list-models`.
+// Matches Pi's `getSupportedThinkingLevels` (packages/ai/src/models.ts):
+//   - reasoning=false -> []
+//   - reasoning=true  -> off, minimal, low, medium, high (minus any level mapped to null)
+//                        + xhigh / max ONLY when explicitly defined in `thinkingLevelMap`.
+const PI_BASE_THINKING = ['off', 'minimal', 'low', 'medium', 'high'];
+const PI_ALL_THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const piList = { at: 0, ok: false, models: null, sig: '' };
 let piBusy = false;
 const piSig = (bin) => [bin, piAuthStamp()].join('|');
 
-export function parsePiModels(text) {
+function fmtPiTokens(count) {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) return '';
+  if (count >= 1_000_000) { const m = count / 1_000_000; return m % 1 === 0 ? `${m}M` : `${m.toFixed(1)}M`; }
+  if (count >= 1_000) { const k = count / 1_000; return k % 1 === 0 ? `${k}K` : `${k.toFixed(1)}K`; }
+  return String(count);
+}
+
+/** Exact Pi thinking-level capability filter matching `@earendil-works/pi-ai` getSupportedThinkingLevels(). */
+export function piSupportedThinkingLevels(reasoning, thinkingLevelMap = null) {
+  if (!reasoning) return [];
+  const map = thinkingLevelMap && typeof thinkingLevelMap === 'object' ? thinkingLevelMap : null;
+  return PI_ALL_THINKING.filter((level) => {
+    const mapped = map?.[level];
+    if (mapped === null) return false;
+    if (level === 'xhigh' || level === 'max') return mapped !== undefined;
+    return true;
+  });
+}
+
+function lookupPiThinkingMap(modelsJson, provider, modelId) {
+  const prov = modelsJson?.providers?.[provider];
+  if (!prov || typeof prov !== 'object') return null;
+  const ov = prov.modelOverrides?.[modelId]?.thinkingLevelMap;
+  if (ov && typeof ov === 'object') return ov;
+  const entry = Array.isArray(prov.models) ? prov.models.find((m) => m && m.id === modelId) : null;
+  return entry?.thinkingLevelMap && typeof entry.thinkingLevelMap === 'object' ? entry.thinkingLevelMap : null;
+}
+
+/** Parse Pi RPC `get_available_models` response JSONL -> { ok, models }. Keeps only safe non-secret fields. */
+export function parsePiRpcModels(text) {
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line[0] !== '{') continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch { continue; }
+    if (msg?.type !== 'response' || msg?.command !== 'get_available_models') continue;
+    if (!msg.success || !Array.isArray(msg.data?.models)) return { ok: false, models: [] };
+    const out = [];
+    const seen = new Set();
+    for (const m of msg.data.models) {
+      if (!m || typeof m.provider !== 'string' || typeof m.id !== 'string' || !m.provider || !m.id) continue;
+      const id = `${m.provider}/${m.id}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const reasoning = Boolean(m.reasoning);
+      out.push({
+        id,
+        provider: m.provider,
+        model: m.id,
+        name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : m.id,
+        context: fmtPiTokens(m.contextWindow),
+        maxOut: fmtPiTokens(m.maxTokens),
+        thinking: reasoning,
+        images: Array.isArray(m.input) && m.input.includes('image'),
+        efforts: piSupportedThinkingLevels(reasoning, m.thinkingLevelMap),
+      });
+    }
+    return { ok: true, models: out };
+  }
+  return { ok: false, models: [] };
+}
+
+/** Parse `pi --list-models` tabular output -> { ok, models }. Distinguishes valid empty output from CLI errors. */
+export function parsePiModelsResult(text, modelsJson = null) {
   const out = [];
   const seen = new Set();
   let sawHeader = false;
+  let sawEmptyNotice = false;
   for (const raw of String(text || '').split(/\r?\n/)) {
     const line = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
     if (!line) continue;
-    const cols = line.split(/\s{2,}/);
     if (!sawHeader) {
+      const cols = line.split(/\s{2,}/);
       if (cols.length >= 2 && cols[0].toLowerCase() === 'provider' && cols[1].toLowerCase() === 'model') { sawHeader = true; continue; }
+      if (/\bno models available\b|^no models matching\b/i.test(line)) sawEmptyNotice = true;
       continue;
     }
+    const cols = line.split(/\s{2,}/);
     if (cols.length < 2) continue;
     const [provider, model, context = '', maxOut = '', thinking = '', images = ''] = cols;
     if (!/^[\w.-]+$/.test(provider) || !/^[\w./:@-]+$/.test(model)) continue;
@@ -359,14 +429,56 @@ export function parsePiModels(text) {
     if (seen.has(id)) continue;
     seen.add(id);
     const hasThinking = thinking.toLowerCase() === 'yes';
+    const map = lookupPiThinkingMap(modelsJson, provider, model);
     out.push({
-      id, provider, model, context, maxOut,
+      id, provider, model, name: model, context, maxOut,
       thinking: hasThinking,
       images: images.toLowerCase() === 'yes',
-      efforts: hasThinking ? [...PI_THINKING_LEVELS] : [],
+      efforts: piSupportedThinkingLevels(hasThinking, map),
     });
   }
-  return out;
+  return { ok: sawHeader || sawEmptyNotice, models: out };
+}
+
+export function parsePiModels(text, modelsJson = null) {
+  return parsePiModelsResult(text, modelsJson).models;
+}
+
+/** Query Pi's RPC `get_available_models` in an ephemeral no-extension subprocess; resolves { ok, models }. */
+function queryPiRpcModels(bin, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    const args = ['--mode', 'rpc', '--no-session', '--no-tools', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-approve'];
+    let child;
+    try {
+      child = spawnCli(bin, args, { cwd: HOME, env: childEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
+    } catch { resolve({ ok: false, models: [] }); return; }
+    let out = '';
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { child.stdin.end(); } catch { /* ignore */ }
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      resolve(res);
+    };
+    const timer = setTimeout(() => finish({ ok: false, models: [] }), timeoutMs);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+      if (out.includes('"get_available_models"')) {
+        const parsed = parsePiRpcModels(out);
+        if (parsed.ok) finish(parsed);
+      }
+    });
+    child.on('error', () => finish({ ok: false, models: [] }));
+    child.on('close', (code) => {
+      if (code === 0) finish(parsePiRpcModels(out));
+      else finish({ ok: false, models: [] });
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.write('{"id":"baton-models","type":"get_available_models"}\n');
+  });
 }
 
 function refreshPiModels() {
@@ -375,12 +487,20 @@ function refreshPiModels() {
   const sig = piSig(bin);
   if (sig === piList.sig && Date.now() - piList.at < (piList.ok ? 6 * 3600 * 1000 : 30 * 1000)) return;
   piList.at = Date.now(); piList.sig = sig; piBusy = true;
-  runCli(bin, ['--list-models'], { timeout: 30000, cwd: HOME }).then(({ stdout, code }) => {
+  (async () => {
+    const rpc = await queryPiRpcModels(bin);
+    if (rpc.ok) {
+      piList.ok = true;
+      piList.models = rpc.models;
+      return;
+    }
+    const { stdout, code } = await runCli(bin, ['--list-models'], { timeout: 30000, cwd: HOME });
     if (code !== 0) { piList.ok = false; return; }
-    const models = parsePiModels(stdout);
-    piList.ok = models.length > 0;
-    if (piList.ok) piList.models = models;
-  }).catch(() => { piList.ok = false; }).finally(() => { piBusy = false; });
+    const modelsJson = readJson(path.join(PI_AGENT_DIR, 'models.json'));
+    const parsed = parsePiModelsResult(stdout, modelsJson);
+    piList.ok = parsed.ok;
+    if (parsed.ok) piList.models = parsed.models; // clears stale models when Pi legitimately returns an empty list
+  })().catch(() => { piList.ok = false; }).finally(() => { piBusy = false; });
 }
 
 function piCatalog() {
@@ -393,7 +513,14 @@ function piCatalog() {
   const defModel = obs?.model || cfgModel || null;
   const defEffort = obs?.effort || settings.defaultThinkingLevel || null;
   const list = piList.models || [];
+  const defEntry = defModel ? list.find((m) => m.id === defModel) : null;
+  const defEfforts = defEntry
+    ? defEntry.efforts
+    : [...new Set([...PI_BASE_THINKING, ...(defEffort && PI_ALL_THINKING.includes(defEffort) ? [defEffort] : [])])].sort((a, b) => effortRank(a) - effortRank(b));
   const defShort = defModel ? defModel.split('/').pop() : tr('기본');
+  const allEfforts = new Set(['']);
+  for (const e of defEfforts) allEfforts.add(e);
+  for (const m of list) for (const e of m.efforts) allEfforts.add(e);
   const models = [{
     id: '',
     label: defModel ? tr('기본값 · {model}', { model: defModel }) : tr('기본값'),
@@ -401,7 +528,7 @@ function piCatalog() {
     desc: cfgModel
       ? tr('~/.pi/agent/settings.json의 "{v}"', { v: cfgModel })
       : tr('Pi가 고르는 기본 모델 · 따로 설정하지 않아도 돼요'),
-    efforts: [...PI_THINKING_LEVELS],
+    efforts: defEfforts,
     defaultEffort: defEffort,
   }, ...list.map((m) => ({
     id: m.id,
@@ -412,7 +539,7 @@ function piCatalog() {
   }))];
   return {
     models,
-    efforts: ['', ...PI_THINKING_LEVELS],
+    efforts: [...allEfforts].sort((a, b) => effortRank(a) - effortRank(b)),
     defaults: { model: defModel, effort: defEffort },
     freeform: true,
   };

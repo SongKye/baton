@@ -4021,9 +4021,25 @@ function liveRun(container, runId, { onSession, onDone } = {}) {
       thinking = false;
       let s = lastSeg();
       if (!s || s.type !== 'tools') { s = { type: 'tools', items: [], el: document.createElement('div') }; el.insertBefore(s.el, status); segs.push(s); }
-      s.items.push({ role: 'tool', tool: { name: ev.name, summary: ev.summary } }); mark(s);
+      s.items.push({ role: 'tool', tool: { ...(ev.id ? { id: ev.id } : {}), name: ev.name, summary: ev.summary } }); mark(s);
     } else if (ev.t === 'tool_done') {
-      const s = lastSeg(); if (s?.type === 'tools') { const it = [...s.items].reverse().find((x) => x.tool && x.tool.done == null); if (it) { it.tool.done = true; it.tool.error = ev.error; mark(s); } }
+      const matchIn = (seg) => {
+        if (seg?.type !== 'tools') return null;
+        if (ev.id) {
+          const byId = seg.items.find((x) => x.tool && x.tool.id === ev.id && x.tool.done == null);
+          if (byId) return byId;
+        }
+        return [...seg.items].reverse().find((x) => x.tool && x.tool.done == null) || null;
+      };
+      let targetSeg = lastSeg();
+      let it = matchIn(targetSeg);
+      if (!it && ev.id) {
+        for (let i = segs.length - 2; i >= 0; i--) {
+          const hit = matchIn(segs[i]);
+          if (hit) { targetSeg = segs[i]; it = hit; break; }
+        }
+      }
+      if (it) { it.tool.done = true; it.tool.error = ev.error; mark(targetSeg); }
     } else if (ev.t === 'memory') {
       const fromNames = (ev.from || []).map((x) => TOOL[x]?.name || x).join(' · ');
       const bits = [];

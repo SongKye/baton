@@ -221,6 +221,31 @@ function run(input) {
     done(true);
     return;
   }
+  if (scenario.name === 'pi_parallel_tools' && tool === 'pi') {
+    // Two parallel calls: first starts & succeeds FIRST; second starts later & fails SECOND (FIFO completion)
+    emit({ type: 'tool_execution_start', toolCallId: 'tc-first', toolName: 'read', args: { path: 'a.txt' } });
+    emit({ type: 'tool_execution_start', toolCallId: 'tc-second', toolName: 'bash', args: { command: 'false' } });
+    emit({ type: 'tool_execution_end', toolCallId: 'tc-first', toolName: 'read', result: { content: [{ type: 'text', text: 'ok' }] }, isError: false });
+    emit({ type: 'tool_execution_end', toolCallId: 'tc-second', toolName: 'bash', result: { content: [{ type: 'text', text: 'boom' }] }, isError: true });
+    text('한글 😀 OK');
+    done(true);
+    return;
+  }
+  if (scenario.name === 'pi_truncated' && tool === 'pi') {
+    text('partial truncated output');
+    const msg = {
+      role: 'assistant', provider: 'anthropic', model: 'claude-sonnet-4-5',
+      content: [{ type: 'text', text: 'partial truncated output' }],
+      usage: { input: 5, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 105, cost: { total: 0.002 } },
+      stopReason: 'length', timestamp: Date.now(),
+    };
+    emit({ type: 'message_end', message: msg });
+    emit({ type: 'agent_end', messages: [msg], willRetry: false });
+    emit({ type: 'agent_settled', aborted: false });
+    lines?.close();
+    process.stdin.destroy();
+    return;
+  }
   if (scenario.name === 'slow') {
     text('first');
     const timer = setInterval(() => {

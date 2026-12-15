@@ -97,9 +97,9 @@ if (!process.argv.includes('--child')) {
           full: () => has('build', '--auto', '--standalone') && lacks('--variant'),
         },
         pi: {
-          plan: () => has('--mode', 'json', '--tools', 'read,grep,find,ls', '--no-mcp', '--thinking', 'low') && lacks('--approve'),
-          auto: () => has('--mode', 'json', '--thinking', 'low') && lacks('--tools', '--no-mcp', '--approve'),
-          full: () => has('--mode', 'json', '--approve', '--thinking', 'low') && lacks('--tools', '--no-mcp'),
+          plan: () => has('--mode', 'json', '--tools', 'read,grep,find,ls', '--no-mcp', '--no-extensions', '--no-approve', '--thinking', 'low') && lacks('--approve'),
+          auto: () => has('--mode', 'json', '--thinking', 'low') && lacks('--tools', '--no-mcp', '--no-extensions', '--no-approve', '--approve'),
+          full: () => has('--mode', 'json', '--approve', '--thinking', 'low') && lacks('--tools', '--no-mcp', '--no-extensions', '--no-approve'),
         },
       };
       assert(ok[tool][perm](), `${tool}/${perm} args: ${JSON.stringify(args)}`);
@@ -448,9 +448,25 @@ if (!process.argv.includes('--child')) {
     assert.equal(path.resolve(loc.pwd), path.resolve(util.ONESHOT_DIR), `${tool}: one-shot $PWD`);
   }
   {
-    // Pi: auto-retry recovery turns an initial error into ok=true; images are passed as `-- @path`; oneShot succeeds on normal output
+    // Pi: auto-retry recovery turns an initial error into ok=true; images are passed as `-- @path`;
+    // parallel tool events preserve toolCallId; stopReason='length' fails honestly (chat & oneShot); oneShot succeeds on normal output
     const retried = await finished(start('pi', 'pi_retry_ok'));
     assert.equal(retried.ok, true, `pi retry should succeed: ${retried.error}`);
+    const parRun = start('pi', 'pi_parallel_tools');
+    const parEnd = await finished(parRun);
+    assert.equal(parEnd.ok, true);
+    const toolEvs = parRun.events.filter((e) => e.t === 'tool' || e.t === 'tool_done');
+    assert.deepEqual(toolEvs.map((e) => [e.t, e.id, e.error ?? null]), [
+      ['tool', 'tc-first', null],
+      ['tool', 'tc-second', null],
+      ['tool_done', 'tc-first', false],
+      ['tool_done', 'tc-second', true],
+    ], `parallel tool events must preserve toolCallId: ${JSON.stringify(toolEvs)}`);
+    const truncEnd = await finished(start('pi', 'pi_truncated'));
+    assert.equal(truncEnd.ok, false, 'stopReason=length must not be reported as clean completion');
+    assert.equal(truncEnd.limited, false, 'stopReason=length must not be misclassified as quota rate limit');
+    assert.match(truncEnd.error || '', /잘렸|truncat/i, truncEnd.error);
+    await assert.rejects(runner.oneShot({ tool: 'pi', prompt: JSON.stringify({ name: 'pi_truncated' }) }), /잘렸|truncat/i);
     const imgArgsFile = path.join(os.homedir(), 'pi-img-args.json');
     const imgRun = await finished(start('pi', 'tools', { argsFile: imgArgsFile }, { images: [{ path: '/tmp/sample-1.png', mime: 'image/png' }] }));
     assert.equal(imgRun.ok, true);

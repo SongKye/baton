@@ -78,7 +78,7 @@ try {
       },
       {
         type: 'message', id: 'a2', parentId: 'b1', timestamp: '2026-12-15T10:00:08.000Z',
-        message: { role: 'assistant', provider: 'anthropic', model: 'claude-sonnet-4-5', stopReason: 'stop', timestamp: t0 + 8000, content: [{ type: 'text', text: 'Active branch answer' }] },
+        message: { role: 'assistant', provider: 'anthropic', model: 'claude-sonnet-4-5', stopReason: 'length', timestamp: t0 + 8000, content: [{ type: 'text', text: 'Active branch answer' }] },
       },
       // Bookkeeping entry after conversation: updates title and `updated`, must NOT advance `progress`
       { type: 'session_info', id: 'si1', parentId: 'a2', timestamp: '2026-12-15T10:05:00.000Z', name: 'Renamed Pi Session' },
@@ -103,8 +103,9 @@ try {
       { type: 'message', id: 't1', parentId: null, timestamp: '2026-12-15T08:30:01.000Z', message: { role: 'user', content: 'Scratch run', timestamp: t0 - 1800_000 } },
     ]);
 
-    const { listPi, readPi, buildPiBranch } = await import(pathToFileURL(path.join(process.cwd(), 'server', 'sources', 'pi.js')));
+    const { listPi, readPi, buildPiBranch, encodePiCwd, rememberPiSessionDir, movePiSessionFile } = await import(pathToFileURL(path.join(process.cwd(), 'server', 'sources', 'pi.js')));
     const { trashSession, restoreSession, emptyTrash, trashedKeys } = await import(pathToFileURL(path.join(process.cwd(), 'server', 'trash.js')));
+    const { moveSession, TERMINAL_MOVE } = await import(pathToFileURL(path.join(process.cwd(), 'server', 'move.js')));
     const { setKV } = await import(pathToFileURL(path.join(process.cwd(), 'server', 'store.js')));
 
     // Cycle safety check
@@ -149,6 +150,51 @@ try {
     const bashTool = msgs.find((m) => m.role === 'tool' && m.tool.name === 'bash');
     assert.equal(bashTool?.tool.output, 'all pass');
     assert(msgs.some((m) => m.role === 'assistant' && m.text === 'Active branch answer'));
+    assert(msgs.some((m) => m.role === 'system' && /잘렸|truncat/i.test(m.text)), 'stopReason=length must show truncation note in transcript');
+
+    // Custom sessionDir in global ~/.pi/agent/settings.json and project .pi/settings.json are indexed dynamically
+    const customGlobalDir = path.join(home, 'custom-pi-sessions');
+    await fs.mkdir(customGlobalDir, { recursive: true });
+    await fs.writeFile(path.join(home, '.pi', 'agent', 'settings.json'), JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+    const customFile = path.join(customGlobalDir, '2026-12-15T11-00-00-000Z_pi-custom-dir.jsonl');
+    await fs.writeFile(customFile, [
+      { type: 'session', version: 3, id: 'pi-custom-dir', timestamp: '2026-12-15T11:00:00.000Z', cwd: proj },
+      { type: 'message', id: 'c1', parentId: null, timestamp: '2026-12-15T11:00:01.000Z', message: { role: 'user', content: 'Custom sessionDir prompt', timestamp: t0 + 10000 } },
+    ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+    const proj2 = path.join(home, 'workspace', 'proj-local-sdir');
+    const projLocalDir = path.join(proj2, '.local-pi-sessions');
+    await fs.mkdir(path.join(proj2, '.pi'), { recursive: true });
+    await fs.mkdir(projLocalDir, { recursive: true });
+    await fs.writeFile(path.join(proj2, '.pi', 'settings.json'), JSON.stringify({ sessionDir: '.local-pi-sessions' }));
+    await fs.writeFile(path.join(projLocalDir, '2026-12-15T11-05-00-000Z_pi-proj-dir.jsonl'), [
+      { type: 'session', version: 3, id: 'pi-proj-dir', timestamp: '2026-12-15T11:05:00.000Z', cwd: proj2 },
+      { type: 'message', id: 'p1', parentId: null, timestamp: '2026-12-15T11:05:01.000Z', message: { role: 'user', content: 'Project sessionDir prompt', timestamp: t0 + 12000 } },
+    ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+    rememberPiSessionDir(proj2);
+
+    const listWithCustom = await listPi();
+    assert(listWithCustom.some((s) => s.id === 'pi-custom-dir'), 'global settings.json sessionDir must appear in listPi()');
+    assert(listWithCustom.some((s) => s.id === 'pi-proj-dir'), 'project .pi/settings.json sessionDir must appear in listPi()');
+
+    // Moving a Pi session in custom sessionDir rewrites line 1 header.cwd in place
+    assert.equal(TERMINAL_MOVE.has('pi'), true);
+    const movedTarget = path.join(home, 'workspace', 'moved-target');
+    await fs.mkdir(movedTarget, { recursive: true });
+    await fs.mkdir(proj, { recursive: true });
+    const customMoveRes = await moveSession({ tool: 'pi', id: 'pi-custom-dir', cwd: movedTarget });
+    assert.equal(customMoveRes.terminal, 'moved');
+    const customHeaderAfter = JSON.parse((await fs.readFile(customFile, 'utf8')).split('\n')[0]);
+    assert.equal(customHeaderAfter.cwd, movedTarget, 'custom sessionDir move updates header.cwd in place');
+
+    // Remove global sessionDir and test default per-cwd directory relocation (movePiSessionFile)
+    await fs.unlink(path.join(home, '.pi', 'agent', 'settings.json'));
+    const v1Session = list.find((s) => s.id === 'pi-v1');
+    const movedDest = await movePiSessionFile(v1Session, movedTarget);
+    assert(movedDest && movedDest.includes(encodePiCwd(movedTarget)), `default move relocates into encoded target dir: ${movedDest}`);
+    await assert.rejects(fs.access(v1Session.file), 'old default-dir file removed after move');
+    const movedHeader = JSON.parse((await fs.readFile(movedDest, 'utf8')).split('\n')[0]);
+    assert.equal(movedHeader.cwd, movedTarget, 'moved session header.cwd matches target folder');
 
     // Trash -> restore -> trash -> purge lifecycle
     const key = `pi:${tree.id}`;

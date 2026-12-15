@@ -1,5 +1,6 @@
 // Pi coding-agent sessions (earendil-works/pi, npm @earendil-works/pi-coding-agent):
-//   ~/.pi/agent/sessions/--<encoded-path>--/<timestamp>_<session-id>.jsonl
+//   Default:  ~/.pi/agent/sessions/--<encoded-path>--/<timestamp>_<session-id>.jsonl
+//   Custom:   PI_CODING_AGENT_SESSION_DIR or `sessionDir` in ~/.pi/agent/settings.json / <cwd>/.pi/settings.json
 //
 // Each JSONL file starts with a SessionHeader (`type: "session"`) followed by tree entries linked via
 // `id` / `parentId` (v2/v3) or a flat linear sequence (v1). Branching (/tree, /fork) appends new leaves
@@ -7,9 +8,10 @@
 // matching Pi's SessionManager.buildSessionPath().
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { PI_AGENT_DIR, PI_SESSIONS_DIR } from '../env.js';
-import { getKV } from '../store.js';
+import { getKV, setKV } from '../store.js';
 import { isTempCwd } from '../projects.js';
 import { cleanPrompt, clip, oneLine, statSafe } from '../util.js';
 import { summarizeTool, toolOutputText } from './common.js';
@@ -29,6 +31,123 @@ const PI_AUTH_ENV_KEYS = [
 
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 const fileMtime = (p) => { try { return fs.statSync(p).mtimeMs; } catch { return 0; } };
+const expandUserPath = (p, base = null) => {
+  const s = String(p || '').trim();
+  if (!s) return null;
+  if (s === '~' || s.startsWith('~/') || s.startsWith('~\\')) {
+    return path.resolve(s.replace(/^~(?=$|[\\/])/, os.homedir()));
+  }
+  return base && !path.isAbsolute(s) ? path.resolve(base, s) : path.resolve(s);
+};
+
+/** Match Pi SessionManager.getDefaultSessionDirPath encoding byte-for-byte. */
+export function encodePiCwd(cwd) {
+  const resolved = path.resolve(String(cwd || ''));
+  return `--${resolved.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
+}
+
+/** Resolve Pi's active session storage directory for a working folder (matches Pi main.ts priority). */
+export function piEffectiveSessionDir(cwd, { agentDir = PI_AGENT_DIR, env = process.env } = {}) {
+  const envDir = expandUserPath(env.PI_CODING_AGENT_SESSION_DIR);
+  if (envDir) return { dir: envDir, isCustom: true };
+  if (cwd) {
+    const projCfg = readJson(path.join(path.resolve(cwd), '.pi', 'settings.json'));
+    const projDir = expandUserPath(projCfg?.sessionDir, path.resolve(cwd));
+    if (projDir) return { dir: projDir, isCustom: true };
+  }
+  const globalCfg = readJson(path.join(agentDir, 'settings.json'));
+  const globalDir = expandUserPath(globalCfg?.sessionDir);
+  if (globalDir) return { dir: globalDir, isCustom: true };
+  return { dir: path.join(agentDir, 'sessions', encodePiCwd(cwd || os.homedir())), isCustom: false };
+}
+
+/** Remember any project-local `.pi/settings.json` `sessionDir` so listPi() discovers sessions saved there. */
+export function rememberPiSessionDir(cwd, { agentDir = PI_AGENT_DIR, env = process.env } = {}) {
+  if (!cwd) return null;
+  try {
+    const projCfg = readJson(path.join(path.resolve(cwd), '.pi', 'settings.json'));
+    const projDir = expandUserPath(projCfg?.sessionDir, path.resolve(cwd));
+    if (!projDir) return null;
+    const defaultRoot = path.join(agentDir, 'sessions');
+    const envDir = expandUserPath(env.PI_CODING_AGENT_SESSION_DIR);
+    if (projDir === defaultRoot || projDir === envDir) return projDir;
+    const cur = new Set(getKV('pi_extra_session_dirs', []) || []);
+    if (!cur.has(projDir)) {
+      cur.add(projDir);
+      setKV('pi_extra_session_dirs', [...cur].slice(-64));
+    }
+    return projDir;
+  } catch { return null; }
+}
+
+/** All session roots listPi() should scan (default + env + global settings.json sessionDir + remembered project dirs). */
+export function piSessionScanDirs({ agentDir = PI_AGENT_DIR, env = process.env } = {}) {
+  const raw = [];
+  const add = (p) => { const r = expandUserPath(p); if (r) raw.push(r); };
+  add(PI_SESSIONS_DIR);
+  add(path.join(agentDir, 'sessions'));
+  if (env.PI_CODING_AGENT_SESSION_DIR) add(env.PI_CODING_AGENT_SESSION_DIR);
+  const globalCfg = readJson(path.join(agentDir, 'settings.json'));
+  if (globalCfg?.sessionDir) add(globalCfg.sessionDir);
+  for (const extra of getKV('pi_extra_session_dirs', []) || []) add(extra);
+
+  // Deduplicate and drop paths nested inside another scanned ancestor
+  const unique = [...new Set(raw)].sort((a, b) => a.length - b.length);
+  const out = [];
+  for (const dir of unique) {
+    if (out.some((anc) => {
+      const rel = path.relative(anc, dir);
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    })) continue;
+    out.push(dir);
+  }
+  return out;
+}
+
+/**
+ * Move/update a Pi session `.jsonl` file so Pi natively resolves it as local in `target`:
+ * rewrites line 1 (`SessionHeader.cwd = target`) atomically and moves the file to `piEffectiveSessionDir(target)`.
+ * Returns the new file path, or null when already at `target` with matching `header.cwd`.
+ */
+export async function movePiSessionFile(s, target, { agentDir = PI_AGENT_DIR, env = process.env } = {}) {
+  if (!s?.file || !fs.existsSync(s.file)) return null;
+  const targetCwd = path.resolve(target);
+  const raw = await fsp.readFile(s.file, 'utf8');
+  const nl = raw.indexOf('\n');
+  const firstRaw = nl >= 0 ? raw.slice(0, nl) : raw;
+  const rest = nl >= 0 ? raw.slice(nl) : '';
+  const hasCr = firstRaw.endsWith('\r');
+  let header;
+  try { header = JSON.parse(hasCr ? firstRaw.slice(0, -1) : firstRaw); } catch {
+    throw new Error(tr('Pi 세션 헤더를 읽을 수 없어요'));
+  }
+  if (!header || header.type !== 'session') throw new Error(tr('올바른 Pi 세션 파일이 아니에요'));
+
+  const { dir: destDir } = piEffectiveSessionDir(targetCwd, { agentDir, env });
+  const dest = path.join(destDir, path.basename(s.file));
+  const samePath = path.resolve(dest) === path.resolve(s.file);
+  const sameCwd = header.cwd && path.resolve(header.cwd) === targetCwd;
+  if (samePath && sameCwd) return null;
+
+  header.cwd = targetCwd;
+  const updated = JSON.stringify(header) + (hasCr ? '\r' : '') + rest;
+  await fsp.mkdir(destDir, { recursive: true });
+  const tmp = path.join(destDir, `.${path.basename(dest)}.baton-${process.pid}-${Date.now()}.tmp`);
+  try {
+    await fsp.writeFile(tmp, updated, 'utf8');
+    await fsp.rename(tmp, dest);
+  } catch (e) {
+    await fsp.unlink(tmp).catch(() => {});
+    throw e;
+  }
+  if (!samePath) {
+    await fsp.unlink(s.file).catch(() => {});
+  }
+  cache.delete(s.file);
+  cache.delete(dest);
+  rememberPiSessionDir(targetCwd, { agentDir, env });
+  return dest;
+}
 
 /** Strict LF-only JSONL reader (Pi's spec warns Node readline splits on U+2028/U+2029 inside JSON strings). */
 async function readPiEntries(file) {
@@ -113,12 +232,16 @@ function entryTs(e) {
   return null;
 }
 
-async function walkJsonl(dir, out) {
+async function walkJsonl(dir, out, seenDirs) {
+  let real = dir;
+  try { real = await fsp.realpath(dir); } catch { return; }
+  if (seenDirs.has(real)) return;
+  seenDirs.add(real);
   let ents = [];
   try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
   for (const e of ents) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) await walkJsonl(p, out);
+    if (e.isDirectory()) await walkJsonl(p, out, seenDirs);
     else if (e.name.endsWith('.jsonl')) out.push(p);
   }
 }
@@ -192,25 +315,31 @@ async function summarize(file, st, ids) {
 
 export async function listPi() {
   const files = [];
-  await walkJsonl(PI_SESSIONS_DIR, files);
+  const seenDirs = new Set();
+  for (const dir of piSessionScanDirs()) await walkJsonl(dir, files, seenDirs);
   const ids = batonIds();
-  const seen = new Set(files);
-  const out = [];
+  const seen = new Set();
+  const byId = new Map();
   for (const file of files) {
+    const key = path.resolve(file);
+    if (seen.has(key)) continue;
+    seen.add(key);
     const st = await statSafe(file);
     if (!st) continue;
+    let summary;
     const c = cache.get(file);
     if (c && c.mtimeMs === st.mtimeMs && c.size === st.size && !(c.summary?.automated && ids.has(c.summary.id))) {
-      if (c.summary) out.push(c.summary);
-      continue;
+      summary = c.summary;
+    } else {
+      try { summary = await summarize(file, st, ids); } catch { summary = null; }
+      cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, summary });
     }
-    let summary = null;
-    try { summary = await summarize(file, st, ids); } catch { summary = null; }
-    cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, summary });
-    if (summary) out.push(summary);
+    if (!summary) continue;
+    const prev = byId.get(summary.id);
+    if (!prev || (summary.updated || 0) >= (prev.updated || 0)) byId.set(summary.id, summary);
   }
-  for (const k of cache.keys()) if (!seen.has(k)) cache.delete(k);
-  return out;
+  for (const k of cache.keys()) if (!seen.has(path.resolve(k))) cache.delete(k);
+  return [...byId.values()];
 }
 
 /** Full active-branch transcript as unified Baton messages. */
@@ -260,7 +389,9 @@ export async function readPi(file) {
           msgs.push(row);
         }
       }
-      if ((m.stopReason === 'error' || m.stopReason === 'aborted') && m.errorMessage) {
+      if (m.stopReason === 'length') {
+        msgs.push({ role: 'system', text: tr('출력 토큰 한도에 도달해 응답이 중간에 잘렸어요'), ts });
+      } else if ((m.stopReason === 'error' || m.stopReason === 'aborted') && m.errorMessage) {
         msgs.push({ role: 'system', text: String(m.errorMessage), ts });
       }
     } else if (m.role === 'toolResult') {
