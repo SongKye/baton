@@ -87,9 +87,9 @@ if (!process.argv.includes('--child')) {
           full: () => has('--dangerously-bypass-approvals-and-sandbox') && lacks('sandbox_mode'),
         },
         agy: {
-          plan: () => has('plan') && lacks('--settings', '--dangerously'),
-          auto: () => { const i = args.indexOf('--settings'); const allow = i > 0 ? JSON.parse(args[i + 1]).permissions.allow : []; return has('accept-edits') && ['command(git)', 'command(npm)', 'command(node)'].every((r) => allow.includes(r)) && !allow.includes('command(rm)') && !allow.includes('command(*)') && lacks('--dangerously'); },
-          full: () => has('--dangerously-skip-permissions') && lacks('accept-edits'),
+          plan: () => has('--input-format', 'text', 'plan') && lacks('-p=', '--settings', '--dangerously'),
+          auto: () => { const i = args.indexOf('--settings'); const allow = i > 0 ? JSON.parse(args[i + 1]).permissions.allow : []; return has('--input-format', 'text', 'accept-edits') && ['command(git)', 'command(npm)', 'command(node)'].every((r) => allow.includes(r)) && !allow.includes('command(rm)') && !allow.includes('command(*)') && lacks('-p=', '--dangerously'); },
+          full: () => has('--input-format', 'text', '--dangerously-skip-permissions') && lacks('-p=', 'accept-edits'),
         },
         opencode: {
           plan: () => has('plan', '--standalone') && lacks('--auto', '--variant'),
@@ -419,14 +419,40 @@ if (!process.argv.includes('--child')) {
     assert(!alive(), 'a run\'s tool process must not outlive Baton');
   }
 
-  for (const tool of ['claude', 'codex', 'opencode']) {
+  {
+    // Antigravity passes prompts via stdin (`--input-format text`), never on argv:
+    // running server commands inside `<baton-memory>` must not appear in argv (where `pkill -f` can kill agy),
+    // and prompts exceeding Linux's 128 KiB single-argv limit must still run cleanly.
+    const agyArgsFile = path.join(os.homedir(), 'agy-stdin-args.json');
+    const serverMarker = 'uvicorn app:app --host 127.0.0.1 --port 4200';
+    const bigPayload = `${serverMarker}\n--leading-dash\n${'x'.repeat(135_000)}`;
+    const run = start('agy', 'tools', { argsFile: agyArgsFile, marker: bigPayload }, { perm: 'full' });
+    assert((await finished(run)).ok);
+    const agyArgs = JSON.parse(await fs.readFile(agyArgsFile, 'utf8'));
+    assert.equal(agyArgs[agyArgs.indexOf('--input-format') + 1], 'text', `agy args: ${JSON.stringify(agyArgs)}`);
+    assert(!agyArgs.some((a) => a.includes('uvicorn') || a.includes('--leading-dash') || a === '-p' || a.startsWith('-p=')), `prompt leaked into agy argv: ${JSON.stringify(agyArgs)}`);
+  }
+
+  for (const tool of ['claude', 'codex', 'agy', 'opencode']) {
     const oneShotArgs = path.join(os.homedir(), `oneshot-${tool}.json`);
-    await assert.rejects(runner.oneShot({ tool, model: 'fixture-model', effort: 'low', prompt: JSON.stringify({ name: 'error', argsFile: oneShotArgs }) }));
+    const marker = 'uvicorn app:app --host 127.0.0.1 --port 4200';
+    await assert.rejects(runner.oneShot({ tool, model: 'fixture-model', effort: 'low', prompt: JSON.stringify({ name: 'error', argsFile: oneShotArgs, marker }) }));
     const args = JSON.parse(await fs.readFile(oneShotArgs, 'utf8'));
+    assert(!args.some((a) => a.includes('uvicorn')), `${tool} one-shot leaked prompt into argv: ${JSON.stringify(args)}`);
     if (tool === 'opencode') {
       // own short-lived server, kept out of OpenCode's session lists, effort as the model's variant
       for (const a of ['fixture-model#low', '--standalone', '--archived', 'plan']) assert(args.includes(a), `opencode one-shot args: ${JSON.stringify(args)}`);
       assert(!args.includes('--variant'));
+    } else if (tool === 'agy') {
+      assert.equal(args[args.indexOf('--input-format') + 1], 'text', `agy one-shot args: ${JSON.stringify(args)}`);
+      assert.equal(args[args.indexOf('--output-format') + 1], 'json', `agy one-shot args: ${JSON.stringify(args)}`);
+      assert(args.includes('fixture-model') && args.includes('low') && args.includes('plan'), `agy one-shot args: ${JSON.stringify(args)}`);
+      assert(!args.some((a) => a === '-p' || a.startsWith('-p=')), `agy one-shot used -p argv: ${JSON.stringify(args)}`);
+      const stdinFile = path.join(os.homedir(), 'oneshot-agy-stdin.txt');
+      const okPrompt = JSON.stringify({ name: 'tools', stdinFile, marker });
+      const res = await runner.oneShot({ tool: 'agy', model: 'fixture-model', effort: 'low', prompt: okPrompt });
+      assert.equal(res, 'OK');
+      assert.equal(await fs.readFile(stdinFile, 'utf8'), okPrompt);
     } else {
       assert(args.includes('fixture-model'));
       assert(args.includes(tool === 'codex' ? 'model_reasoning_effort="low"' : 'low'));

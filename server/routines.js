@@ -37,10 +37,11 @@ export const OUTPUT_BUDGET = 48_000;        // pause & ask before stuffing >48k 
 export const MAX_STORED_OUTPUT = 200_000;   // hard DB cap per step output
 export const MAX_INPUT_CHARS = 100_000;     // per input value (a pasted log)
 const RUN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // finished runs (with full outputs) are pruned after 30 days
-// Antigravity receives the prompt as one command-line argument (`-p=<prompt>`): Linux caps a single argument at
-// 128 KiB (a Korean char is 3 bytes in UTF-8) and Windows caps the whole command line at 32K chars (8K via cmd.exe).
+// Tools that receive the prompt as one command-line argument instead of stdin would hit OS argv limits
+// (Linux caps a single argument at 128 KiB; Windows caps cmd.exe lines at 8K chars). All built-in CLIs now
+// accept prompts on stdin (Antigravity uses `--input-format text`), so this set is currently empty.
 const IS_WIN = process.platform === 'win32';
-const ARGV_PROMPT_TOOLS = new Set(['agy']);
+const ARGV_PROMPT_TOOLS = new Set();
 const ARGV_PROMPT_MAX_BYTES = IS_WIN ? 7_000 : 120_000;
 /** Max chars of earlier-step output to hand to this step's CLI in one prompt. */
 export function handoffBudget(tool) {

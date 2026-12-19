@@ -655,8 +655,8 @@
 
           <rect x="614" y="256" width="184" height="76" rx="8" fill="var(--bg-card)" stroke="var(--accent-blue-bd)" />
           <text x="706" y="278" text-anchor="middle" fill="var(--accent-blue)" font-size="12.5" font-weight="700">Antigravity (agy)</text>
-          <text x="706" y="296" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">agy -p=... stream-json</text>
-          <text x="706" y="312" text-anchor="middle" fill="var(--text-dim)" font-size="10">stdin 미사용 · argv 길이 캡</text>
+          <text x="706" y="296" text-anchor="middle" fill="var(--text-muted)" font-size="10" class="mono">agy --input-format text</text>
+          <text x="706" y="312" text-anchor="middle" fill="var(--text-dim)" font-size="10">stdin 전달 · stream-json</text>
 
           <rect x="614" y="344" width="184" height="76" rx="8" fill="var(--bg-card)" stroke="var(--accent-purple-bd)" />
           <text x="706" y="366" text-anchor="middle" fill="var(--accent-purple)" font-size="12.5" font-weight="700">OpenCode 2</text>
@@ -749,14 +749,14 @@
               <td><strong>실행 · 재개<br>CLI 명령</strong></td>
               <td><code class="wrap">claude -p --output-format stream-json --verbose --include-partial-messages --input-format stream-json --permission-prompt-tool stdio [--resume &lt;id&gt;]</code></td>
               <td><code class="wrap">codex exec [resume] --json --skip-git-repo-check [--image=...] [-c ...] [&lt;id&gt;] -</code></td>
-              <td><code class="wrap">agy -p=&lt;prompt&gt; --output-format stream-json [--conversation &lt;id&gt;]</code></td>
+              <td><code class="wrap">agy --input-format text --output-format stream-json [--conversation &lt;id&gt;]</code></td>
               <td><code class="wrap">opencode run --format json --standalone [--session &lt;id&gt;] [--file ...]</code></td>
             </tr>
             <tr>
               <td><strong>입출력<br>스트리밍</strong></td>
               <td><strong>양방향 NDJSON</strong>(<code>keepOpen: true</code>). <code>initialize</code> + <code>user</code> 전송 후 결과까지 stdin 유지</td>
               <td>프롬프트를 stdin 전송 후 종료(<code>stdin.end</code>). <code>thread.started</code>, <code>item.*</code>, <code>turn.completed</code> NDJSON</td>
-              <td><strong>stdin 미사용</strong>(<code>stdio: ignore</code>). argv <code>-p=</code> 전달, <code>init</code>·<code>step_update</code>·<code>result</code> NDJSON</td>
+              <td>프롬프트를 stdin 전송 후 종료(<code>--input-format text</code>). <code>init</code>·<code>step_update</code>·<code>result</code> NDJSON</td>
               <td>stdin 전송 후 종료. <code>text</code>·<code>reasoning</code>·<code>tool_use</code>·<code>step_finish</code>(토큰/비용) NDJSON. v1 stderr 감지 차단</td>
             </tr>
             <tr>

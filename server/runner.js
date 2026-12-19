@@ -153,12 +153,15 @@ function agyCmd({ sessionId, model, effort, perm, prompt, images, cwd }) {
     // fixed marker (readAgy strips it back out of the transcript) — not translated on purpose
     prompt = `${prompt}\n\n[Baton 첨부 이미지 ${images.length}장 — read_file 도구로 열어서 확인하세요 / open these image files with read_file]\n${rel}`;
   }
-  const args = [`-p=${prompt}`, '--output-format', 'stream-json'];
+  // Pass the prompt on stdin (`--input-format text`) instead of `-p=<prompt>` so the prompt (including
+  // `<baton-memory>` running server command lines) never sits in argv where `pkill -f` can match agy itself,
+  // `ps` exposes it, or Linux/Windows argv size limits truncate/fail long prompts.
+  const args = ['--input-format', 'text', '--output-format', 'stream-json'];
   if (sessionId) args.push('--conversation', sessionId);
   if (model) args.push('--model', model);
   if (effort) args.push('--effort', effort);
   args.push(...agyPermArgs(perm)); // auto: accept-edits + allow rules for common dev programs (see permissions.js)
-  return { bin: 'agy', args, stdin: null };
+  return { bin: 'agy', args, stdin: prompt };
 }
 
 /** OpenCode 2's --model value: "provider/model#variant", where the variant is the model's reasoning level. */
@@ -1033,10 +1036,9 @@ export function oneShot({ tool, model, effort, prompt, timeoutMs = 180000, signa
       args.push('-');
     } else if (tool === 'agy') {
       bin = 'agy';
-      args = ['-p', prompt, '--output-format', 'json', '--mode', 'plan'];
+      args = ['--input-format', 'text', '--output-format', 'json', '--mode', 'plan'];
       if (model) args.push('--model', model);
       if (effort) args.push('--effort', effort);
-      stdin = false;
     } else {
       bin = 'claude';
       args = ['-p', '--output-format', 'json', '--no-session-persistence', '--permission-mode', 'plan', '--tools', ''];

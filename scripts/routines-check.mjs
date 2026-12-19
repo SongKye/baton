@@ -453,8 +453,8 @@ if (tool === 'claude' && args.includes('--input-format')) {
     assert.equal(doneMulti.pauseReason, null);
   }
 
-  // 8h. Antigravity gets the prompt on the command line: its handoff budget is smaller and "full" isn't offered.
-  assert(routines.handoffBudget('agy') < routines.handoffBudget('claude'));
+  // 8h. Antigravity passes prompts on stdin (`--input-format text`) like the other CLIs, so its handoff budget matches.
+  assert.equal(routines.handoffBudget('agy'), routines.handoffBudget('claude'));
   await sleep(10);
 
   // 7. Context inspection returns git branch & folder info
