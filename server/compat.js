@@ -43,7 +43,7 @@ const CHECKS = {
   },
   agy: {
     checks: [
-      { args: ['--help'], expect: ['--output-format', 'stream-json', '--conversation', '--model', '--effort', '--mode', 'accept-edits', 'plan', '--dangerously-skip-permissions', 'models'] },
+      { args: ['--help'], expect: ['--input-format', '--output-format', 'stream-json', '--conversation', '--model', '--effort', '--mode', 'accept-edits', 'plan', '--dangerously-skip-permissions', 'models'] },
       // permission levels: "auto" passes allow rules for the session through --settings
       { args: ['--help'], expect: ['--settings'] },
       { args: ['mcp', '--help'], expect: ['add', 'remove', 'list'] },

@@ -610,7 +610,7 @@
           <text x="278" y="86" fill="var(--text-muted)" font-size="10.5">① 커밋 SHA 확인 &amp; 승인 게이트 (guardCommit)</text>
           <text x="278" y="102" fill="var(--text-muted)" font-size="10.5">② 세션 모드(new/current/reuse) · busy 충돌 검사</text>
           <text x="278" y="118" fill="var(--text-muted)" font-size="10.5">③ 쓰기 스텝: gitFingerprint 외부 변경 비교</text>
-          <text x="278" y="134" fill="var(--text-muted)" font-size="10.5">④ 출력 인계 크기 검사 (48KB / agy 30K·4K)</text>
+          <text x="278" y="134" fill="var(--text-muted)" font-size="10.5">④ 출력 인계 크기 검사 (48KB 예산)</text>
 
           <line x1="540" y1="88" x2="574" y2="88" stroke="var(--accent-blue)" stroke-width="2" marker-end="url(#r-blue)" />
 
@@ -719,8 +719,8 @@
           <p>쓰기 스텝(<code>permTier !== 'plan'</code>)은 대상 세션 또는 동일 <code>cwd</code>에 활성 런이 있으면 <code>conflict_busy</code>로 대기했다가 종료 시 자동 재개합니다. <code>HEAD</code>나 파일 <code>size:mtimeMs</code>가 외부에서 바뀌면 <code>conflict_dirty</code>로 정지합니다.</p>
         </div>
         <div class="callout blue">
-          <h4>출력 인계 예산 &amp; agy argv 캡</h4>
-          <p><code>{{prev.output}}</code> / <code>{{steps.N.output}}</code> 총량이 기본 <code>48,000</code>자(<code>agy</code>는 argv 제한으로 Linux <code>30,000</code> / Win <code>4,000</code>)를 넘으면 <code>output_too_large</code>로 정지해 <code>head_tail</code>(앞 42%+뒤) 또는 AI <code>summary</code>를 선택합니다.</p>
+          <h4>출력 인계 예산</h4>
+          <p><code>{{prev.output}}</code> / <code>{{steps.N.output}}</code> 총량이 기본 <code>48,000</code>자를 넘으면 <code>output_too_large</code>로 정지해 <code>head_tail</code>(앞 42%+뒤) 또는 AI <code>summary</code>를 선택합니다.</p>
         </div>
         <div class="callout cyan">
           <h4>Worktree &amp; Shared Memory 연동</h4>

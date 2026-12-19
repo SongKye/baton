@@ -1690,6 +1690,7 @@ export function createRoutinesUI(ctx) {
       // Context-sensitive recovery / approval / loop action banner
       let bannerHtml = '';
       const det = run.pauseDetail || {};
+      const withinHandoffBudget = Number.isFinite(det.outputChars) && Number.isFinite(det.budgetChars) && det.outputChars <= det.budgetChars;
       if (run.status === 'paused') {
         if (run.pauseReason === 'awaiting_approval') {
           const c = det.commit || det.reviewedCommit || null;
@@ -1832,7 +1833,7 @@ export function createRoutinesUI(ctx) {
               <button type="button" class="btn sm ghost danger" data-act="stop">${t('중단')}</button>
             </div>
           </div>`;
-        } else if (run.pauseReason === 'output_too_large') {
+        } else if (run.pauseReason === 'output_too_large' && !withinHandoffBudget) {
           bannerHtml = `<div class="card rt-banner warn">
             <b>${glyph('alert', 'inl')}${t('이전 단계 결과가 길어요')}</b>
             <p class="small">${t('이전 단계 결과({chars}자)가 권장 전달 크기({budget}자)를 넘었어요. 다음 단계로 어떻게 넘길지 골라주세요.', { chars: (det.outputChars || 0).toLocaleString(), budget: (det.budgetChars || 48000).toLocaleString() })}</p>

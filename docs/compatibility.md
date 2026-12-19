@@ -80,11 +80,11 @@ If a feature breaks right after a CLI update, look here first. The file shows wh
 
 | Surface | Used for | Code |
 |---|---|---|
-| `-p=… --output-format stream-json --conversation --model --effort --mode plan\|accept-edits --dangerously-skip-permissions` | Chat | `server/runner.js` `agyCmd` |
+| `--input-format text --output-format stream-json --conversation --model --effort --mode plan\|accept-edits --dangerously-skip-permissions` (prompt on stdin) | Chat | `server/runner.js` `agyCmd` |
 | `--settings '{"permissions":{"allow":["command(git)", …]}}'` (merged with the user's own rules), `result.denied_actions` | "Auto" permission level: common development programs run without prompts. Print mode ends the turn at the first denied action. Each part of `a && b \| c` must be allowed; `> file` redirection is denied | `server/permissions.js` |
 | Events `init` (`conversation_id`), `step_update` (`step_type`, `state`, `text_delta`, `tool_name`), `result` (`status`, `denied_actions`) | Live chat view | `server/runner.js` `agyParser` |
 | `~/.gemini/antigravity-cli/conversation_summaries.db`, `conversations/<id>.db` (table `steps`, **undocumented protobuf**: step types 14/15, field paths in the file header) | Session list, transcripts, token usage | `server/sources/agy.js`, `server/usage.js` |
-| `-p … --output-format json` one-shot: `conversation_id` in the result (the conversation Antigravity keeps for the call is hidden; there is no "don't save" flag) | Briefs, drafts, connection check | `server/runner.js` `oneShot`, `oneShotSessionId` |
+| `--input-format text --output-format json --mode plan` one-shot (prompt on stdin): `conversation_id` in the result (the conversation Antigravity keeps for the call is hidden; there is no "don't save" flag) | Briefs, drafts, connection check | `server/runner.js` `oneShot`, `oneShotSessionId` |
 | `-p=/usage --output-format json` (`command.data.groups[].buckets[]`) | Live limits | `server/limits.js` |
 | `models`, `mcp list`; `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/mcp_config.json` | Model picker, MCP | `server/models.js`, `server/mcp*.js` |
 | `~/.gemini/antigravity-cli/antigravity-oauth-token` | Sign-in state | `server/tools.js` |

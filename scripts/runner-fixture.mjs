@@ -246,7 +246,30 @@ if (tool === 'claude' && args.includes('--input-format')) {
     }
   });
 } else if (tool === 'agy') {
-  run(args.find((a) => a.startsWith('-p='))?.slice(3) || args[args.indexOf('-p') + 1]);
+  // agy must receive prompts via stdin (`--input-format text`), never on argv (`-p=...`),
+  // so prompts / `<baton-memory>` server commands aren't exposed to `pkill -f`, `ps`, or ARG_MAX limits.
+  if (args.some((a) => a === '-p' || a.startsWith('-p=') || a === '--print' || a.startsWith('--print=') || a === '--prompt' || a.startsWith('--prompt='))) {
+    process.stderr.write(`unexpected argv prompt flag for agy: ${JSON.stringify(args)}\n`);
+    process.exit(2);
+  }
+  const inIdx = args.indexOf('--input-format');
+  if (inIdx < 0 || args[inIdx + 1] !== 'text') {
+    process.stderr.write(`expected --input-format text for agy: ${JSON.stringify(args)}\n`);
+    process.exit(2);
+  }
+  let input = '';
+  for await (const chunk of process.stdin) input += chunk;
+  const outIdx = args.indexOf('--output-format');
+  if (outIdx >= 0 && args[outIdx + 1] === 'json') {
+    const s = JSON.parse(input);
+    if (s.argsFile) fs.writeFileSync(s.argsFile, JSON.stringify(args));
+    if (s.cwdFile) fs.writeFileSync(s.cwdFile, JSON.stringify({ cwd: process.cwd(), pwd: process.env.PWD }));
+    if (s.stdinFile) fs.writeFileSync(s.stdinFile, input);
+    const ok = s.name !== 'error';
+    emit({ conversation_id: sid, status: ok ? 'SUCCESS' : 'ERROR', response: ok ? 'OK' : '', error: ok ? null : 'rate limit exceeded' });
+  } else {
+    run(input);
+  }
 } else {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
