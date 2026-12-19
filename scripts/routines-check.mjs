@@ -50,7 +50,8 @@ const emit = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 const resumeAt = args.indexOf('--resume');
 const sid = resumeAt >= 0 ? args[resumeAt + 1] : tool + '-rt-' + Math.random().toString(36).slice(2, 8);
 function respond(prompt) {
-  emit(tool === 'claude' ? { type: 'system', subtype: 'init', session_id: sid } : { type: 'thread.started', thread_id: sid });
+  emit(tool === 'claude' ? { type: 'system', subtype: 'init', session_id: sid }
+    : tool === 'agy' ? { event: 'init', conversation_id: sid } : { type: 'thread.started', thread_id: sid });
   let out = 'DEFAULT_OK';
   let ok = true;
   if (prompt.includes('Classify the following AI routine step output')) {
@@ -118,6 +119,9 @@ function finish(ok, out) {
     emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: out } } });
     emit({ type: 'stream_event', event: { type: 'content_block_stop' } });
     emit({ type: 'result', session_id: sid, is_error: !ok, result: out });
+  } else if (tool === 'agy') {
+    emit({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: out, state: 'DONE' } });
+    emit({ event: 'result', result: { status: ok ? 'SUCCESS' : 'ERROR', response: out, conversation_id: sid } });
   } else {
     if (ok) {
       emit({ type: 'item.completed', item: { type: 'agent_message', text: out } });
@@ -149,7 +153,7 @@ if (tool === 'claude' && args.includes('--input-format')) {
 }
 `);
     const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
-    for (const tool of ['claude', 'codex']) {
+    for (const tool of ['claude', 'codex', 'agy']) {
       const win = process.platform === 'win32';
       await fs.writeFile(
         path.join(bin, tool + (win ? '.cmd' : '')),
@@ -280,6 +284,42 @@ if (tool === 'claude' && args.includes('--input-format')) {
   assert.equal(hugeDone.status, 'completed');
   assert(hugeDone.steps[1].renderedPrompt.includes('HEAD_MARKER_52K'));
   assert(hugeDone.steps[1].renderedPrompt.includes('END_STACK_TRACE_777'));
+
+  // A run saved before agy moved to stdin must offer the current handoff options after upgrading.
+  const legacyHandoff = routines.createRoutine({
+    name: 'Legacy Antigravity Handoff',
+    steps: [
+      { name: 'Emit Huge', tool: 'claude', perm: 'plan', sessionMode: 'new', prompt: '__HUGE_52K__' },
+      { name: 'Consume', tool: 'agy', perm: 'plan', sessionMode: 'new', prompt: '__ECHO_PROMPT__ {{prev.output}}' },
+    ],
+  });
+  for (const { previousBudget, outputLength } of [
+    { previousBudget: 4_000, outputLength: 52_000 },
+    { previousBudget: 30_000, outputLength: 40_000 },
+  ]) {
+    const run = await routines.startRoutineRun(legacyHandoff.id, { cwd: repoDir });
+    const paused = await waitForRun(run.id, (r) => r.status !== 'running');
+    assert.equal(paused.pauseReason, 'output_too_large');
+    const output = paused.steps[0].outputText.slice(0, outputLength);
+    assert.equal(output.length, outputLength);
+    db.prepare('UPDATE routine_run_steps SET output_text = ? WHERE id = ?').run(output, paused.steps[0].id);
+    db.prepare('UPDATE routine_runs SET pause_detail = ? WHERE id = ?').run(JSON.stringify({
+      ...paused.pauseDetail, outputChars: output.length, budgetChars: previousBudget, fullAllowed: false,
+    }), run.id);
+
+    const restored = routines.getRoutineRun(run.id, { lite: true });
+    assert.equal(restored.status, 'paused');
+    assert.equal(restored.pauseDetail.budgetChars, routines.OUTPUT_BUDGET);
+    assert.equal(restored.pauseDetail.fullAllowed, true);
+    assert.deepEqual(routines.listRoutineRuns({ routineId: legacyHandoff.id }).find((r) => r.id === run.id).pauseDetail, restored.pauseDetail);
+
+    const needsChoice = output.length > routines.OUTPUT_BUDGET;
+    await routines.continueRoutineRun(run.id, { mode: 'continue', outputMode: needsChoice ? 'full' : null });
+    const completed = await waitForRun(run.id, (r) => r.status !== 'running');
+    assert.equal(completed.status, 'completed', completed.error);
+    assert(completed.steps[1].outputText.includes(output), 'old paused agy run must receive the complete output');
+  }
+  routines.deleteRoutine(legacyHandoff.id);
 
   // 5. External git working-tree conflict detection before write step
   const writePipe = routines.createRoutine({

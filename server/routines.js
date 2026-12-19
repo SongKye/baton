@@ -1246,6 +1246,12 @@ function pubRun(row, { withSteps = false, lite = false } = {}) {
   const totalSteps = Array.isArray(snapshot.steps) ? snapshot.steps.length : 0;
   const loop = snapshot.loop?.enabled ? snapshot.loop : null;
   const maxRounds = loop ? (row.max_rounds_override || loop.maxRounds || 1) : 1;
+  const pauseDetail = parseJson(row.pause_detail, null);
+  // A handoff paused before a CLI changed its input transport uses the current limits when resumed.
+  if (row.status === 'paused' && row.pause_reason === 'output_too_large' && TOOL_IDS.includes(pauseDetail?.tool)) {
+    pauseDetail.budgetChars = handoffBudget(pauseDetail.tool);
+    pauseDetail.fullAllowed = !ARGV_PROMPT_TOOLS.has(pauseDetail.tool);
+  }
   const out = {
     id: row.id,
     routineId: row.routine_id,
@@ -1253,7 +1259,7 @@ function pubRun(row, { withSteps = false, lite = false } = {}) {
     routineVersion: row.routine_version,
     status: row.status,
     pauseReason: row.pause_reason || null,
-    pauseDetail: parseJson(row.pause_detail, null),
+    pauseDetail,
     cwd: row.cwd,
     cwdDisplay: shortHome(row.cwd),
     project: row.project || null,
