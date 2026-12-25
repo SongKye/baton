@@ -9,9 +9,9 @@ was verified with** for each CLI. The source of truth is `server/compat.json`. T
 <!-- compat-table -->
 | CLI | Support | Linux | Windows | macOS |
 |---|---|---|---|---|
-| Claude Code | Supported | **2.1.345** (2026-12-19) | — | — |
-| Codex | Supported | **0.179.0** (2026-12-19) | — | — |
-| Antigravity | Supported | **1.6.0** (2026-12-19) | — | — |
+| Claude Code | Supported | **2.1.352** (2026-12-26) | — | — |
+| Codex | Supported | **0.180.0** (2026-12-26) | — | — |
+| Antigravity | Supported | **1.6.4** (2026-12-26) | — | — |
 | OpenCode | Supported | **2.3.2** (2026-11-21) | — | — |
 <!-- /compat-table -->
 
