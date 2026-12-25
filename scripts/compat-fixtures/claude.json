@@ -1,5 +1,5 @@
 {
- "version": "2.1.345",
+ "version": "2.1.352",
  "stream": [
   "assistant message",
   "assistant message.container",
@@ -26,6 +26,9 @@
   "assistant message.content[].type",
   "assistant message.context_management",
   "assistant message.diagnostics",
+  "assistant message.diagnostics.cache_miss_reason",
+  "assistant message.diagnostics.cache_miss_reason.cache_missed_input_tokens",
+  "assistant message.diagnostics.cache_miss_reason.type",
   "assistant message.id",
   "assistant message.input_transformations",
   "assistant message.model",
@@ -143,25 +146,32 @@
   "control_response response.response.work_in_flight",
   "control_response response.response.work_in_flight.background_tasks",
   "control_response response.response.work_in_flight.busy",
+  "control_response response.response.work_in_flight.session_cron_list",
   "control_response response.response.work_in_flight.session_crons",
   "control_response response.subtype",
   "control_response type",
   "rate_limit_event rate_limit_info",
   "rate_limit_event rate_limit_info.isUsingOverage",
   "rate_limit_event rate_limit_info.overageDisabledReason",
+  "rate_limit_event rate_limit_info.overageEnabled",
   "rate_limit_event rate_limit_info.overageStatus",
   "rate_limit_event rate_limit_info.rateLimitType",
   "rate_limit_event rate_limit_info.resetsAt",
   "rate_limit_event rate_limit_info.status",
+  "rate_limit_event rate_limit_info.surpassedThreshold",
   "rate_limit_event rate_limit_info.unifiedWindows",
   "rate_limit_event rate_limit_info.unifiedWindows.five_hour",
   "rate_limit_event rate_limit_info.unifiedWindows.five_hour.resetsAt",
   "rate_limit_event rate_limit_info.unifiedWindows.five_hour.status",
+  "rate_limit_event rate_limit_info.unifiedWindows.five_hour.surpassedThreshold",
   "rate_limit_event rate_limit_info.unifiedWindows.five_hour.utilization",
   "rate_limit_event rate_limit_info.unifiedWindows.seven_day",
   "rate_limit_event rate_limit_info.unifiedWindows.seven_day.resetsAt",
   "rate_limit_event rate_limit_info.unifiedWindows.seven_day.status",
   "rate_limit_event rate_limit_info.unifiedWindows.seven_day.utilization",
+  "rate_limit_event rate_limit_info.usageScopes",
+  "rate_limit_event rate_limit_info.usageScopes.others",
+  "rate_limit_event rate_limit_info.utilization",
   "rate_limit_event session_id",
   "rate_limit_event type",
   "rate_limit_event uuid",
@@ -355,6 +365,9 @@
   "stream_event/message_start event.message.content",
   "stream_event/message_start event.message.context_management",
   "stream_event/message_start event.message.diagnostics",
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason",
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason.cache_missed_input_tokens",
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason.type",
   "stream_event/message_start event.message.id",
   "stream_event/message_start event.message.input_transformations",
   "stream_event/message_start event.message.model",
@@ -387,20 +400,6 @@
   "stream_event/message_stop session_id",
   "stream_event/message_stop type",
   "stream_event/message_stop uuid",
-  "system/commands_changed commands",
-  "system/commands_changed commands[].aliases",
-  "system/commands_changed commands[].argumentHint",
-  "system/commands_changed commands[].builtin",
-  "system/commands_changed commands[].description",
-  "system/commands_changed commands[].descriptionEnding",
-  "system/commands_changed commands[].hostLineRunsOwn",
-  "system/commands_changed commands[].menuDescription",
-  "system/commands_changed commands[].name",
-  "system/commands_changed session_id",
-  "system/commands_changed subtype",
-  "system/commands_changed type",
-  "system/commands_changed uuid",
-  "system/commands_changed written_at",
   "system/init additional_directories",
   "system/init agents",
   "system/init analytics_disabled",
@@ -465,13 +464,17 @@
   "user timestamp",
   "user tool_result_meta",
   "user tool_result_meta[].id",
+  "user tool_result_meta[].parts",
+  "user tool_result_meta[].parts[].kind",
+  "user tool_result_meta[].parts[].length",
   "user tool_result_meta[].permission_decision",
   "user tool_result_meta[].permission_decision.decision",
   "user tool_result_meta[].permission_decision.reason_type",
   "user tool_result_meta[].permission_decision.source",
+  "user tool_result_meta[].write_kind",
   "user tool_use_result",
   "user tool_use_result.answers",
-  "user tool_use_result.answers.Which option do you choose?",
+  "user tool_use_result.answers.Which option do you want me to reply with?",
   "user tool_use_result.content",
   "user tool_use_result.file",
   "user tool_use_result.file.content",
@@ -623,6 +626,7 @@
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items",
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.additionalProperties",
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties",
+  "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.branch",
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.category",
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.failure_scenario",
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.file",
@@ -755,6 +759,9 @@
   "file:assistant message.content[].type",
   "file:assistant message.context_management",
   "file:assistant message.diagnostics",
+  "file:assistant message.diagnostics.cache_miss_reason",
+  "file:assistant message.diagnostics.cache_miss_reason.cache_missed_input_tokens",
+  "file:assistant message.diagnostics.cache_miss_reason.type",
   "file:assistant message.id",
   "file:assistant message.input_transformations",
   "file:assistant message.model",
@@ -1144,14 +1151,14 @@
   "control_response response.response.commands[].builtin": [
    "boolean"
   ],
-  "control_response response.response.commands[].menuDescription": [
-   "string"
+  "control_response response.response.commands[].hostLineRunsOwn": [
+   "boolean"
   ],
   "control_response response.response.commands[].aliases": [
    "array"
   ],
-  "control_response response.response.commands[].hostLineRunsOwn": [
-   "boolean"
+  "control_response response.response.commands[].menuDescription": [
+   "string"
   ],
   "control_response response.response.agents": [
    "array"
@@ -1294,6 +1301,9 @@
   "control_response response.response.work_in_flight.session_crons": [
    "number"
   ],
+  "control_response response.response.work_in_flight.session_cron_list": [
+   "array"
+  ],
   "control_response response.response.work_in_flight.busy": [
    "boolean"
   ],
@@ -1429,48 +1439,6 @@
   "system/init written_at": [
    "string"
   ],
-  "system/commands_changed type": [
-   "string"
-  ],
-  "system/commands_changed subtype": [
-   "string"
-  ],
-  "system/commands_changed commands": [
-   "array"
-  ],
-  "system/commands_changed commands[].name": [
-   "string"
-  ],
-  "system/commands_changed commands[].description": [
-   "string"
-  ],
-  "system/commands_changed commands[].argumentHint": [
-   "string"
-  ],
-  "system/commands_changed commands[].builtin": [
-   "boolean"
-  ],
-  "system/commands_changed commands[].menuDescription": [
-   "string"
-  ],
-  "system/commands_changed commands[].aliases": [
-   "array"
-  ],
-  "system/commands_changed commands[].descriptionEnding": [
-   "string"
-  ],
-  "system/commands_changed commands[].hostLineRunsOwn": [
-   "boolean"
-  ],
-  "system/commands_changed uuid": [
-   "string"
-  ],
-  "system/commands_changed session_id": [
-   "string"
-  ],
-  "system/commands_changed written_at": [
-   "string"
-  ],
   "system/status type": [
    "string"
   ],
@@ -1562,7 +1530,8 @@
    "array"
   ],
   "stream_event/message_start event.message.diagnostics": [
-   "null"
+   "null",
+   "object"
   ],
   "stream_event/message_start event.message.context_management": [
    "null"
@@ -1603,10 +1572,7 @@
   "stream_event/content_block_start event.content_block.type": [
    "string"
   ],
-  "stream_event/content_block_start event.content_block.thinking": [
-   "string"
-  ],
-  "stream_event/content_block_start event.content_block.signature": [
+  "stream_event/content_block_start event.content_block.text": [
    "string"
   ],
   "stream_event/content_block_start session_id": [
@@ -1618,28 +1584,7 @@
   "stream_event/content_block_start uuid": [
    "string"
   ],
-  "stream_event/content_block_start thinking_display": [
-   "string"
-  ],
   "stream_event/content_block_start api_message_id": [
-   "string"
-  ],
-  "system/thinking_tokens type": [
-   "string"
-  ],
-  "system/thinking_tokens subtype": [
-   "string"
-  ],
-  "system/thinking_tokens estimated_tokens": [
-   "number"
-  ],
-  "system/thinking_tokens estimated_tokens_delta": [
-   "number"
-  ],
-  "system/thinking_tokens session_id": [
-   "string"
-  ],
-  "system/thinking_tokens uuid": [
    "string"
   ],
   "stream_event/content_block_delta type": [
@@ -1660,12 +1605,8 @@
   "stream_event/content_block_delta event.delta.type": [
    "string"
   ],
-  "stream_event/content_block_delta event.delta.thinking": [
+  "stream_event/content_block_delta event.delta.text": [
    "string"
-  ],
-  "stream_event/content_block_delta event.delta.estimated_tokens": [
-   "null",
-   "number"
   ],
   "stream_event/content_block_delta session_id": [
    "string"
@@ -1676,13 +1617,7 @@
   "stream_event/content_block_delta uuid": [
    "string"
   ],
-  "stream_event/content_block_delta thinking_display": [
-   "string"
-  ],
   "stream_event/content_block_delta api_message_id": [
-   "string"
-  ],
-  "stream_event/content_block_delta event.delta.signature": [
    "string"
   ],
   "assistant type": [
@@ -1709,10 +1644,7 @@
   "assistant message.content[].type": [
    "string"
   ],
-  "assistant message.content[].thinking": [
-   "string"
-  ],
-  "assistant message.content[].signature": [
+  "assistant message.content[].text": [
    "string"
   ],
   "assistant message.container": [
@@ -1761,7 +1693,8 @@
    "array"
   ],
   "assistant message.diagnostics": [
-   "null"
+   "null",
+   "object"
   ],
   "assistant message.context_management": [
    "null"
@@ -1779,12 +1712,6 @@
    "string"
   ],
   "assistant request_id": [
-   "string"
-  ],
-  "assistant thinking_duration_ms": [
-   "number"
-  ],
-  "assistant thinking_display": [
    "string"
   ],
   "stream_event/content_block_stop type": [
@@ -1809,15 +1736,6 @@
    "string"
   ],
   "stream_event/content_block_stop api_message_id": [
-   "string"
-  ],
-  "stream_event/content_block_start event.content_block.text": [
-   "string"
-  ],
-  "stream_event/content_block_delta event.delta.text": [
-   "string"
-  ],
-  "assistant message.content[].text": [
    "string"
   ],
   "stream_event/message_delta type": [
@@ -1958,6 +1876,9 @@
   "rate_limit_event rate_limit_info.rateLimitType": [
    "string"
   ],
+  "rate_limit_event rate_limit_info.utilization": [
+   "number"
+  ],
   "rate_limit_event rate_limit_info.overageStatus": [
    "string"
   ],
@@ -1966,6 +1887,9 @@
   ],
   "rate_limit_event rate_limit_info.isUsingOverage": [
    "boolean"
+  ],
+  "rate_limit_event rate_limit_info.surpassedThreshold": [
+   "number"
   ],
   "rate_limit_event rate_limit_info.unifiedWindows": [
    "object"
@@ -1982,6 +1906,9 @@
   "rate_limit_event rate_limit_info.unifiedWindows.five_hour.status": [
    "string"
   ],
+  "rate_limit_event rate_limit_info.unifiedWindows.five_hour.surpassedThreshold": [
+   "number"
+  ],
   "rate_limit_event rate_limit_info.unifiedWindows.seven_day": [
    "object"
   ],
@@ -1993,6 +1920,15 @@
   ],
   "rate_limit_event rate_limit_info.unifiedWindows.seven_day.status": [
    "string"
+  ],
+  "rate_limit_event rate_limit_info.usageScopes": [
+   "object"
+  ],
+  "rate_limit_event rate_limit_info.usageScopes.others": [
+   "object"
+  ],
+  "rate_limit_event rate_limit_info.overageEnabled": [
+   "boolean"
   ],
   "rate_limit_event uuid": [
    "string"
@@ -2307,6 +2243,76 @@
    "string"
   ],
   "result/success written_at": [
+   "string"
+  ],
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason": [
+   "object"
+  ],
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason.type": [
+   "string"
+  ],
+  "stream_event/message_start event.message.diagnostics.cache_miss_reason.cache_missed_input_tokens": [
+   "number"
+  ],
+  "stream_event/content_block_start event.content_block.thinking": [
+   "string"
+  ],
+  "stream_event/content_block_start event.content_block.signature": [
+   "string"
+  ],
+  "stream_event/content_block_start thinking_display": [
+   "string"
+  ],
+  "system/thinking_tokens type": [
+   "string"
+  ],
+  "system/thinking_tokens subtype": [
+   "string"
+  ],
+  "system/thinking_tokens estimated_tokens": [
+   "number"
+  ],
+  "system/thinking_tokens estimated_tokens_delta": [
+   "number"
+  ],
+  "system/thinking_tokens session_id": [
+   "string"
+  ],
+  "system/thinking_tokens uuid": [
+   "string"
+  ],
+  "stream_event/content_block_delta event.delta.thinking": [
+   "string"
+  ],
+  "stream_event/content_block_delta event.delta.estimated_tokens": [
+   "null",
+   "number"
+  ],
+  "stream_event/content_block_delta thinking_display": [
+   "string"
+  ],
+  "stream_event/content_block_delta event.delta.signature": [
+   "string"
+  ],
+  "assistant message.content[].thinking": [
+   "string"
+  ],
+  "assistant message.content[].signature": [
+   "string"
+  ],
+  "assistant message.diagnostics.cache_miss_reason": [
+   "object"
+  ],
+  "assistant message.diagnostics.cache_miss_reason.type": [
+   "string"
+  ],
+  "assistant message.diagnostics.cache_miss_reason.cache_missed_input_tokens": [
+   "number"
+  ],
+  "assistant thinking_duration_ms": [
+   "number"
+  ],
+  "assistant thinking_display": [
    "string"
   ],
   "file:session-owner type": [
@@ -3114,6 +3120,9 @@
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.severity": [
    "object"
   ],
+  "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.branch": [
+   "object"
+  ],
   "file:api-request-shape shape.tools[].input_schema.properties.findings.items.properties.verdict": [
    "object"
   ],
@@ -3387,10 +3396,7 @@
   "file:assistant message.content[].type": [
    "string"
   ],
-  "file:assistant message.content[].thinking": [
-   "string"
-  ],
-  "file:assistant message.content[].signature": [
+  "file:assistant message.content[].text": [
    "string"
   ],
   "file:assistant message.container": [
@@ -3481,16 +3487,11 @@
    "array"
   ],
   "file:assistant message.diagnostics": [
-   "null"
+   "null",
+   "object"
   ],
   "file:assistant message.context_management": [
    "null"
-  ],
-  "file:assistant thinkingDurationMs": [
-   "number"
-  ],
-  "file:assistant thinkingDisplay": [
-   "string"
   ],
   "file:assistant serverClassifierRequest": [
    "string"
@@ -3554,9 +3555,6 @@
   ],
   "file:assistant dataFlowOn": [
    "boolean"
-  ],
-  "file:assistant message.content[].text": [
-   "string"
   ],
   "file:attachment attachment.tools": [
    "array"
@@ -4122,6 +4120,27 @@
   "file:data-flow-records records[].listed": [
    "array"
   ],
+  "file:assistant message.content[].thinking": [
+   "string"
+  ],
+  "file:assistant message.content[].signature": [
+   "string"
+  ],
+  "file:assistant message.diagnostics.cache_miss_reason": [
+   "object"
+  ],
+  "file:assistant message.diagnostics.cache_miss_reason.type": [
+   "string"
+  ],
+  "file:assistant message.diagnostics.cache_miss_reason.cache_missed_input_tokens": [
+   "number"
+  ],
+  "file:assistant thinkingDurationMs": [
+   "number"
+  ],
+  "file:assistant thinkingDisplay": [
+   "string"
+  ],
   "file:mode type": [
    "string"
   ],
@@ -4293,6 +4312,9 @@
   "user tool_use_result.userModified": [
    "boolean"
   ],
+  "user tool_result_meta[].write_kind": [
+   "string"
+  ],
   "assistant message.content[].input.command": [
    "string"
   ],
@@ -4440,8 +4462,17 @@
   "user tool_use_result.answers": [
    "object"
   ],
-  "user tool_use_result.answers.Which option do you choose?": [
+  "user tool_use_result.answers.Which option do you want me to reply with?": [
    "string"
+  ],
+  "user tool_result_meta[].parts": [
+   "array"
+  ],
+  "user tool_result_meta[].parts[].kind": [
+   "string"
+  ],
+  "user tool_result_meta[].parts[].length": [
+   "number"
   ]
  }
 }
