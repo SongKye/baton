@@ -1,5 +1,5 @@
 {
- "version": "1.6.0",
+ "version": "1.6.7",
  "stream": [
   "init conversation_id",
   "init event",

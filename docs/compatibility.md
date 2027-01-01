@@ -10,8 +10,8 @@ was verified with** for each CLI. The source of truth is `server/compat.json`. T
 | CLI | Support | Linux | Windows | macOS |
 |---|---|---|---|---|
 | Claude Code | Supported | **2.1.345** (2026-12-19) | — | — |
-| Codex | Supported | **0.179.0** (2026-12-19) | — | — |
-| Antigravity | Supported | **1.6.0** (2026-12-19) | — | — |
+| Codex | Supported | **0.180.0** (2027-01-02) | — | — |
+| Antigravity | Supported | **1.6.7** (2027-01-02) | — | — |
 | OpenCode | Supported | **2.3.2** (2026-11-21) | — | — |
 <!-- /compat-table -->
 

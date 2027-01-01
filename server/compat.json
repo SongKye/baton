@@ -12,23 +12,23 @@
   },
   "codex": {
     "level": "supported",
-    "verified": "0.179.0",
-    "verifiedAt": "2026-12-19",
+    "verified": "0.180.0",
+    "verifiedAt": "2027-01-02",
     "os": {
       "linux": {
-        "verified": "0.179.0",
-        "verifiedAt": "2026-12-19"
+        "verified": "0.180.0",
+        "verifiedAt": "2027-01-02"
       }
     }
   },
   "agy": {
     "level": "supported",
-    "verified": "1.6.0",
-    "verifiedAt": "2026-12-19",
+    "verified": "1.6.7",
+    "verifiedAt": "2027-01-02",
     "os": {
       "linux": {
-        "verified": "1.6.0",
-        "verifiedAt": "2026-12-19"
+        "verified": "1.6.7",
+        "verifiedAt": "2027-01-02"
       }
     }
   },
