@@ -1,5 +1,5 @@
 {
- "version": "0.179.0",
+ "version": "0.180.0",
  "stream": [
   "item.completed/agent_message item",
   "item.completed/agent_message item.id",
@@ -446,24 +446,41 @@
   "file:world_state payload.state.tools.mcp__codex_apps__plugin_management",
   "file:world_state payload.state.tools.mcp__codex_apps__safety_settings",
   "file:world_state payload.state.tools.mcp__codex_apps__sites",
+  "file:world_state payload.state.tools.mcp__codex_apps__sound",
   "file:world_state payload.state.tools.mcp__codex_apps__video_understanding",
   "file:world_state payload.state.tools.message_user",
   "file:world_state payload.state.top_level_tools",
-  "file:world_state payload.state.top_level_tools.clock",
-  "file:world_state payload.state.top_level_tools.clock.sleep",
-  "file:world_state payload.state.top_level_tools.collaboration",
-  "file:world_state payload.state.top_level_tools.collaboration.followup_task",
-  "file:world_state payload.state.top_level_tools.collaboration.interrupt_agent",
-  "file:world_state payload.state.top_level_tools.collaboration.list_agents",
-  "file:world_state payload.state.top_level_tools.collaboration.send_message",
-  "file:world_state payload.state.top_level_tools.collaboration.spawn_agent",
-  "file:world_state payload.state.top_level_tools.collaboration.wait_agent",
-  "file:world_state payload.state.top_level_tools.functions",
-  "file:world_state payload.state.top_level_tools.functions.exec",
-  "file:world_state payload.state.top_level_tools.functions.list_agent_models",
-  "file:world_state payload.state.top_level_tools.functions.request_user_input_async",
-  "file:world_state payload.state.top_level_tools.functions.send_message_to_user_async",
-  "file:world_state payload.state.top_level_tools.functions.wait",
+  "file:world_state payload.state.top_level_tools.exec",
+  "file:world_state payload.state.top_level_tools.exec.Namespace instructions: clock",
+  "file:world_state payload.state.top_level_tools.exec.Namespace instructions: image_gen",
+  "file:world_state payload.state.top_level_tools.exec.Namespace instructions: web",
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.apply_patch",
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.clock__curr_time",
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.exec_command",
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.image_gen__imagegen",
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.list_mcp_resource_templates",
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.list_mcp_resources",
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.read_mcp_resource",
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.view_image",
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.web__run",
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.write_stdin",
+  "file:world_state payload.state.top_level_tools.exec_helpers",
+  "file:world_state payload.state.top_level_tools.tools",
+  "file:world_state payload.state.top_level_tools.tools.clock",
+  "file:world_state payload.state.top_level_tools.tools.clock.sleep",
+  "file:world_state payload.state.top_level_tools.tools.collaboration",
+  "file:world_state payload.state.top_level_tools.tools.collaboration.followup_task",
+  "file:world_state payload.state.top_level_tools.tools.collaboration.interrupt_agent",
+  "file:world_state payload.state.top_level_tools.tools.collaboration.list_agents",
+  "file:world_state payload.state.top_level_tools.tools.collaboration.send_message",
+  "file:world_state payload.state.top_level_tools.tools.collaboration.spawn_agent",
+  "file:world_state payload.state.top_level_tools.tools.collaboration.wait_agent",
+  "file:world_state payload.state.top_level_tools.tools.functions",
+  "file:world_state payload.state.top_level_tools.tools.functions.exec",
+  "file:world_state payload.state.top_level_tools.tools.functions.list_agent_models",
+  "file:world_state payload.state.top_level_tools.tools.functions.request_user_input_async",
+  "file:world_state payload.state.top_level_tools.tools.functions.send_message_to_user_async",
+  "file:world_state payload.state.top_level_tools.tools.functions.wait",
   "file:world_state timestamp",
   "file:world_state type"
  ],
@@ -1101,6 +1118,9 @@
   "file:world_state payload.state.tools.mcp__codex_apps__sites": [
    "string"
   ],
+  "file:world_state payload.state.tools.mcp__codex_apps__sound": [
+   "string"
+  ],
   "file:world_state payload.state.tools.mcp__codex_apps__video_understanding": [
    "string"
   ],
@@ -1110,49 +1130,97 @@
   "file:world_state payload.state.top_level_tools": [
    "object"
   ],
-  "file:world_state payload.state.top_level_tools.clock": [
+  "file:world_state payload.state.top_level_tools.tools": [
+   "object"
+  ],
+  "file:world_state payload.state.top_level_tools.tools.clock": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.clock.sleep": [
+  "file:world_state payload.state.top_level_tools.tools.clock.sleep": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.collaboration": [
+  "file:world_state payload.state.top_level_tools.tools.collaboration": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.collaboration.followup_task": [
+  "file:world_state payload.state.top_level_tools.tools.collaboration.followup_task": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.collaboration.interrupt_agent": [
+  "file:world_state payload.state.top_level_tools.tools.collaboration.interrupt_agent": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.collaboration.list_agents": [
+  "file:world_state payload.state.top_level_tools.tools.collaboration.list_agents": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.collaboration.send_message": [
+  "file:world_state payload.state.top_level_tools.tools.collaboration.send_message": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.collaboration.spawn_agent": [
+  "file:world_state payload.state.top_level_tools.tools.collaboration.spawn_agent": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.collaboration.wait_agent": [
+  "file:world_state payload.state.top_level_tools.tools.collaboration.wait_agent": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.functions": [
+  "file:world_state payload.state.top_level_tools.tools.functions": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.functions.exec": [
+  "file:world_state payload.state.top_level_tools.tools.functions.exec": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.functions.list_agent_models": [
+  "file:world_state payload.state.top_level_tools.tools.functions.list_agent_models": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.functions.request_user_input_async": [
+  "file:world_state payload.state.top_level_tools.tools.functions.request_user_input_async": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.functions.send_message_to_user_async": [
+  "file:world_state payload.state.top_level_tools.tools.functions.send_message_to_user_async": [
    "string"
   ],
-  "file:world_state payload.state.top_level_tools.functions.wait": [
+  "file:world_state payload.state.top_level_tools.tools.functions.wait": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec": [
+   "object"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Namespace instructions: clock": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Namespace instructions: image_gen": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Namespace instructions: web": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.apply_patch": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.clock__curr_time": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.exec_command": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.image_gen__imagegen": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.list_mcp_resource_templates": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.list_mcp_resources": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.read_mcp_resource": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.view_image": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.web__run": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec.Tool: tools.write_stdin": [
+   "string"
+  ],
+  "file:world_state payload.state.top_level_tools.exec_helpers": [
    "string"
   ],
   "file:turn_context timestamp": [
@@ -1425,42 +1493,6 @@
   "file:event_msg/item_completed payload.completed_at_ms": [
    "number"
   ],
-  "file:response_item/configuration_update timestamp": [
-   "string"
-  ],
-  "file:response_item/configuration_update ordinal": [
-   "number"
-  ],
-  "file:response_item/configuration_update type": [
-   "string"
-  ],
-  "file:response_item/configuration_update payload": [
-   "object"
-  ],
-  "file:response_item/configuration_update payload.type": [
-   "string"
-  ],
-  "file:response_item/configuration_update payload.reasoning": [
-   "object"
-  ],
-  "file:response_item/configuration_update payload.reasoning.effort": [
-   "string"
-  ],
-  "file:response_item/configuration_update metadata": [
-   "object"
-  ],
-  "file:response_item/configuration_update metadata.history_sequence": [
-   "number"
-  ],
-  "file:response_item/configuration_update metadata.sampled_through_sequence": [
-   "number"
-  ],
-  "file:response_item/configuration_update metadata.client_authored": [
-   "boolean"
-  ],
-  "file:response_item/configuration_update metadata.harness_authored_configuration": [
-   "boolean"
-  ],
   "file:event_msg/item_completed payload.item.phase": [
    "string"
   ],
@@ -1730,6 +1762,42 @@
   ],
   "file:event_msg/task_complete payload.time_to_first_token_ms": [
    "number"
+  ],
+  "file:response_item/configuration_update timestamp": [
+   "string"
+  ],
+  "file:response_item/configuration_update ordinal": [
+   "number"
+  ],
+  "file:response_item/configuration_update type": [
+   "string"
+  ],
+  "file:response_item/configuration_update payload": [
+   "object"
+  ],
+  "file:response_item/configuration_update payload.type": [
+   "string"
+  ],
+  "file:response_item/configuration_update payload.reasoning": [
+   "object"
+  ],
+  "file:response_item/configuration_update payload.reasoning.effort": [
+   "string"
+  ],
+  "file:response_item/configuration_update metadata": [
+   "object"
+  ],
+  "file:response_item/configuration_update metadata.history_sequence": [
+   "number"
+  ],
+  "file:response_item/configuration_update metadata.sampled_through_sequence": [
+   "number"
+  ],
+  "file:response_item/configuration_update metadata.client_authored": [
+   "boolean"
+  ],
+  "file:response_item/configuration_update metadata.harness_authored_configuration": [
+   "boolean"
   ],
   "item.started/tool_call type": [
    "string"
